@@ -3263,19 +3263,6 @@ static int sdhci_msm_probe(struct platform_device *pdev)
 			goto pltfm_free;
 		}
 
-		/* JACTIVE routes the socket write-protect line through the PMIC. */
-		if (of_find_property(pdev->dev.of_node, "wp-gpios", NULL)) {
-			enum of_gpio_flags flags;
-			int gpio = of_get_named_gpio_flags(pdev->dev.of_node,
-							   "wp-gpios", 0, &flags);
-
-			ret = gpio < 0 ? gpio : mmc_gpio_request_ro(host->mmc, gpio);
-			if (ret)
-				goto pltfm_free;
-			if (!(flags & OF_GPIO_ACTIVE_LOW))
-				host->mmc->caps2 |= MMC_CAP2_RO_ACTIVE_HIGH;
-		}
-
 		msm_host->pdata = sdhci_msm_populate_pdata(&pdev->dev,
 							   msm_host);
 		if (!msm_host->pdata) {

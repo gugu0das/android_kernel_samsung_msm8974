@@ -248,7 +248,7 @@
 	qcom,sup-voltages = <2950 2950>;
 
 	cd-gpios = <&msmgpio 62 0x1>;
-	wp-gpios = <&pm8941_gpios 29 0x1>;
+	/* PM8941 GPIO29 is also the Samsung camera torch enable. */
 
 	status = "ok";
 };
