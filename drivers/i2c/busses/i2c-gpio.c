@@ -88,18 +88,19 @@ static int i2c_gpio_getscl(void *data)
 static int of_i2c_gpio_get_pins(struct device_node *np,
 				unsigned int *sda_pin, unsigned int *scl_pin)
 {
-	if (of_gpio_count(np) < 2)
-		return -ENODEV;
+	int sda, scl;
 
-	*sda_pin = of_get_gpio(np, 0);
-	*scl_pin = of_get_gpio(np, 1);
+	sda = of_get_gpio(np, 0);
+	if (sda < 0)
+		return sda;
+	scl = of_get_gpio(np, 1);
+	if (scl < 0)
+		return scl;
 
-	if (!gpio_is_valid(*sda_pin) || !gpio_is_valid(*scl_pin)) {
-		pr_err("%s: invalid GPIO pins, sda=%d/scl=%d\n",
-		       np->full_name, *sda_pin, *scl_pin);
-		return -ENODEV;
-	}
-
+	if (!gpio_is_valid(sda) || !gpio_is_valid(scl))
+		return -EINVAL;
+	*sda_pin = sda;
+	*scl_pin = scl;
 	return 0;
 }
 
