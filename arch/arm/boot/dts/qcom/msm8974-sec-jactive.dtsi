@@ -187,3 +187,43 @@
 		qcom,vin-sel = <2>;
 	};
 };
+
+&soc {
+	tsp_power: regulator-tsp {
+		compatible = "regulator-fixed";
+		regulator-name = "e470s-tsp-1p8";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&pm8941_gpios 9 0>;
+		enable-active-high;
+		startup-delay-us = <30000>;
+	};
+};
+
+&pm8941_gpios {
+	gpio@c800 {
+		qcom,mode = <1>;
+		qcom,output-type = <0>;
+		qcom,pull = <5>;
+		qcom,vin-sel = <2>;
+		qcom,out-strength = <3>;
+		qcom,src-sel = <0>;
+		qcom,master-en = <1>;
+	};
+};
+
+&i2c_2 {
+	status = "okay";
+	qcom,i2c-bus-freq = <400000>;
+	qcom,i2c-src-freq = <50000000>;
+
+	touchscreen@20 {
+		compatible = "samsung,e470s-s5000", "synaptics,rmi4";
+		reg = <0x20>;
+		interrupt-parent = <&msmgpio>;
+		interrupts = <80 2>;
+		synaptics,irq-gpio = <&msmgpio 80 0>;
+		vdd-supply = <&tsp_power>;
+		synaptics,power-down;
+	};
+};

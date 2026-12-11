@@ -1874,6 +1874,12 @@ static int synaptics_rmi4_parse_dt(struct device *dev,
 	rmi4_pdata->irq_gpio = of_get_named_gpio_flags(np,
 			"synaptics,irq-gpio", 0, &rmi4_pdata->irq_flags);
 
+	if (of_device_is_compatible(np, "samsung,e470s-s5000")) {
+		if (rmi4_pdata->irq_gpio < 0)
+			return rmi4_pdata->irq_gpio;
+		rmi4_pdata->irq_flags = IRQF_TRIGGER_FALLING | IRQF_ONESHOT;
+	}
+
 	rmi4_pdata->detect_device = of_property_read_bool(np,
 					"synaptics,detect-device");
 
@@ -3120,6 +3126,11 @@ static int synaptics_rmi4_regulator_configure(struct synaptics_rmi4_data
 						*rmi4_data, bool on)
 {
 	int retval;
+	int min_uv = RMI4_VTG_MIN_UV, max_uv = RMI4_VTG_MAX_UV;
+
+	if (of_device_is_compatible(rmi4_data->i2c_client->dev.of_node,
+				    "samsung,e470s-s5000"))
+		min_uv = max_uv = 1800000;
 
 	if (on == false)
 		goto hw_shutdown;
@@ -3135,7 +3146,7 @@ static int synaptics_rmi4_regulator_configure(struct synaptics_rmi4_data
 
 	if (regulator_count_voltages(rmi4_data->vdd) > 0) {
 		retval = regulator_set_voltage(rmi4_data->vdd,
-			RMI4_VTG_MIN_UV, RMI4_VTG_MAX_UV);
+			min_uv, max_uv);
 		if (retval) {
 			dev_err(&rmi4_data->i2c_client->dev,
 				"regulator set_vtg failed retval =%d\n",
@@ -3174,7 +3185,7 @@ err_set_vtg_i2c:
 err_get_vtg_i2c:
 	if (regulator_count_voltages(rmi4_data->vdd) > 0)
 		regulator_set_voltage(rmi4_data->vdd, 0,
-			RMI4_VTG_MAX_UV);
+			max_uv);
 err_set_vtg_vdd:
 	regulator_put(rmi4_data->vdd);
 	return retval;
@@ -3182,7 +3193,7 @@ err_set_vtg_vdd:
 hw_shutdown:
 	if (regulator_count_voltages(rmi4_data->vdd) > 0)
 		regulator_set_voltage(rmi4_data->vdd, 0,
-			RMI4_VTG_MAX_UV);
+			max_uv);
 	regulator_put(rmi4_data->vdd);
 	if (rmi4_data->board->i2c_pull_up) {
 		if (regulator_count_voltages(rmi4_data->vcc_i2c) > 0)

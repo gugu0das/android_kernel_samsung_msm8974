@@ -1453,6 +1453,19 @@ static struct msm_gpiomux_config apq8074_interposer_config[] __initdata = {
 
 
 static struct msm_gpiomux_config jactive_configs[] __initdata = {
+	{	/* BLSP1 QUP2 SDA and SCL */
+		.gpio = 6,
+		.settings = { [GPIOMUX_SUSPENDED] = &gpio_i2c_config },
+	}, {
+		.gpio = 7,
+		.settings = { [GPIOMUX_SUSPENDED] = &gpio_i2c_config },
+	}, {
+		.gpio = 80,
+		.settings = {
+			[GPIOMUX_ACTIVE] = &atmel_int_act_cfg,
+			[GPIOMUX_SUSPENDED] = &atmel_int_sus_cfg,
+		},
+	},
 	{
 		.gpio = 4,
 		.settings = { [GPIOMUX_SUSPENDED] = &gpio_uart_config },
