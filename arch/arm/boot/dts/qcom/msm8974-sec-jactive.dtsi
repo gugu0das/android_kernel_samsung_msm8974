@@ -31,7 +31,7 @@
 		#size-cells = <0>;
 
 		fuel-gauge@36 {
-			compatible = "maxim,max17048";
+			compatible = "samsung,e470s-max17048", "maxim,max17048";
 			reg = <0x36>;
 		};
 	};
