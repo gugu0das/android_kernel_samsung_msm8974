@@ -41,6 +41,10 @@ static int cgroup_path(void *c,char *buf,unsigned len) {return snprintf(buf,len,
 #define spin_unlock_irqrestore(lock,flags) ((void)(lock),(void)(flags))
 #define per_cpu(var,cpu) var[cpu]
 #define min(a,b) ((a)<(b)?(a):(b))
+#define max_t(t,a,b) max((t)(a),(t)(b))
+#define jiffies time_ms
+#define DEFINE_TIMER(v,f,a,b) void (*v)(unsigned long)=f
+#define mod_timer(timer,when) ((void)(timer),(void)(when))
 #define max(a,b) ((a)>(b)?(a):(b))
 #define for_each_online_cpu(cpu) for(cpu=0;cpu<NR_CPUS;cpu++)
 #define for_each_possible_cpu(cpu) for_each_online_cpu(cpu)
@@ -155,17 +159,17 @@ static unsigned long clk_round_rate(unsigned long *c,unsigned long hz) {return h
 ''' + driver[begin:end] + r'''
 int main(void) {
  const u32 orig[]={1958400,1728000,7102,2265600,1728000,7102};
- u32 rows[15];int i;
- memcpy(rows,orig,sizeof(orig));assert(e470s_expand_steps(rows,2)==5);
+ u32 rows[15];int i,first=0;
+ memcpy(rows,orig,sizeof(orig));assert(e470s_expand_steps(rows,2,&first)==5 && first==1);
  for(i=0;i<5;i++) {
    assert(rows[i*3]==1958400+i*76800);
    assert(rows[i*3+1]==1728000 && rows[i*3+2]==7102);
  }
  memcpy(rows,orig,sizeof(orig));limits[3]=2112000000UL;
- assert(e470s_expand_steps(rows,2)==4 && rows[9]==2265600);
+ assert(e470s_expand_steps(rows,2,&first)==4 && rows[9]==2265600);
  memcpy(rows,orig,sizeof(orig));limits[3]=1958400000UL;
- assert(e470s_expand_steps(rows,2)==2 && !memcmp(rows,orig,sizeof(orig)));
- memcpy(rows,orig,sizeof(orig));rows[5]++;assert(e470s_expand_steps(rows,2)==2);
+ assert(e470s_expand_steps(rows,2,&first)==2 && !memcmp(rows,orig,sizeof(orig)));
+ memcpy(rows,orig,sizeof(orig));rows[5]++;assert(e470s_expand_steps(rows,2,&first)==2);
  return 0;
 }
 '''

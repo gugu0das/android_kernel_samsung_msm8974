@@ -4,6 +4,7 @@
 #include <linux/hrtimer.h>
 #include <linux/sched.h>
 #include <linux/workqueue.h>
+#include <linux/timer.h>
 #include <linux/module.h>
 #include <linux/e470s_freq.h>
 #include <linux/e470s_steps.h>
@@ -31,8 +32,8 @@ struct load_history {
 static DEFINE_PER_CPU(struct load_history, history);
 static void refresh_policy(struct work_struct *work);
 static DECLARE_WORK(policy_work, refresh_policy);
-static void expire_clock(struct work_struct *work);
-static DECLARE_DELAYED_WORK(expiry_work, expire_clock);
+static void expire_clock(unsigned long unused);
+static DEFINE_TIMER(expiry_timer, expire_clock, 0, 0);
 
 static s64 now_ms(void)
 {
@@ -65,19 +66,28 @@ static void refresh_policy(struct work_struct *work)
 		cpufreq_update_policy(cpu);
 }
 
-static void expire_clock(struct work_struct *work)
+static s64 deadline_locked(void)
+{
+	s64 deadline = min(min(expires, soc_until), min(thermal_until, battery_until));
+	return peak_until ? min(deadline, peak_until) : deadline;
+}
+
+static void arm_deadline_locked(s64 now)
+{
+	s64 delay = max_t(s64, 1, deadline_locked() - now);
+	mod_timer(&expiry_timer, jiffies + msecs_to_jiffies(delay));
+}
+
+static void expire_clock(unsigned long unused)
 {
 	unsigned long flags;
-	s64 now = now_ms(), deadline;
+	s64 now = now_ms();
 	spin_lock_irqsave(&gate_lock, flags);
 	if (owner != NR_CPUS) {
-		deadline = min(min(expires, soc_until), min(thermal_until, battery_until));
-		if (peak_until)
-			deadline = min(deadline, peak_until);
-		if (!ready_locked(now) || now >= deadline)
+		if (!ready_locked(now) || now >= deadline_locked())
 			release_locked(now);
 		else
-			schedule_delayed_work(&expiry_work, msecs_to_jiffies(deadline - now));
+			arm_deadline_locked(now);
 	}
 	spin_unlock_irqrestore(&gate_lock, flags);
 }
@@ -112,6 +122,8 @@ static void observation(s64 *until, bool valid, unsigned int lifetime_ms)
 	*until = valid && panel_on ? now + lifetime_ms : 0;
 	if (!ready_locked(now))
 		release_locked(now);
+	else if (owner != NR_CPUS)
+		arm_deadline_locked(now);
 	spin_unlock_irqrestore(&gate_lock, flags);
 }
 
@@ -257,7 +269,7 @@ unsigned int e470s_step_target(struct cpufreq_policy *p,
 	expires = heavy_only ? now + HEAVY_LEASE_MS : peak_until;
 	h->samples = 0;
 	schedule_work(&policy_work);
-	schedule_delayed_work(&expiry_work, 1);
+	arm_deadline_locked(now);
 out:
 	/* choose_freq will see the widened policy on a subsequent sample. */
 	wanted = min(wanted, owner == p->cpu ? level : E470S_NORMAL_KHZ);
@@ -291,7 +303,8 @@ static int show_status(char *buf, const struct kernel_param *kp)
 		"profile=%u verified_bin=%u panel=%u thermal_ok=%u battery_ok=%u soc_ok=%u owner=%d admitted_khz=%u peak_requests=%u reserved_ms=%u\n",
 		profile, bin_ok, panel_on, now < thermal_until, now < battery_until,
 		now < soc_until, owner == NR_CPUS ? -1 : (int)owner,
-		level, peak_requests, reserved_ms);
+		owner != NR_CPUS && ready_locked(now) && now < deadline_locked() ?
+		level : E470S_NORMAL_KHZ, peak_requests, reserved_ms);
 	spin_unlock_irqrestore(&gate_lock, flags);
 	return len;
 }

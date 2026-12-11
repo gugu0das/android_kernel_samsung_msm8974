@@ -5,6 +5,7 @@
 struct cpufreq_policy;
 struct cpufreq_frequency_table;
 #define E470S_PEAK_KHZ 2803200U
+struct cpufreq_frequency_table *e470s_thermal_table(void);
 void e470s_step_clock(bool verified);
 void e470s_step_soc(bool valid);
 void e470s_step_topology_change(void);

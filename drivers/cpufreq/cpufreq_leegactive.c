@@ -595,7 +595,8 @@ static void cpufreq_leegactive_timer(unsigned long data)
 		pcpu->floor_validate_time = now;
 	}
 
-	if (pcpu->target_freq == new_freq) {
+	if (pcpu->target_freq == new_freq &&
+	    (!IS_ENABLED(CONFIG_E470S_STEPPED_BOOST) || pcpu->policy->cur == new_freq)) {
 		trace_cpufreq_leegactive_already(
 			data, cpu_load, pcpu->target_freq,
 			pcpu->policy->cur, new_freq);

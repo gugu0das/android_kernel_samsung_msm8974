@@ -579,7 +579,13 @@ static struct cpufreq_driver msm_cpufreq_driver = {
 
 #define PROP_TBL "qcom,cpufreq-table"
 #ifdef CONFIG_E470S_STEPPED_BOOST
-static int e470s_expand_steps(u32 *data, int rows)
+static struct cpufreq_frequency_table *thermal_table;
+struct cpufreq_frequency_table *e470s_thermal_table(void)
+{
+	return cpufreq_frequency_get_table(0) ? thermal_table : NULL;
+}
+
+static int e470s_expand_steps(u32 *data, int rows, int *first_added)
 {
 	static const u32 khz[] = { 2035200, 2112000, 2188800 };
 	u32 extra[ARRAY_SIZE(khz) * 3];
@@ -605,6 +611,7 @@ static int e470s_expand_steps(u32 *data, int rows)
 			extra[count * 3 + 2] = left[2];
 			count++;
 		}
+		*first_added = row;
 		memmove(right + 3 * count, right, (rows-row) * 3 * sizeof(*right));
 		memcpy(right, extra, count * 3 * sizeof(*right));
 		break;
@@ -616,6 +623,10 @@ static int e470s_expand_steps(u32 *data, int rows)
 static int cpufreq_parse_dt(struct device *dev)
 {
 	int ret, len, nf, num_cols = 2, i, j;
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	int first_added = 0, original_rows, src, dst;
+	struct cpufreq_frequency_table *thermal;
+#endif
 	u32 *data;
 
 	if (l2_clk)
@@ -655,8 +666,9 @@ static int cpufreq_parse_dt(struct device *dev)
 #endif
 
 #ifdef CONFIG_E470S_STEPPED_BOOST
+	original_rows = nf;
 	if (num_cols == 3)
-		nf = e470s_expand_steps(data, nf);
+		nf = e470s_expand_steps(data, nf, &first_added);
 #endif
 	/* Allocate all data structures. */
 	freq_table = devm_kzalloc(dev, (nf + 1) * sizeof(*freq_table),
@@ -725,6 +737,20 @@ static int cpufreq_parse_dt(struct device *dev)
 		return -EINVAL;
 	freq_table[i].index = i;
 	freq_table[i].frequency = CPUFREQ_TABLE_END;
+
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	/* IntelliThermal's freq-step counts rows; retain its original ladder. */
+	thermal = devm_kzalloc(dev, (i + 1) * sizeof(*thermal), GFP_KERNEL);
+	if (!thermal)
+		return -ENOMEM;
+	for (src = 0, dst = 0; src < i; src++) {
+		if (src >= first_added && src < first_added + nf - original_rows)
+			continue;
+		thermal[dst++] = freq_table[src];
+	}
+	thermal[dst].frequency = CPUFREQ_TABLE_END;
+	thermal_table = thermal;
+#endif
 
 
 

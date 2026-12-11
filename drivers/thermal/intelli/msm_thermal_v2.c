@@ -267,7 +267,11 @@ static int check_freq_table(void)
 	int ret = 0;
 	struct cpufreq_frequency_table *table = NULL;
 
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	table = e470s_thermal_table();
+#else
 	table = cpufreq_frequency_get_table(0);
+#endif
 	if (!table) {
 		pr_debug("%s: error reading cpufreq table\n", __func__);
 		return -EINVAL;
@@ -770,7 +774,11 @@ static int msm_thermal_get_freq_table(void)
 	int ret = 0;
 	int i = 0;
 
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	table = e470s_thermal_table();
+#else
 	table = cpufreq_frequency_get_table(0);
+#endif
 	if (table == NULL) {
 		pr_debug("%s: error reading cpufreq table\n", KBUILD_MODNAME);
 		ret = -EINVAL;
