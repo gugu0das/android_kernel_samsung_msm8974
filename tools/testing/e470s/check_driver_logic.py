@@ -674,3 +674,189 @@ int main(void) {
     return 0;
 }
 """)
+
+video = "drivers/video/msm/mdss/mdss_mdp_intf_video.c"
+check("JACTIVE inherited scanout, first normal kickoff, failed map and retry, other panels", """
+#define BIT(n) (1U<<(n))
+#define MASTER_CTX 0
+#define MDSS_MDP_REG_INTF_TIMING_ENGINE_EN 1
+#define MDSS_EVENT_LINK_READY 1
+#define MDSS_EVENT_UNBLANK 2
+#define MDSS_EVENT_PANEL_ON 3
+#define INIT_COMPLETION(c) ((c)=0)
+#define IS_ERR_VALUE(rc) ((rc)<0)
+#define pr_debug(...) ((void)0)
+#define pr_err(...) ((void)0)
+#define pr_warn(...) ((void)0)
+#define WARN(...) ((void)0)
+#define MDSS_XLOG(...) ((void)0)
+#define e470s_diag_mark(...) ((void)0)
+#define wmb() ((void)0)
+#define MDP_BLOCK_POWER_ON 1
+#define MDSS_MDP_IRQ_INTF_UNDER_RUN 1
+#define VSYNC_TIMEOUT_US 1
+#define usecs_to_jiffies(v) (v)
+struct mdss_panel_data {bool defer_splash_kickoff;struct {bool cont_splash_enabled;} panel_info;int first_video_frame;};
+struct mdss_mdp_video_ctx {int vsync_comp,wait_pending,timegen_en,first_frame_pending;};
+struct mdss_overlay_private {int handoff;};
+struct fb {struct mdss_overlay_private *overlay;struct {bool splash_logo_enabled;} splash_info;};
+#define mfd_to_mdp5_data(m) ((m)->overlay)
+struct mdata {bool handoff_pending;};
+struct mdss_mdp_ctl {struct mdss_panel_data *panel_data;void *intf_ctx[1];struct mdata *mdata;struct fb *mfd;int intf_num;};
+static int timing,irq,link,unblank,panel_on,maps,map_rc,writes;
+static void video_vsync_irq_enable(struct mdss_mdp_ctl *c,bool on){assert(irq++==0);}
+static void video_vsync_irq_disable(struct mdss_mdp_ctl *c){assert(irq--==1);}
+static int mdp_video_read(struct mdss_mdp_video_ctx *c,int reg){return timing;}
+static void mdp_video_write(struct mdss_mdp_video_ctx *c,int reg,int v){timing=v;writes++;}
+static int mdss_mdp_ctl_intf_event(void *p,int e,void *data){
+    if(e==1)link++; else if(e==2)unblank++;else if(e==3)panel_on++;return 0;
+}
+static int mdss_iommu_ctrl(int on){maps++;return map_rc;}
+static int wait_for_completion_timeout(int *c,int t){return 1;}
+static void mdss_mdp_clk_ctrl(int v){}
+static void mdss_mdp_irq_enable(int irq,int intf){}
+static struct mdss_mdp_ctl *mdss_mdp_get_split_ctl(struct mdss_mdp_ctl *ctl){return NULL;}
+static void mdss_bus_bandwidth_ctrl(bool v){}
+""", [(video,"mdss_jactive_wait_for_splash"),(video,"mdss_mdp_video_display")], """
+int main(void){
+    struct mdss_panel_data p={.defer_splash_kickoff=1,.panel_info={1},.first_video_frame=1};
+    struct mdss_mdp_video_ctx ctx={0};
+    struct mdss_overlay_private overlay={1};
+    struct fb fb={.overlay=&overlay};struct mdata m={1};
+    struct mdss_mdp_ctl c={.panel_data=&p,.intf_ctx={&ctx},.mdata=&m,.mfd=&fb};
+    timing=1;
+    assert(mdss_jactive_wait_for_splash(&c,&ctx));
+    for(int i=0;i<7;i++){
+        switch(i){case 0:p.defer_splash_kickoff=0;break;case 1:p.panel_info.cont_splash_enabled=0;break;
+        case 2:m.handoff_pending=0;break;case 3:ctx.timegen_en=1;break;case 4:fb.overlay=NULL;break;
+        case 5:overlay.handoff=0;break;case 6:timing=0;break;}
+        assert(!mdss_jactive_wait_for_splash(&c,&ctx));
+        p.defer_splash_kickoff=true;p.panel_info.cont_splash_enabled=true;m.handoff_pending=true;
+        overlay.handoff=1;timing=1;
+        ctx.timegen_en=0;fb.overlay=&overlay;
+    }
+    assert(!mdss_mdp_video_display(&c,NULL));
+    assert(ctx.wait_pending && irq==1 && !maps && !writes && !link && !panel_on && !ctx.first_frame_pending);
+    video_vsync_irq_disable(&c);ctx.wait_pending=0;
+    p.panel_info.cont_splash_enabled=0;map_rc=-EIO;
+    assert(mdss_mdp_video_display(&c,NULL)==-EIO && !ctx.wait_pending && !ctx.timegen_en && !irq && !writes);
+    map_rc=0;assert(!mdss_mdp_video_display(&c,NULL));
+    assert(maps==2 && link==2 && unblank==2 && writes==1 && panel_on==1 && ctx.first_frame_pending);
+    return 0;
+}
+""")
+
+check("handoff buffer ownership on commit/wait failure, stop failure and successful retry", """
+struct mdss_panel_data {bool defer_splash_kickoff;};
+struct mdss_mdp_ctl {struct mdss_panel_data *panel_data;bool is_video_mode;};
+struct mdss_overlay_private {struct mdss_mdp_ctl *ctl;bool handoff;unsigned splash_mem_addr,splash_mem_size;};
+struct msm_fb_data_type {
+   struct {bool iommu_dynamic_attached;} splash_info;
+   struct panel_info {bool cont_splash_enabled;} *panel_info;
+   struct mdss_overlay_private *overlay;
+};
+#define mfd_to_mdp5_data(m) ((m)->overlay)
+#define IS_ERR_VALUE(r) ((r)<0)
+#define pr_err(...) ((void)0)
+#define MDSS_MDP_PIPE_TYPE_RGB 1
+#define MDSS_MDP_PIPE_TYPE_VIG 2
+#define MDSS_MDP_PIPE_TYPE_DMA 3
+static struct panel_info pi;
+static int commit_rc,wait_rc,stop_rc,commits,waits,hand,finished,freed,footswitch;
+static int mdss_mdp_display_commit(void *c,void *a,void *b){commits++;return commit_rc;}
+static int mdss_mdp_display_wait4comp(void *c){waits++;return wait_rc;}
+static void mdss_mdp_handoff_cleanup_pipes(void *f,int t){}
+static int mdss_mdp_ctl_splash_finish(void *c,bool h){hand=h;finished++;pi.cont_splash_enabled=0;return stop_rc;}
+static void memblock_free(unsigned a,unsigned n){assert(a==0x3200000 && n==0x1f00000 && !stop_rc);freed++;}
+static void mdss_free_bootmem(unsigned a,unsigned n){assert(freed==1);}
+static void mdss_mdp_footswitch_ctrl_splash(int on){footswitch++;}
+""", [("drivers/video/msm/mdss/mdss_mdp_splash_logo.c","mdss_mdp_splash_cleanup")], """
+int main(void){
+    struct mdss_panel_data p={1};struct mdss_mdp_ctl ctl={&p,1};
+    struct mdss_overlay_private o={.ctl=&ctl};struct msm_fb_data_type f={.panel_info=&pi,.overlay=&o};
+    for(int trial=0;trial<4;trial++){
+        pi.cont_splash_enabled=1;o.handoff=1;o.splash_mem_addr=0x3200000;o.splash_mem_size=0x1f00000;
+        freed=footswitch=waits=finished=0;commit_rc=trial==1?-EIO:0;
+        wait_rc=trial>=2?-ETIMEDOUT:0;stop_rc=trial==3?-EBUSY:0;
+        int rc=mdss_mdp_splash_cleanup(&f,true);
+        if(trial==3){
+            assert(rc==-EBUSY && pi.cont_splash_enabled && o.splash_mem_addr && !freed && !footswitch);
+            stop_rc=0;assert(!mdss_mdp_splash_cleanup(&f,true));assert(!hand);
+        } else assert(rc==(trial==1?-EIO:wait_rc) && hand==(trial==0));
+        assert(freed==1 && footswitch==1 && !o.splash_mem_addr && !o.splash_mem_size);
+        assert(!mdss_mdp_splash_cleanup(&f,true) && freed==1);
+    }
+    return 0;
+}
+""")
+
+pipes="drivers/video/msm/mdss/mdss_mdp_pipe.c"
+check("actual boot pipe import accepts supported RGB storage widths and rejects unrecognized formats", """
+typedef unsigned u32;
+struct mdss_mdp_pipe {struct {int w,h;} src,dst;struct fmt {unsigned bpp;} *src_fmt;int is_handed_off,play_cnt;};
+static unsigned fmt_bits;
+static int missing;
+static struct fmt f;
+#define MDSS_MDP_REG_SSPP_SRC_SIZE 1
+#define MDSS_MDP_REG_SSPP_OUT_SIZE 2
+#define MDSS_MDP_REG_SSPP_SRC_FORMAT 3
+#define MDP_RGBA_8888 4
+#define MDP_RGB_888 3
+#define MDP_RGB_565 2
+#define pr_err(...) ((void)0)
+#define pr_debug(...) ((void)0)
+static u32 mdss_mdp_pipe_read(struct mdss_mdp_pipe *p,int r){return r==3?fmt_bits:(1920U<<16)|1080;}
+static struct fmt *mdss_mdp_get_format_params(u32 n){f.bpp=n;return missing?NULL:&f;}
+static void mdss_mdp_init_pipe_params(struct mdss_mdp_pipe *p){}
+""",[(pipes,"mdss_mdp_pipe_handoff")],"""
+int main(void){
+    for(int n=1;n<=4;n++) {
+        struct mdss_mdp_pipe p={0};fmt_bits=(n-1)<<9;
+        int r=mdss_mdp_pipe_handoff(&p);
+        if(n==1){assert(r==-EINVAL && !p.is_handed_off);continue;}
+        assert(!r && p.is_handed_off && p.src_fmt->bpp==n && p.src.w==1080 && p.dst.h==1920);
+    }
+    struct mdss_mdp_pipe p={0};missing=1;
+    assert(mdss_mdp_pipe_handoff(&p)==-EINVAL && !p.is_handed_off);
+    return 0;
+}
+""")
+
+check("video handoff stops scanout before FINISH; running hardware, BEGIN and FINISH errors", """
+typedef unsigned u32;
+#define MASTER_CTX 0
+#define MDSS_EVENT_CONT_SPLASH_BEGIN 1
+#define MDSS_EVENT_CONT_SPLASH_FINISH 2
+#define MDSS_MDP_REG_CTL_LAYER(i) (i)
+#define MDSS_MDP_REG_CTL_FLUSH 3
+#define MDSS_MDP_LM_BORDER_COLOR 4
+#define MDSS_MDP_REG_INTF_TIMING_ENGINE_EN 5
+#define BIT(i) (1U<<(i))
+#define pr_err(...) ((void)0)
+struct mdss_panel_data {int defer_splash_kickoff;struct {bool cont_splash_enabled;} panel_info;struct mdss_panel_data *next;};
+struct mdss_mdp_video_ctx {int live;};
+struct mdss_mdp_ctl {void *intf_ctx[1];struct mdss_panel_data *panel_data;void *mfd;};
+static int begin_rc,finish_rc,begins,finishes,stops,stuck,waited;
+static struct mdss_mdp_ctl *mdss_mdp_get_split_ctl(struct mdss_mdp_ctl *c){return NULL;}
+static bool is_pingpong_split(void *m){return false;}
+static int mdss_mdp_ctl_intf_event(struct mdss_mdp_ctl *c,int e,void *a){
+    if(e==1){begins++;return begin_rc;}finishes++;assert(waited && stops);return finish_rc;
+}
+static u32 mdss_mdp_ctl_read(struct mdss_mdp_ctl *c,int r){return 1;}
+static void mdss_mdp_ctl_write(struct mdss_mdp_ctl *c,int r,u32 v){}
+static void mdp_video_write(struct mdss_mdp_video_ctx *c,int r,int n){assert(!n);stops++;c->live=stuck;}
+static u32 mdp_video_read(struct mdss_mdp_video_ctx *c,int r){return c->live;}
+static void msleep(int ms){assert(ms==20);waited++;}
+""",[(video,"mdss_mdp_video_reconfigure_splash_done")],"""
+int main(void){
+    struct mdss_panel_data p={.defer_splash_kickoff=1};
+    struct mdss_mdp_video_ctx ctx={.live=1};
+    struct mdss_mdp_ctl ctl={.intf_ctx={&ctx},.panel_data=&p};
+    assert(!mdss_mdp_video_reconfigure_splash_done(&ctl,true) && !begins && !stops);
+    begin_rc=-EIO;assert(mdss_mdp_video_reconfigure_splash_done(&ctl,false)==-EIO && !stops);
+    begin_rc=0;stuck=1;assert(mdss_mdp_video_reconfigure_splash_done(&ctl,false)==-EBUSY && !finishes);
+    stuck=0;finish_rc=-EIO;assert(mdss_mdp_video_reconfigure_splash_done(&ctl,false)==-EIO && finishes==1);
+    finish_rc=0;assert(!mdss_mdp_video_reconfigure_splash_done(&ctl,false) && finishes==2 && !ctx.live);
+    return 0;
+}
+""")
