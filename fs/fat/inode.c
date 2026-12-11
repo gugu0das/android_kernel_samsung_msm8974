@@ -1336,6 +1336,7 @@ int fat_fill_super(struct super_block *sb, void *data, int silent, int isvfat,
 	struct msdos_sb_info *sbi;
 	u16 logical_sector_size;
 	u32 total_sectors, total_clusters, fat_clusters, rootdir_sectors;
+	u64 dir_start, data_start;
 	int debug;
 	unsigned int media;
 	long error;
@@ -1520,7 +1521,6 @@ int fat_fill_super(struct super_block *sb, void *data, int silent, int isvfat,
 	sbi->dir_per_block = sb->s_blocksize / sizeof(struct msdos_dir_entry);
 	sbi->dir_per_block_bits = ffs(sbi->dir_per_block) - 1;
 
-	sbi->dir_start = sbi->fat_start + sbi->fats * sbi->fat_length;
 	sbi->dir_entries = get_unaligned_le16(&b->dir_entries);
 	if (sbi->dir_entries & (sbi->dir_per_block - 1)) {
 		if (!silent)
@@ -1532,11 +1532,20 @@ int fat_fill_super(struct super_block *sb, void *data, int silent, int isvfat,
 
 	rootdir_sectors = sbi->dir_entries
 		* sizeof(struct msdos_dir_entry) / sb->s_blocksize;
-	sbi->data_start = sbi->dir_start + rootdir_sectors;
+	dir_start = sbi->fat_start + (u64)sbi->fats * sbi->fat_length;
+	data_start = dir_start + rootdir_sectors;
 	total_sectors = get_unaligned_le16(&b->sectors);
 	if (total_sectors == 0)
 		total_sectors = le32_to_cpu(b->total_sect);
 
+	if (data_start > total_sectors) {
+		if (!silent)
+			fat_msg(sb, KERN_ERR, "data area starts beyond volume");
+		brelse(bh);
+		goto out_invalid;
+	}
+	sbi->dir_start = dir_start;
+	sbi->data_start = data_start;
 	total_clusters = (total_sectors - sbi->data_start) / sbi->sec_per_clus;
 
 	if (sbi->fat_bits != 32)
