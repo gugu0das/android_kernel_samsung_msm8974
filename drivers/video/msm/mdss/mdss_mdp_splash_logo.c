@@ -272,10 +272,11 @@ int mdss_mdp_splash_cleanup(struct msm_fb_data_type *mfd,
 		int finish_rc = mdss_mdp_ctl_splash_finish(ctl, mdp5_data->handoff);
 
 		/* If stopping the old scanout failed, keep its buffer reserved. */
-		if (finish_rc)
+		if (finish_rc) {
+			mfd->panel_info->cont_splash_enabled = true;
+			mdp5_data->handoff = false;
 			return finish_rc;
-		if (rc)
-			rc = 0; /* failed handoff recovered by stopping timegen */
+		}
 	} else {
 		mdss_mdp_ctl_splash_finish(ctl, mdp5_data->handoff);
 	}
@@ -286,6 +287,10 @@ int mdss_mdp_splash_cleanup(struct msm_fb_data_type *mfd,
 					mdp5_data->splash_mem_size);
 		mdss_free_bootmem(mdp5_data->splash_mem_addr,
 					mdp5_data->splash_mem_size);
+		if (ctl->panel_data->defer_splash_kickoff) {
+			mdp5_data->splash_mem_addr = 0;
+			mdp5_data->splash_mem_size = 0;
+		}
 	}
 
 	mdss_mdp_footswitch_ctrl_splash(0);

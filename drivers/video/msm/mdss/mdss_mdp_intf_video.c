@@ -1013,6 +1013,20 @@ exit_dfps:
 	return rc;
 }
 
+static bool mdss_jactive_wait_for_splash(struct mdss_mdp_ctl *ctl,
+		struct mdss_mdp_video_ctx *ctx)
+{
+	struct mdss_panel_data *panel = ctl->panel_data;
+	struct mdss_overlay_private *overlay;
+
+	if (!panel->defer_splash_kickoff || !panel->panel_info.cont_splash_enabled ||
+	    !ctl->mdata->handoff_pending || ctx->timegen_en || !ctl->mfd)
+		return false;
+	overlay = mfd_to_mdp5_data(ctl->mfd);
+	return overlay && overlay->handoff &&
+		(mdp_video_read(ctx, MDSS_MDP_REG_INTF_TIMING_ENGINE_EN) & BIT(0));
+}
+
 static int mdss_mdp_video_display(struct mdss_mdp_ctl *ctl, void *arg)
 {
 	struct mdss_mdp_video_ctx *ctx;
@@ -1038,9 +1052,7 @@ static int mdss_mdp_video_display(struct mdss_mdp_ctl *ctl, void *arg)
 
 	/* Let the already running Samsung scanout latch the border fill before
 	 * Linux claims the DSI link or enables translations for a new frame. */
-	if (pdata->defer_splash_kickoff && pdata->panel_info.cont_splash_enabled &&
-	    ctl->mdata->handoff_pending && !ctx->timegen_en &&
-	    (mdp_video_read(ctx, MDSS_MDP_REG_INTF_TIMING_ENGINE_EN) & BIT(0)))
+	if (mdss_jactive_wait_for_splash(ctl, ctx))
 		return 0;
 
 	MDSS_XLOG(ctl->num, ctl->underrun_cnt);
@@ -1150,6 +1162,9 @@ int mdss_mdp_video_reconfigure_splash_done(struct mdss_mdp_ctl *ctl,
 		mdp_video_write(ctx, MDSS_MDP_REG_INTF_TIMING_ENGINE_EN, 0);
 		/* wait for 1 VSYNC for the pipe to be unstaged */
 		msleep(20);
+		if (pdata->defer_splash_kickoff &&
+		    (mdp_video_read(ctx, MDSS_MDP_REG_INTF_TIMING_ENGINE_EN) & BIT(0)))
+			return -EBUSY;
 
 		ret = mdss_mdp_ctl_intf_event(ctl,
 			MDSS_EVENT_CONT_SPLASH_FINISH, NULL);
