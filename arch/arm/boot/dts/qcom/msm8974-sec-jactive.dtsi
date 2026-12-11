@@ -151,6 +151,25 @@
 	status = "ok";
 };
 
+/* BCM4335 is on the SDC2 pads. Its virtual card detect and ICE4 power
+ * provider must be available before this SDHCI interface can be enabled.
+ */
+&sdhc_2 {
+	vdd-supply = <&pm8941_s3>;
+	vdd-io-supply = <&pm8941_s3>;
+	qcom,vdd-always-on;
+	qcom,vdd-voltage-level = <1800000 1800000>;
+	qcom,vdd-current-level = <2000 16000>;
+	qcom,vdd-io-always-on;
+	qcom,vdd-io-voltage-level = <1800000 1800000>;
+	qcom,vdd-io-current-level = <2000 16000>;
+
+	pinctrl-names = "active", "sleep";
+	pinctrl-0 = <&sdc2_clk_on_16 &sdc2_cmd_on &sdc2_data_on>;
+	pinctrl-1 = <&sdc2_clk_off &sdc2_cmd_off &sdc2_data_off>;
+	status = "disabled";
+};
+
 /* JACTIVE uses an external MAX77803 charger and MAX17048 gauge. */
 &pm8941_chg {
 	status = "disabled";
