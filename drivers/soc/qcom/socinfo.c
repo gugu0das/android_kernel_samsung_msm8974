@@ -19,6 +19,7 @@
 #include <linux/export.h>
 #include <linux/module.h>
 #include <linux/err.h>
+#include <linux/io.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/sys_soc.h>
@@ -928,7 +929,7 @@ static ssize_t socinfo_show_msm_serial(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
 	unsigned int serial = 0;
-	void *addr = ioremap(QFPROM_RAW_SERIAL_NUM_LSB, SZ_4K);
+	void __iomem *addr = ioremap(QFPROM_RAW_SERIAL_NUM_LSB, SZ_4K);
 
 	if (!addr)
 		return 0;
