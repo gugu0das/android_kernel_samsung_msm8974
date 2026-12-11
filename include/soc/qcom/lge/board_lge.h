@@ -53,6 +53,8 @@ enum hw_rev_type {
 	HW_REV_MAX
 };
 
+#endif
+
 extern char *rev_str[];
 
 enum hw_rev_type lge_get_board_revno(void);
