@@ -544,6 +544,7 @@ struct mdss_panel_data {
 	bool active;
 
 	struct mdss_panel_data *next;
+	bool defer_splash_kickoff;
 	int (*first_video_frame)(struct mdss_panel_data *pdata);
 };
 

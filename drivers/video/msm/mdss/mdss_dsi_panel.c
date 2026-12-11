@@ -2082,6 +2082,8 @@ int mdss_dsi_panel_init(struct device_node *node,
 		cmd->payload = ctrl_pdata->jactive_bl_payload;
 		cmd->payload[0] = 0x51;
 		ctrl_pdata->panel_data.first_video_frame = jactive_first_video_frame;
+		ctrl_pdata->panel_data.defer_splash_kickoff =
+			of_machine_is_compatible("samsung,jactivelteskt");
 	}
 	rc = mdss_panel_parse_dt(node, ctrl_pdata);
 	if (rc) {

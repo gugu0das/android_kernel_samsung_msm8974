@@ -1036,6 +1036,13 @@ static int mdss_mdp_video_display(struct mdss_mdp_ctl *ctl, void *arg)
 		WARN(1, "commit without wait! ctl=%d", ctl->num);
 	}
 
+	/* Let the already running Samsung scanout latch the border fill before
+	 * Linux claims the DSI link or enables translations for a new frame. */
+	if (pdata->defer_splash_kickoff && pdata->panel_info.cont_splash_enabled &&
+	    ctl->mdata->handoff_pending && !ctx->timegen_en &&
+	    (mdp_video_read(ctx, MDSS_MDP_REG_INTF_TIMING_ENGINE_EN) & BIT(0)))
+		return 0;
+
 	MDSS_XLOG(ctl->num, ctl->underrun_cnt);
 
 	if (!ctx->timegen_en) {

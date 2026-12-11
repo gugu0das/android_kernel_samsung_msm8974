@@ -243,8 +243,12 @@ int mdss_mdp_splash_cleanup(struct msm_fb_data_type *mfd,
 		if (mdp5_data->handoff && ctl && ctl->is_video_mode) {
 			rc = mdss_mdp_display_commit(ctl, NULL, NULL);
 			if (!IS_ERR_VALUE(rc)) {
-				mdss_mdp_display_wait4comp(ctl);
-			} else {
+				int wait_rc = mdss_mdp_display_wait4comp(ctl);
+
+				if (ctl->panel_data->defer_splash_kickoff)
+					rc = wait_rc;
+			}
+			if (IS_ERR_VALUE(rc)) {
 				/*
 				 * Since border-fill setup failed, we
 				 * need to ensure that we turn off the
@@ -264,7 +268,17 @@ int mdss_mdp_splash_cleanup(struct msm_fb_data_type *mfd,
 		mdss_mdp_handoff_cleanup_pipes(mfd, MDSS_MDP_PIPE_TYPE_DMA);
 	}
 
-	mdss_mdp_ctl_splash_finish(ctl, mdp5_data->handoff);
+	if (ctl->panel_data->defer_splash_kickoff) {
+		int finish_rc = mdss_mdp_ctl_splash_finish(ctl, mdp5_data->handoff);
+
+		/* If stopping the old scanout failed, keep its buffer reserved. */
+		if (finish_rc)
+			return finish_rc;
+		if (rc)
+			rc = 0; /* failed handoff recovered by stopping timegen */
+	} else {
+		mdss_mdp_ctl_splash_finish(ctl, mdp5_data->handoff);
+	}
 
 	if (mdp5_data->splash_mem_addr) {
 		/* Give back the reserved memory to the system */
