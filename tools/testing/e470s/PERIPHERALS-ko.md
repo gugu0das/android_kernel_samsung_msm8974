@@ -19,7 +19,7 @@ r00 수정은 정상 이미지의 핀 모드·풀·전원선 선택·신호원�
 
 두 리비전에서 실제 Wi-Fi 호스트는 /soc/qcom,sdcc@f98a4000이다. 호환 문자열은 qcom,msm-sdcc, 버스 폭은 4비트, status-cb 값은 2다. 같은 컨트롤러의 SDHCI 별칭 /soc/sdhci@f98a4900은 정상 3.4에서도 비활성이다. 외장 microSD의 /soc/sdhci@f9864900과도 구분된다.
 
-3.4의 drivers/mmc/host/msm_sdcc.c는 status-cb에서 brcm_wifi_status 및 brcm_wifi_status_register를 연결한다. board-8974-wifi.c의 brcm_wlan_set_carddetect가 상태를 저장하고 등록된 호스트에 통지한다. JACTIVE의 WL_REG_ON은 AP GPIO가 아니라 I²C @19의 ICE4 출력 비트 3이다. ice_gpiox_set은 FPGA 펌웨어 준비 전 -EBUSY를 반환한다. 호스트 웨이크 인터럽트는 MSM GPIO 54를 사용한다. 3.4 설정에 기록된 WLAN 펌웨어 및 NVRAM 경로는 /system/etc/wifi/bcmdhd_sta.bin과 /system/etc/wifi/nvram_net.txt다. 설치된 ROM의 파일 내용은 확인하지 못했다.
+3.4의 drivers/mmc/host/msm_sdcc.c는 status-cb에서 brcm_wifi_status 및 brcm_wifi_status_register를 연결한다. board-8974-wifi.c의 brcm_wlan_set_carddetect가 상태를 저장하고 등록된 호스트에 통지한다. JACTIVE의 WL_REG_ON은 ICE4 출력 비트 3이다. ICE4의 DT 바인딩 주소는 0x19이고 런타임 출력 주소는 0x6c다. ice_gpiox_set은 FPGA 펌웨어 준비 전 -EBUSY를 반환한다. 호스트 웨이크 인터럽트는 MSM GPIO 54를 사용한다. 3.4 설정에 기록된 WLAN 펌웨어 및 NVRAM 경로는 /system/etc/wifi/bcmdhd_sta.bin과 /system/etc/wifi/nvram_net.txt다. 설치된 ROM의 파일 내용은 확인하지 못했다.
 
 E에는 해당 레거시 호스트 노드, msm_sdcc.c, ICE4 공급자 및 삼성의 가상 카드 감지 연결이 없고 BCMDHD도 비선택이다. Nexus 5의 MMC 전원관리 변경은 이미 호스트와 Wi-Fi 콜백이 연결된 상태를 전제로 한다. 다음 이식에서 SDCC2 자원·핀·레귤레이터를 검증한 뒤, ICE4 준비와 탐색 재시도 및 전원 해제 때의 통지 순서를 검증해야 한다. [Nexus 5 MMC 변경](https://github.com/Hammerhead-3-10-Project/Kernel-hammerhead/commit/55d6a317af0f)
 
@@ -43,3 +43,29 @@ python3 -B tools/testing/e470s/check_r03_images.py booted-3.4.img previous-4d31b
 ~~~
 
 실기기에서 확인이 필요한 항목은 이어폰 탈착, 세 버튼의 단발 눌림·해제, 통화 마이크 오디오, 절전 중 IRQ와 복귀다. 삼성 로고 후 검은 화면 및 재부팅 원인은 별도 진단 대상이다. BCM4335 Wi-Fi, 마이크 녹음 경로와 삼성 공장 점검 앱 전용 sysfs는 이 드라이버에서 검증하지 않았다.
+
+
+## BCM4335 SDIO 전원과 카드 감지 검증
+
+기준은 3.4.113 부팅 확인 이미지 `5cc10ab0`과 3.10.84 이어잭 이미지 `18f67aa3`이다. 두 칩 ID의 r00/r03 모두 삼성 3.4에서 SDCC2 레거시 호스트가 활성이고, 코어 레지스터는 0xf98a4000이다. 3.10의 SDHCI가 같은 물리 코어를 사용한다. 외장 microSD는 다른 호스트인 0xf9864900에 연결된다.
+
+| 항목 | 삼성 보드에서 확인한 값 | 이번 3.10 상태 |
+| --- | --- | --- |
+| SDCC2 전원 | VDD와 VDD-IO 모두 PM8941 S3, 1.8 V, 항상 켜짐, 저부하·고부하 요청 2000/16000 µA | 비활성 호스트에 두 공급자와 요청값 기술 |
+| CLK/CMD/DATA | 활성 16/10/10 mA, 절전 2/2/2 mA. 두 상태에서 CLK 바이어스 없음, CMD/DATA 풀업 | 각 핀을 3.10 pinctrl 상태에 연결 |
+| ICE4 준비 | `barcode_emul_ice4.c`에서 24 MHz 클럭을 사용한다. GPIO 29/30으로 비트스트림과 끝의 200클럭을 전송하고 QUP I²C 기능으로 복귀한다. GPIO 57/58은 리셋 계열, 53은 CDONE이다. | QUP3에 SDA 29, SCL 30이 있지만 ICE4 자식 장치와 공급자 드라이버가 없다. |
+| WLAN_EN | DT는 0x19에서 드라이버를 매칭한다. JACTIVE의 ICE_24M 모드에서 실제 쓰기는 같은 버스의 7비트 주소 0x6c, 레지스터 0xfc, 비트 3이다. BT_EN과 BT_WAKE도 같은 출력 바이트를 쓴다. | 펌웨어 완료 확인, 공유 핀 소유권 전환, 출력 바이트 직렬화와 전송 실패 복구가 필요하다. |
+| 카드 감지 | `msmsdcc_probe`에서 `status-cb = <2>`로 보드 콜백과 MMC 호스트를 등록한다. 보드가 WL_EN을 올린 뒤 MMC를 켠다. 별도 카드 삽입 통지 뒤 MMC가 스캔한다. 전원을 내릴 때는 MMC 전원을 먼저 내린다. GPIO 54는 호스트 웨이크 IRQ다. | SDHCI 요청·카드 감지 두 경로에 같은 가상 카드 상태가 필요하다. 전원과 감지의 공급자가 준비될 때까지 SDCC2와 BCMDHD를 비활성으로 유지한다. |
+
+3.4의 ICE4 펌웨어 로더는 CDONE 재시도가 소진돼도 0을 반환할 수 있다. `ice_gpiox_set`은 별도로 `fw_dl_complete`를 확인한다. `brcm_wlan_power`는 출력 쓰기가 실패해도 MMC 전원 함수에 도달하고, 그 함수는 전달받은 호스트를 바로 사용한다. 또 `brcm_wlan_set_carddetect`는 통지 수신자가 없어도 0을 반환한다. 후속 이식에서는 양쪽 공급자가 모두 준비된 뒤 전원을 요청하고, 통지 전달에 실패하면 그 오류를 호출자까지 전달해야 한다. 삼성 ROM에서 필요한 펌웨어 파일의 존재와 내용은 실측 과제다.
+
+이번 수정은 DHD의 임시 SDIO 함수 감지 등록을 각 시도의 성공·실패와 짝짓는다. 카드 삽입 요청 실패는 대기 전에 처리한다. 공급자 지연 시에는 등록을 정리해 상위에 오류를 전달한다. 이어지는 어댑터 시작이나 최종 드라이버 연결이 실패하면 이미 시작한 어댑터를 역순으로 해제한다. LG 설정 파일 읽기도 해당 경로를 제공하는 Kconfig 옵션을 따른다.
+
+검증에 사용하는 명령은 아래와 같다. 이미지 비교는 QCDT v1의 두 칩 ID와 두 보드 리비전을 모두 검사한다. 모의 시험은 원본 플랫폼 probe, SDIO 시작, 임시 드라이버 등록 함수에 커널 인터페이스 대역을 연결해 실행한다.
+
+~~~sh
+E470S_ARM_DISPLAY=1 python3 -B tools/testing/e470s/check_driver_logic.py
+python3 -B tools/testing/e470s/check_sdio_images.py booted-3.4.img previous-18f67aa3.img candidate.img
+~~~
+
+대상 defconfig는 `jactivelteskt_defconfig`이다. BCMDHD 모듈은 분리된 ARM 컴파일 설정에서만 켜서 검증했다. 전원 파형, SDIO 열거, 펌웨어 로딩, 무선 통신, 첫 화면과 재부팅 원인은 기기에서 확인이 필요하다.

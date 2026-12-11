@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 def function(path, name):
     src = (ROOT / path).read_text()
-    start = re.search(r"^[a-zA-Z_][^;\n]*\b" + name + r"\(", src, re.M).start()
+    start = re.search(r"^[a-zA-Z_][^;\n]*\b" + name + r"\([^;{}]*\)\s*\{", src, re.M).start()
     return src[start:src.index("\n}", start) + 2]
 
 
@@ -1093,3 +1093,16 @@ int main(void)
     return 0;
 }
 """)
+
+bcmdhd = "drivers/net/wireless/bcmdhd/src/"
+sdio_shim, sdio_test = Path(__file__).with_name("sdio_start_test.c").read_text().split("/* production functions */")
+sdio_functions = [
+    ("bcmsdio/sys/bcmsdh_sdmmc_linux.c", ("dummy_probe", "sdio_func_reg_notify", "sdio_func_unreg_notify")),
+    ("bcmsdio/sys/bcmsdh_linux.c", ("bcmsdh_reg_sdio_notify", "bcmsdh_unreg_sdio_notify")),
+    ("dhd/sys/dhd_sdio.c", ("dhd_bus_reg_sdio_notify", "dhd_bus_unreg_sdio_notify")),
+    ("dhd/sys/dhd_linux_platdev.c", ("dhd_sdio_start_adapter", "dhd_wifi_platform_load_sdio",
+                                     "dhd_wifi_platform_load", "wifi_plat_dev_drv_probe")),
+]
+check("BCM SDIO notifier ownership, adapter startup, retries, deferral and rollback",
+      sdio_shim, [(bcmdhd + path, fn) for path, names in sdio_functions for fn in names],
+      sdio_test, arm_display=True)
