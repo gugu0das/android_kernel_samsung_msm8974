@@ -345,3 +345,24 @@
 			"MIC BIAS4 External", "Digital Mic6";
 	};
 };
+
+&tlmm_pinmux {
+	jactive-panel-enable {
+		label = "jactive-panel-enable";
+		qcom,pins = <&gp 120>;
+		qcom,num-grp-pins = <1>;
+		qcom,pin-func = <0>;
+
+		jactive_disp_en_pin: gpio {
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+};
+
+&mdss_dsi0 {
+	/* Reset sequencing owns the output level, including splash handoff. */
+	pinctrl-names = "mdss_default", "mdss_sleep";
+	pinctrl-0 = <&jactive_disp_en_pin>;
+	pinctrl-1 = <&jactive_disp_en_pin>;
+};

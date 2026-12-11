@@ -70,6 +70,15 @@ def compare(before, after):
     after.active(after.handles[nc["qcom,dsi-pref-prim-pan"]])
     assert after.ref(nc["qcom,mdss-mdp"])["qcom,mdss-pref-prim-intf"] == b"dsi\0"
     assert after.ref(np["qcom,mdss-dsi-panel-controller"]) is nc
+    after.active(after.handles[np["qcom,mdss-dsi-panel-controller"]])
+    for prop in ("qcom,mdss-mdp", "qcom,mdss-fb-map"):
+        after.active(after.handles[nc[prop]])
+    assert nc["pinctrl-0"] == nc["pinctrl-1"]
+    state = after.ref(nc["pinctrl-0"])
+    assert cells(state["drive-strength"]) == (2,) and "bias-disable" in state
+    assert "output-high" not in state and "output-low" not in state
+    mux = after.nodes[after.handles[nc["pinctrl-0"]].rpartition("/")[0]]
+    assert cells(mux["qcom,pin-func"]) == (0,) and cells(mux["qcom,pins"])[1] == 120
     assert np["compatible"] == b"samsung,e470s-s6d6fa0\0"
     for a, b in (("qcom,panel-on-cmds", "qcom,mdss-dsi-on-command"),
                  ("qcom,panel-off-cmds", "qcom,mdss-dsi-off-command"),
