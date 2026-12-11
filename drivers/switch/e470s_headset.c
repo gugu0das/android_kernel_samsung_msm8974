@@ -29,7 +29,7 @@ struct e470s_headset {
 	struct switch_dev h2w, send_end;
 	struct jack_pin detect, button, bias, enable;
 	int detect_irq, button_irq, pressed;
-	bool button_wake;
+	bool detect_wake, button_wake;
 	struct workqueue_struct *queue;
 	struct delayed_work detect_work, button_work;
 	atomic_t detect_seq, button_seq;
@@ -325,6 +325,7 @@ static int e470s_headset_suspend(struct device *dev)
 		}
 		jack->button_wake = true;
 	}
+	jack->detect_wake = true;
 	return 0;
 }
 
@@ -332,12 +333,13 @@ static int e470s_headset_resume(struct device *dev)
 {
 	struct e470s_headset *jack = dev_get_drvdata(dev);
 
-	if (device_may_wakeup(dev)) {
-		if (jack->button_wake) {
-			disable_irq_wake(jack->button_irq);
-			jack->button_wake = false;
-		}
+	if (jack->button_wake) {
+		disable_irq_wake(jack->button_irq);
+		jack->button_wake = false;
+	}
+	if (jack->detect_wake) {
 		disable_irq_wake(jack->detect_irq);
+		jack->detect_wake = false;
 	}
 	mod_delayed_work(jack->queue, &jack->detect_work, 0);
 	mod_delayed_work(jack->queue, &jack->button_work,

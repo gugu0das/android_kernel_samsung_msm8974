@@ -26,6 +26,7 @@
 
 &pm8941_gpios {
 	gpio@d500 {
+		qcom,master-en = <1>;
 		qcom,mode = <0>;
 		qcom,pull = <5>;
 		qcom,vin-sel = <2>;
