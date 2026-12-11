@@ -578,6 +578,41 @@ static struct cpufreq_driver msm_cpufreq_driver = {
 };
 
 #define PROP_TBL "qcom,cpufreq-table"
+#ifdef CONFIG_E470S_STEPPED_BOOST
+static int e470s_expand_steps(u32 *data, int rows)
+{
+	static const u32 khz[] = { 2035200, 2112000, 2188800 };
+	u32 extra[ARRAY_SIZE(khz) * 3];
+	unsigned int i, cpu, count = 0;
+	int row;
+
+	for (row = 1; row < rows; row++) {
+		u32 *right = data + 3 * row;
+		u32 *left = right - 3;
+
+		if (left[0] != 1958400 || right[0] != 2265600 ||
+		    left[1] != right[1] || left[2] != right[2])
+			continue;
+		for (i = 0; i < ARRAY_SIZE(khz); i++) {
+			unsigned long hz = khz[i] * 1000UL;
+			for_each_possible_cpu(cpu)
+				if (!cpu_clk[cpu] || clk_round_rate(cpu_clk[cpu], hz) != hz)
+					break;
+			if (cpu < nr_cpu_ids)
+				continue;
+			extra[count * 3] = khz[i];
+			extra[count * 3 + 1] = left[1];
+			extra[count * 3 + 2] = left[2];
+			count++;
+		}
+		memmove(right + 3 * count, right, (rows-row) * 3 * sizeof(*right));
+		memcpy(right, extra, count * 3 * sizeof(*right));
+		break;
+	}
+	return rows + count;
+}
+#endif
+
 static int cpufreq_parse_dt(struct device *dev)
 {
 	int ret, len, nf, num_cols = 2, i, j;
@@ -595,7 +630,9 @@ static int cpufreq_parse_dt(struct device *dev)
 		return -EINVAL;
 	nf = len / num_cols;
 
-	data = devm_kzalloc(dev, len * sizeof(*data), GFP_KERNEL);
+	/* Reserve three private CPU/L2/bandwidth rows for compatible PVS bins. */
+	data = devm_kzalloc(dev, (len + (IS_ENABLED(CONFIG_E470S_STEPPED_BOOST) ? 9 : 0))
+			    * sizeof(*data), GFP_KERNEL);
 	if (!data)
 		return -ENOMEM;
 
@@ -603,6 +640,24 @@ static int cpufreq_parse_dt(struct device *dev)
 	if (ret)
 		return ret;
 
+#ifdef CONFIG_CPU_VOLTAGE_TABLE
+	dts_freq_table =
+		devm_kzalloc(dev, (nf + 1) *
+			sizeof(struct cpufreq_frequency_table),
+			GFP_KERNEL);
+
+	if (!dts_freq_table)
+		return -ENOMEM;
+
+	for (i = 0, j = 0; i < nf; i++, j += num_cols)
+		dts_freq_table[i].frequency = data[j];
+	dts_freq_table[i].frequency = CPUFREQ_TABLE_END;
+#endif
+
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	if (num_cols == 3)
+		nf = e470s_expand_steps(data, nf);
+#endif
 	/* Allocate all data structures. */
 	freq_table = devm_kzalloc(dev, (nf + 1) * sizeof(*freq_table),
 				  GFP_KERNEL);
@@ -671,19 +726,7 @@ static int cpufreq_parse_dt(struct device *dev)
 	freq_table[i].index = i;
 	freq_table[i].frequency = CPUFREQ_TABLE_END;
 
-#ifdef CONFIG_CPU_VOLTAGE_TABLE
-	dts_freq_table =
-		devm_kzalloc(dev, (nf + 1) *
-			sizeof(struct cpufreq_frequency_table),
-			GFP_KERNEL);
 
-	if (!dts_freq_table)
-		return -ENOMEM;
-
-	for (i = 0, j = 0; i < nf; i++, j += 3)
-		dts_freq_table[i].frequency = data[j];
-	dts_freq_table[i].frequency = CPUFREQ_TABLE_END;
-#endif
 
 	devm_kfree(dev, data);
 

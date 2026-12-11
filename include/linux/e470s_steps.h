@@ -1,5 +1,6 @@
 #ifndef _LINUX_E470S_STEPS_H
 #define _LINUX_E470S_STEPS_H
+#include <linux/types.h>
 #ifdef CONFIG_E470S_STEPPED_BOOST
 struct cpufreq_policy;
 struct cpufreq_frequency_table;
