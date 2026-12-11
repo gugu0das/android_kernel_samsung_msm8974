@@ -703,7 +703,7 @@ struct fb {struct mdss_overlay_private *overlay;struct {bool splash_logo_enabled
 #define mfd_to_mdp5_data(m) ((m)->overlay)
 struct mdata {bool handoff_pending;};
 struct mdss_mdp_ctl {struct mdss_panel_data *panel_data;void *intf_ctx[1];struct mdata *mdata;struct fb *mfd;int intf_num;};
-static int timing,irq,link,unblank,panel_on,maps,map_rc,writes;
+static int timing,irq,link,unblank,panel_on,maps,map_rc,writes,votes;
 static void video_vsync_irq_enable(struct mdss_mdp_ctl *c,bool on){assert(irq++==0);}
 static void video_vsync_irq_disable(struct mdss_mdp_ctl *c){assert(irq--==1);}
 static int mdp_video_read(struct mdss_mdp_video_ctx *c,int reg){return timing;}
@@ -711,7 +711,7 @@ static void mdp_video_write(struct mdss_mdp_video_ctx *c,int reg,int v){timing=v
 static int mdss_mdp_ctl_intf_event(void *p,int e,void *data){
     if(e==1)link++; else if(e==2)unblank++;else if(e==3)panel_on++;return 0;
 }
-static int mdss_iommu_ctrl(int on){maps++;return map_rc;}
+static int mdss_iommu_ctrl(int on){if(on){maps++;votes++;return map_rc;} assert(votes--==1);return 0;}
 static int wait_for_completion_timeout(int *c,int t){return 1;}
 static void mdss_mdp_clk_ctrl(int v){}
 static void mdss_mdp_irq_enable(int irq,int intf){}
@@ -739,9 +739,9 @@ int main(void){
     assert(ctx.wait_pending && irq==1 && !maps && !writes && !link && !panel_on && !ctx.first_frame_pending);
     video_vsync_irq_disable(&c);ctx.wait_pending=0;
     p.panel_info.cont_splash_enabled=0;map_rc=-EIO;
-    assert(mdss_mdp_video_display(&c,NULL)==-EIO && !ctx.wait_pending && !ctx.timegen_en && !irq && !writes);
+    assert(mdss_mdp_video_display(&c,NULL)==-EIO && !ctx.wait_pending && !ctx.timegen_en && !irq && !writes && !votes);
     map_rc=0;assert(!mdss_mdp_video_display(&c,NULL));
-    assert(maps==2 && link==2 && unblank==2 && writes==1 && panel_on==1 && ctx.first_frame_pending);
+    assert(maps==2 && link==2 && unblank==2 && writes==1 && panel_on==1 && ctx.first_frame_pending && votes==1);
     return 0;
 }
 """)
