@@ -1545,17 +1545,25 @@ static void smd_fake_irq_handler(unsigned long arg)
 	handle_smd_irq_closing_list();
 }
 
-static int smd_is_packet(struct smd_alloc_elm *alloc_elm)
+static bool smd_is_packet(const struct smd_channel *ch, unsigned int xfer)
 {
-	if (SMD_XFER_TYPE(alloc_elm->type) == 1)
-		return 0;
-	else if (SMD_XFER_TYPE(alloc_elm->type) == 2)
-		return 1;
+	switch (xfer) {
+	case 1:
+		return false;
+	case 2:
+		return true;
+	case 0:
+		if (of_machine_is_compatible("samsung,jactivelteskt")) {
+			/* Legacy Samsung firmware leaves the transfer type unset. */
+			if (!strncmp(ch->name, "DAL", 3) ||
+			    !strncmp(ch->name, "RPCCALL_QDSP", 12))
+				return false;
+			return ch->n == 1 || ch->n > 4;
+		}
+	}
 
-	panic("Unsupported SMD xfer type: %d name:%s edge:%d\n",
-					SMD_XFER_TYPE(alloc_elm->type),
-					alloc_elm->name,
-					SMD_CHANNEL_TYPE(alloc_elm->type));
+	panic("Unsupported SMD xfer type: %u name:%s edge:%d\n",
+	      xfer, ch->name, ch->type);
 }
 
 static int smd_stream_write(smd_channel_t *ch, const void *_data, int len,
@@ -1822,7 +1830,10 @@ static int smd_alloc_channel(struct smd_alloc_elm *alloc_elm, int table_id,
 	else if (ch->type == SMD_APPS_RPM)
 		ch->notify_other_cpu = notify_rpm_smd;
 
-	if (smd_is_packet(alloc_elm)) {
+	smd_memcpy_from_fifo(ch->name, alloc_elm->name, SMD_MAX_CH_NAME_LEN);
+	ch->name[SMD_MAX_CH_NAME_LEN - 1] = 0;
+
+	if (smd_is_packet(ch, SMD_XFER_TYPE(alloc_elm->type))) {
 		ch->read = smd_packet_read;
 		ch->write = smd_packet_write;
 		ch->read_avail = smd_packet_read_avail;
@@ -1846,9 +1857,6 @@ static int smd_alloc_channel(struct smd_alloc_elm *alloc_elm, int table_id,
 		ch->read_from_fifo = smd_memcpy_from_fifo;
 		ch->write_to_fifo = smd_memcpy_to_fifo;
 	}
-
-	smd_memcpy_from_fifo(ch->name, alloc_elm->name, SMD_MAX_CH_NAME_LEN);
-	ch->name[SMD_MAX_CH_NAME_LEN-1] = 0;
 
 	ch->pdev.name = ch->name;
 	ch->pdev.id = ch->type;
