@@ -194,3 +194,32 @@ int main(void)
     return 0;
 }
 """)
+
+check("first scanout command waits for a valid frame and runs once", """
+struct mdss_mdp_video_ctx { bool first_frame_pending; int wait_pending; };
+struct mdss_panel_data { int (*first_video_frame)(struct mdss_panel_data *); };
+static int secure, calls, result;
+static int mdss_get_sd_client_cnt(void) { return secure; }
+static int send(struct mdss_panel_data *p) { calls++; return -EIO; }
+#define pr_info(format, rc) (result = rc)
+""", [("drivers/video/msm/mdss/mdss_mdp_intf_video.c", "mdss_mdp_video_first_frame")], """
+int main(void)
+{
+    struct mdss_mdp_video_ctx ctx = {true, 0};
+    struct mdss_panel_data panel = {send};
+    mdss_mdp_video_first_frame(&ctx, &panel, 0);
+    ctx.wait_pending = 1;
+    mdss_mdp_video_first_frame(&ctx, &panel, -ETIMEDOUT);
+    secure = 1;
+    mdss_mdp_video_first_frame(&ctx, &panel, 0);
+    assert(!calls && ctx.first_frame_pending);
+    secure = 0;
+    mdss_mdp_video_first_frame(&ctx, &panel, 0);
+    mdss_mdp_video_first_frame(&ctx, &panel, 0);
+    assert(calls == 1 && result == -EIO && !ctx.first_frame_pending);
+    ctx.first_frame_pending = true;
+    mdss_mdp_video_first_frame(&ctx, &panel, 0);
+    assert(calls == 2);
+    return 0;
+}
+""")

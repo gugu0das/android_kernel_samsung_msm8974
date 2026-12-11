@@ -176,6 +176,23 @@ static struct dsi_cmd_desc backlight_cmd = {
 	led_pwm1
 };
 
+/* S6D6FA0 needs a second Display On after scanout starts, as on LeeG. */
+static int jactive_first_video_frame(struct mdss_panel_data *pdata)
+{
+	static char payload[] = { 0x29, 0x00 };
+	static struct dsi_cmd_desc cmd = {
+		{ DTYPE_DCS_WRITE, 1, 0, 0, 50, sizeof(payload) }, payload
+	};
+	struct mdss_dsi_ctrl_pdata *ctrl = container_of(pdata,
+				struct mdss_dsi_ctrl_pdata, panel_data);
+	struct dcs_cmd_req req = {
+		.cmds = &cmd, .cmds_cnt = 1, .flags = CMD_REQ_COMMIT | CMD_CLK_CTRL
+	};
+	int rc = mdss_dsi_cmdlist_put(ctrl, &req);
+
+	return rc > 0 ? 0 : (rc ? rc : -EIO);
+}
+
 static void mdss_dsi_panel_bklt_dcs(struct mdss_dsi_ctrl_pdata *ctrl, int level)
 {
 	struct dcs_cmd_req cmdreq;
@@ -2064,6 +2081,7 @@ int mdss_dsi_panel_init(struct device_node *node,
 		cmd->dchdr.wait = 0;
 		cmd->payload = ctrl_pdata->jactive_bl_payload;
 		cmd->payload[0] = 0x51;
+		ctrl_pdata->panel_data.first_video_frame = jactive_first_video_frame;
 	}
 	rc = mdss_panel_parse_dt(node, ctrl_pdata);
 	if (rc) {

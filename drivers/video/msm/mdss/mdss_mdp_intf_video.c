@@ -61,6 +61,7 @@ struct mdss_mdp_video_ctx {
 	u8 ref_cnt;
 
 	u8 timegen_en;
+	bool first_frame_pending;
 	bool polling_en;
 	u32 poll_cnt;
 	struct completion vsync_comp;
@@ -416,6 +417,7 @@ void mdss_mdp_turn_off_time_engine(struct mdss_mdp_ctl *ctl,
 	mdss_iommu_ctrl(0);
 	mdss_mdp_clk_ctrl(MDP_BLOCK_POWER_OFF);
 	ctx->timegen_en = false;
+	ctx->first_frame_pending = false;
 
 	mdss_mdp_irq_disable(MDSS_MDP_IRQ_INTF_UNDER_RUN, ctl->intf_num);
 
@@ -608,6 +610,21 @@ static int mdss_mdp_video_pollwait(struct mdss_mdp_ctl *ctl)
 	return rc;
 }
 
+static void mdss_mdp_video_first_frame(struct mdss_mdp_video_ctx *ctx,
+		struct mdss_panel_data *pdata, int wait_rc)
+{
+	int rc;
+
+	if (!ctx->first_frame_pending || !ctx->wait_pending || wait_rc ||
+	    mdss_get_sd_client_cnt())
+		return;
+
+	/* One attempt per power-on. Never send from the VSYNC interrupt. */
+	ctx->first_frame_pending = false;
+	rc = pdata->first_video_frame(pdata);
+	pr_info("mdss: first video frame, panel command rc=%d\n", rc);
+}
+
 static int mdss_mdp_video_wait4comp(struct mdss_mdp_ctl *ctl, void *arg)
 {
 	struct mdss_mdp_video_ctx *ctx;
@@ -637,6 +654,7 @@ static int mdss_mdp_video_wait4comp(struct mdss_mdp_ctl *ctl, void *arg)
 			rc = 0;
 		}
 	}
+	mdss_mdp_video_first_frame(ctx, ctl->panel_data, rc);
 	mdss_mdp_ctl_notify(ctl,
 			rc ? MDP_NOTIFY_FRAME_TIMEOUT : MDP_NOTIFY_FRAME_DONE);
 
@@ -1061,6 +1079,7 @@ static int mdss_mdp_video_display(struct mdss_mdp_ctl *ctl, void *arg)
 		ctx->timegen_en = true;
 		rc = mdss_mdp_ctl_intf_event(ctl, MDSS_EVENT_PANEL_ON, NULL);
 		WARN(rc, "intf %d panel on error (%d)\n", ctl->intf_num, rc);
+		ctx->first_frame_pending = !rc && pdata->first_video_frame;
 	}
 
 	return 0;

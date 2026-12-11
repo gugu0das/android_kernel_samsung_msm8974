@@ -2273,6 +2273,10 @@ int dsi_panel_device_register(struct device_node *pan_node,
 		return rc;
 	}
 
+	if (ctrl_pdata->jactive_pwm)
+		pr_info("mdss: E470S panel registered, splash=%d\n",
+			pinfo->cont_splash_enabled);
+
 	if (pinfo->pdest == DISPLAY_1) {
 		mdss_debug_register_io("dsi0_ctrl", &ctrl_pdata->ctrl_io, NULL);
 		mdss_debug_register_io("dsi0_phy", &ctrl_pdata->phy_io, NULL);
