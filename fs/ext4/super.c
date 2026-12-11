@@ -3308,6 +3308,11 @@ static int ext4_fill_super(struct super_block *sb, void *data, int silent)
 	sb->s_magic = le16_to_cpu(es->s_magic);
 	if (sb->s_magic != EXT4_SUPER_MAGIC)
 		goto cantfind_ext4;
+	if (le32_to_cpu(es->s_log_block_size) >
+	    EXT4_MAX_BLOCK_LOG_SIZE - EXT4_MIN_BLOCK_LOG_SIZE) {
+		ext4_msg(sb, KERN_ERR, "Invalid block size exponent");
+		goto failed_mount;
+	}
 	sbi->s_kbytes_written = le64_to_cpu(es->s_kbytes_written);
 
 	/* Set defaults before we parse the mount options */
@@ -3470,6 +3475,11 @@ static int ext4_fill_super(struct super_block *sb, void *data, int silent)
 			       "Magic mismatch, very weird!");
 			goto failed_mount;
 		}
+		if (le32_to_cpu(es->s_log_block_size) !=
+		    sb->s_blocksize_bits - EXT4_MIN_BLOCK_LOG_SIZE) {
+			ext4_msg(sb, KERN_ERR, "Block size changed on reread");
+			goto failed_mount;
+		}
 	}
 
 	has_huge_files = EXT4_HAS_RO_COMPAT_FEATURE(sb,
@@ -3547,10 +3557,15 @@ static int ext4_fill_super(struct super_block *sb, void *data, int silent)
 	}
 
 	/* Handle clustersize */
-	clustersize = BLOCK_SIZE << le32_to_cpu(es->s_log_cluster_size);
 	has_bigalloc = EXT4_HAS_RO_COMPAT_FEATURE(sb,
 				EXT4_FEATURE_RO_COMPAT_BIGALLOC);
 	if (has_bigalloc) {
+		if (le32_to_cpu(es->s_log_cluster_size) >
+		    EXT4_MAX_CLUSTER_LOG_SIZE - EXT4_MIN_BLOCK_LOG_SIZE) {
+			ext4_msg(sb, KERN_ERR, "Invalid cluster size exponent");
+			goto failed_mount;
+		}
+		clustersize = BLOCK_SIZE << le32_to_cpu(es->s_log_cluster_size);
 		if (clustersize < blocksize) {
 			ext4_msg(sb, KERN_ERR,
 				 "cluster size (%d) smaller than "
@@ -3576,12 +3591,9 @@ static int ext4_fill_super(struct super_block *sb, void *data, int silent)
 			goto failed_mount;
 		}
 	} else {
-		if (clustersize != blocksize) {
-			ext4_warning(sb, "fragment/cluster size (%d) != "
-				     "block size (%d)", clustersize,
-				     blocksize);
-			clustersize = blocksize;
-		}
+		clustersize = blocksize;
+		if (es->s_log_cluster_size != es->s_log_block_size)
+			ext4_warning(sb, "ignoring inconsistent fragment size");
 		if (sbi->s_blocks_per_group > blocksize * 8) {
 			ext4_msg(sb, KERN_ERR,
 				 "#blocks per group too big: %lu",
