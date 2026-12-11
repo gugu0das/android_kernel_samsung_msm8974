@@ -4,6 +4,7 @@
 #include <linux/hrtimer.h>
 #include <linux/sched.h>
 #include <linux/workqueue.h>
+#include <linux/module.h>
 #include <linux/e470s_freq.h>
 #include <linux/e470s_steps.h>
 
@@ -21,6 +22,7 @@ static s64 thermal_until, battery_until, soc_until;
 static unsigned int owner = NR_CPUS, level = E470S_NORMAL_KHZ;
 static s64 expires, peak_until, rest_until, window_end;
 static unsigned int reserved_ms;
+static unsigned int profile = 2, peak_requests;
 struct load_history {
 	pid_t tid;
 	unsigned int samples;
@@ -208,7 +210,7 @@ unsigned int e470s_step_target(struct cpufreq_policy *p,
 		interval_us <= SAMPLE_GAP_MS * 1000 && foreground_thread() &&
 		nr_running() == 1 && demand > E470S_NORMAL_KHZ;
 	spin_lock_irqsave(&gate_lock, flags);
-	if (!qualified || !ready_locked(now) || (owner != NR_CPUS && owner != p->cpu)) {
+	if (!profile || !qualified || !ready_locked(now) || (owner != NR_CPUS && owner != p->cpu)) {
 		h->samples = 0;
 		if (owner == p->cpu)
 			release_locked(now);
@@ -233,6 +235,8 @@ unsigned int e470s_step_target(struct cpufreq_policy *p,
 	    cur != level || p->user_policy.max < next)
 		goto out;
 	heavy_only = next == first_high;
+	if (!heavy_only && profile < 2)
+		goto out;
 	if (!heavy_only && !peak_until) {
 		if (now < rest_until)
 			goto out;
@@ -248,6 +252,8 @@ unsigned int e470s_step_target(struct cpufreq_policy *p,
 	}
 	owner = p->cpu;
 	level = next;
+	if (level == E470S_PEAK_KHZ)
+		peak_requests++;
 	expires = heavy_only ? now + HEAVY_LEASE_MS : peak_until;
 	h->samples = 0;
 	schedule_work(&policy_work);
@@ -258,3 +264,42 @@ out:
 	spin_unlock_irqrestore(&gate_lock, flags);
 	return wanted;
 }
+
+
+static int set_profile(const char *val, const struct kernel_param *kp)
+{
+	unsigned int n;
+	unsigned long flags;
+	if (kstrtouint(val, 0, &n) || n > 2)
+		return -EINVAL;
+	spin_lock_irqsave(&gate_lock, flags);
+	if (profile != n) {
+		release_locked(now_ms());
+		profile = n;
+	}
+	spin_unlock_irqrestore(&gate_lock, flags);
+	return 0;
+}
+
+static int show_status(char *buf, const struct kernel_param *kp)
+{
+	unsigned long flags;
+	int len;
+	s64 now = now_ms();
+	spin_lock_irqsave(&gate_lock, flags);
+	len = scnprintf(buf, PAGE_SIZE,
+		"profile=%u verified_bin=%u panel=%u thermal_ok=%u battery_ok=%u soc_ok=%u owner=%d admitted_khz=%u peak_requests=%u reserved_ms=%u\n",
+		profile, bin_ok, panel_on, now < thermal_until, now < battery_until,
+		now < soc_until, owner == NR_CPUS ? -1 : (int)owner,
+		level, peak_requests, reserved_ms);
+	spin_unlock_irqrestore(&gate_lock, flags);
+	return len;
+}
+
+static const struct kernel_param_ops profile_ops = {
+	.set = set_profile,
+	.get = param_get_uint,
+};
+static const struct kernel_param_ops status_ops = { .get = show_status };
+module_param_cb(profile, &profile_ops, &profile, 0644);
+module_param_cb(status, &status_ops, NULL, 0444);
