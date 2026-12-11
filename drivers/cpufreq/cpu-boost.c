@@ -69,6 +69,7 @@ static unsigned int input_boost_ms = 40;
 #endif
 module_param(input_boost_ms, uint, 0644);
 
+static DEFINE_SPINLOCK(input_time_lock);
 static u64 last_input_time;
 #define MIN_INPUT_INTERVAL (150 * USEC_PER_MSEC)
 
@@ -272,6 +273,7 @@ static void do_input_boost(struct work_struct *work)
 static void cpuboost_input_event(struct input_handle *handle,
 		unsigned int type, unsigned int code, int value)
 {
+	unsigned long flags;
 	u64 now;
 
 #ifdef CONFIG_TOUCHBOOST_CONTROL
@@ -283,15 +285,13 @@ static void cpuboost_input_event(struct input_handle *handle,
 	if (!input_boost_freq)
 		return;
 
+	/* Input core serializes events per device, not across devices. */
+	spin_lock_irqsave(&input_time_lock, flags);
 	now = ktime_to_us(ktime_get());
-	if (now - last_input_time < MIN_INPUT_INTERVAL)
-		return;
-
-	if (work_pending(&input_boost_work))
-		return;
-
-	queue_work(cpu_boost_wq, &input_boost_work);
-	last_input_time = ktime_to_us(ktime_get());
+	if (now - last_input_time >= MIN_INPUT_INTERVAL &&
+	    queue_work(cpu_boost_wq, &input_boost_work))
+		last_input_time = now;
+	spin_unlock_irqrestore(&input_time_lock, flags);
 }
 
 static int cpuboost_input_connect(struct input_handler *handler,

@@ -21,6 +21,7 @@ def function(text, signature):
 stubs = r'''
 #include <assert.h>
 #include <limits.h>
+#include <stdint.h>
 #define min(a,b) ((a)<(b)?(a):(b))
 #define max(a,b) ((a)>(b)?(a):(b))
 #define pr_debug(...) ((void)0)
@@ -35,6 +36,23 @@ struct cpu_sync {
         int thread, input_boost_rem;
 };
 static struct cpu_sync sync_info[1];
+struct input_handle { int dummy; };
+typedef uint64_t u64;
+static u64 last_input_time, event_time;
+static int queue_available, submitted;
+#define MIN_INPUT_INTERVAL 150000
+#define ktime_get() event_time
+#define ktime_to_us(t) (t)
+#define spin_lock_irqsave(lock, flags) ((void)0)
+#define spin_unlock_irqrestore(lock, flags) ((void)0)
+static int try_queue(void)
+{
+        if (!queue_available)
+                return 0;
+        ++submitted;
+        return 1;
+}
+#define queue_work(wq, work) try_queue()
 static struct cpufreq_policy observed;
 static unsigned int input_boost_freq, input_boost_ms, updates;
 #define per_cpu(a,i) a[i]
@@ -55,6 +73,22 @@ tests = r'''
 int main(void)
 {
         struct cpufreq_policy p = {0, 300000, 1190400, 652800};
+
+        /* A rejected enqueue must leave the next event eligible. */
+        input_boost_freq = 652800;
+        event_time = (1ULL << 32) - 1;
+        cpuboost_input_event(0, 0, 0, 0);
+        assert(submitted == 0 && last_input_time == 0);
+        ++event_time;
+        queue_available = 1;
+        cpuboost_input_event(0, 0, 0, 0);
+        assert(submitted == 1 && last_input_time == event_time);
+        event_time += MIN_INPUT_INTERVAL - 1;
+        cpuboost_input_event(0, 0, 0, 0);
+        assert(submitted == 1);
+        ++event_time;
+        cpuboost_input_event(0, 0, 0, 0);
+        assert(submitted == 2);
 
         observed = p;
         input_boost_freq = 2265600;
@@ -109,8 +143,9 @@ with tempfile.TemporaryDirectory(prefix='e470-boost-') as d:
         function(header, 'static inline void cpufreq_verify_within_limits('),
         function(source, 'static int boost_adjust_notify('),
         function(source, 'static void do_input_boost('),
+        function(source, 'static void cpuboost_input_event('),
         tests,
     ]))
     subprocess.run(['cc', '-std=c99', str(test), '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
-print('PASS: touch worker and boost policy ceiling (host test; no device)')
+print('PASS: touch event rate limit, worker and boost policy ceiling (host test; no device)')
