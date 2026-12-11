@@ -681,6 +681,12 @@ static int msm8974_mclk_event(struct snd_soc_dapm_widget *w,
 	return 0;
 }
 
+static const struct snd_soc_dapm_widget jactive_mic_widgets[] = {
+	SND_SOC_DAPM_MIC("Main Mic", NULL),
+	SND_SOC_DAPM_MIC("Sub Mic", NULL),
+	SND_SOC_DAPM_MIC("Third Mic", NULL),
+};
+
 static const struct snd_soc_dapm_widget msm8974_dapm_widgets[] = {
 
 	SND_SOC_DAPM_SUPPLY("MCLK",  SND_SOC_NOPM, 0, 0,
@@ -1578,6 +1584,13 @@ static int msm_audrx_init(struct snd_soc_pcm_runtime *rtd)
 		pr_err("%s: LiQUID 8974 init Docking stat IRQ failed (%d)\n",
 			   __func__, err);
 		return err;
+	}
+
+	if (of_machine_is_compatible("samsung,jactivelteskt")) {
+		err = snd_soc_dapm_new_controls(dapm, jactive_mic_widgets,
+						ARRAY_SIZE(jactive_mic_widgets));
+		if (err)
+			return err;
 	}
 
 	snd_soc_dapm_new_controls(dapm, msm8974_dapm_widgets,

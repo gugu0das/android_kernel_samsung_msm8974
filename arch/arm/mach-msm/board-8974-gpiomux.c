@@ -1543,6 +1543,9 @@ void __init msm_8974_init_gpiomux(void)
 
 	/* The reference board assigns different functions to JACTIVE pins. */
 	if (of_machine_is_compatible("samsung,jactivelteskt")) {
+		msm_gpiomux_install(msm8974_slimbus_config,
+				    ARRAY_SIZE(msm8974_slimbus_config));
+		msm_gpiomux_install(msm_taiko_config, ARRAY_SIZE(msm_taiko_config));
 		msm_gpiomux_sdc3_install();
 		msm_gpiomux_install(jactive_configs,
 				    ARRAY_SIZE(jactive_configs));

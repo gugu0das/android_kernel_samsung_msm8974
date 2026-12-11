@@ -307,3 +307,41 @@
 		};
 	};
 };
+
+&slim_msm {
+	taiko_codec {
+		qcom,cdc-micbias-cfilt1-mv = <2800>;
+		qcom,cdc-micbias-cfilt2-mv = <2800>;
+		qcom,cdc-micbias-cfilt3-mv = <2800>;
+	};
+};
+
+&soc {
+	sound {
+		qcom,model = "msm8974-taiko-cdp-snd-card";
+		qcom,audio-routing =
+			"RX_BIAS", "MCLK",
+			"LDO_H", "MCLK",
+			"AIF4 MAD", "MCLK",
+			"AMIC1", "MIC BIAS1 External",
+			"MIC BIAS1 External", "Main Mic",
+			"AMIC2", "MIC BIAS2 External",
+			"MIC BIAS2 External", "Headset Mic",
+			"AMIC3", "MIC BIAS3 External",
+			"MIC BIAS3 External", "Sub Mic",
+			"AMIC4", "MIC BIAS4 External",
+			"MIC BIAS4 External", "Third Mic",
+			"DMIC1", "MIC BIAS1 External",
+			"MIC BIAS1 External", "Digital Mic1",
+			"DMIC2", "MIC BIAS1 External",
+			"MIC BIAS1 External", "Digital Mic2",
+			"DMIC3", "MIC BIAS3 External",
+			"MIC BIAS3 External", "Digital Mic3",
+			"DMIC4", "MIC BIAS3 External",
+			"MIC BIAS3 External", "Digital Mic4",
+			"DMIC5", "MIC BIAS4 External",
+			"MIC BIAS4 External", "Digital Mic5",
+			"DMIC6", "MIC BIAS4 External",
+			"MIC BIAS4 External", "Digital Mic6";
+	};
+};
