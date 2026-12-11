@@ -16,7 +16,7 @@
 
 / {
 	model = "Samsung JACTIVE rev0.3";
-	compatible = "qcom,msm8974-cdp", "qcom,msm8974", "qcom,cdp";
+	compatible = "samsung,jactivelteskt", "qcom,msm8974-cdp", "qcom,msm8974", "qcom,cdp";
 	/* qcom,msm-id = <126 1 0>; */
 	qcom,msm-id = <0x7E015201 3 0>,
 				<0xB8015201 3 0>;

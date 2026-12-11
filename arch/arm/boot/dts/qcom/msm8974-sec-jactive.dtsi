@@ -12,6 +12,16 @@
 
 #include "msm8974-v2.0-1.dtsi"
 
+/ {
+	aliases {
+		serial0 = &blsp1_uart1;
+	};
+};
+
+&blsp1_uart1 {
+	status = "okay";
+};
+
 &soc {
 	gpio_keys {
 		compatible = "gpio-keys";

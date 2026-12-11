@@ -13,6 +13,7 @@
 
 #include <linux/init.h>
 #include <linux/ioport.h>
+#include <linux/of.h>
 #include <mach/board.h>
 #include <mach/gpio.h>
 #include <mach/gpiomux.h>
@@ -1451,6 +1452,17 @@ static struct msm_gpiomux_config apq8074_interposer_config[] __initdata = {
 };
 
 
+static struct msm_gpiomux_config jactive_uart_configs[] __initdata = {
+	{
+		.gpio = 4,
+		.settings = { [GPIOMUX_SUSPENDED] = &gpio_uart_config },
+	},
+	{
+		.gpio = 5,
+		.settings = { [GPIOMUX_SUSPENDED] = &gpio_uart_config },
+	},
+};
+
 void __init msm_8974_init_gpiomux(void)
 {
 	int rc;
@@ -1465,6 +1477,13 @@ void __init msm_8974_init_gpiomux(void)
 		socinfo_get_version());
 	if (socinfo_get_version() >= 0x20000)
 		msm_tlmm_misc_reg_write(TLMM_SPARE_REG, 0xf);
+
+	/* The reference board assigns different functions to JACTIVE pins. */
+	if (of_machine_is_compatible("samsung,jactivelteskt")) {
+		msm_gpiomux_install(jactive_uart_configs,
+				    ARRAY_SIZE(jactive_uart_configs));
+		return;
+	}
 
 #if defined(CONFIG_KS8851) || defined(CONFIG_KS8851_MODULE)
 	if (!(of_board_is_dragonboard() && machine_is_apq8074()))
