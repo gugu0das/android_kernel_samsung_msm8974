@@ -1452,7 +1452,7 @@ static struct msm_gpiomux_config apq8074_interposer_config[] __initdata = {
 };
 
 
-static struct msm_gpiomux_config jactive_uart_configs[] __initdata = {
+static struct msm_gpiomux_config jactive_configs[] __initdata = {
 	{
 		.gpio = 4,
 		.settings = { [GPIOMUX_SUSPENDED] = &gpio_uart_config },
@@ -1460,6 +1460,14 @@ static struct msm_gpiomux_config jactive_uart_configs[] __initdata = {
 	{
 		.gpio = 5,
 		.settings = { [GPIOMUX_SUSPENDED] = &gpio_uart_config },
+	},
+	{	/* FUEL_SDA_1.8V */
+		.gpio = 23,
+		.settings = { [GPIOMUX_ACTIVE] = &gpio_suspend_config[0] },
+	},
+	{	/* FUEL_SCL_1.8V */
+		.gpio = 24,
+		.settings = { [GPIOMUX_ACTIVE] = &gpio_suspend_config[0] },
 	},
 };
 
@@ -1480,8 +1488,8 @@ void __init msm_8974_init_gpiomux(void)
 
 	/* The reference board assigns different functions to JACTIVE pins. */
 	if (of_machine_is_compatible("samsung,jactivelteskt")) {
-		msm_gpiomux_install(jactive_uart_configs,
-				    ARRAY_SIZE(jactive_uart_configs));
+		msm_gpiomux_install(jactive_configs,
+				    ARRAY_SIZE(jactive_configs));
 		return;
 	}
 
