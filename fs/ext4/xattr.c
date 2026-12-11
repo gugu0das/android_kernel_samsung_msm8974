@@ -149,9 +149,12 @@ ext4_xattr_check_names(struct ext4_xattr_entry *entry, void *end,
 {
 	struct ext4_xattr_entry *e = entry;
 
+	if ((void *)e + sizeof(__u32) > end)
+		return -EIO;
+
 	while (!IS_LAST_ENTRY(e)) {
 		struct ext4_xattr_entry *next = EXT4_XATTR_NEXT(e);
-		if ((void *)next >= end)
+		if ((void *)next + sizeof(__u32) > end)
 			return -EIO;
 		e = next;
 	}
