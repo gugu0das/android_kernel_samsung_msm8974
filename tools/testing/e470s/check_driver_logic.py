@@ -1026,3 +1026,70 @@ int main(void)
     return 0;
 }
 """)
+
+vadc = "drivers/hwmon/qpnp-adc-voltage.c"
+check("PM8941 VADC: channel lookup, reference fallback and synchronous completion", """
+#include <stdint.h>
+#define pr_debug(...) ((void)0)
+#define pr_err(...) ((void)0)
+enum qpnp_vadc_channels { REF_625MV = 9, SPARE1 = 3, MPP4_DIV3 = 35 };
+enum { PATH_SCALING_NONE = 1, SCALE_NONE = 1 };
+struct channel { int channel_num, chan_path_prescaling, adc_scale_fn; };
+struct properties { int offset_gain_numerator, offset_gain_denominator; };
+struct mux { int amux_channel; struct properties *chan_prop; };
+struct adc { struct channel *adc_channels; struct mux *amux_prop; void *adc_prop; };
+struct qpnp_vadc_chip { struct adc *adc; int max_channels_available, vadc_iadc_sync_lock; };
+struct qpnp_vadc_result { int adc_code; };
+static int reads, scales, unlocks, conversion_error;
+static const struct { int num, den; } qpnp_vadc_amux_scaling_ratio[] = { {1,3} };
+static int qpnp_vadc_read_conversion_result(struct qpnp_vadc_chip *v, int *code)
+{
+    ++reads;
+    *code = 27;
+    return conversion_error;
+}
+static void scale(struct qpnp_vadc_chip *v, int code, void *p, struct properties *c,
+                  struct qpnp_vadc_result *r)
+{
+    assert(code == 27 && c->offset_gain_denominator == 3);
+    ++scales;
+}
+static const struct {
+    void (*chan)(struct qpnp_vadc_chip *, int, void *, struct properties *, struct qpnp_vadc_result *);
+} vadc_scale_fn[] = { {scale} };
+static void qpnp_vadc_unlock(struct qpnp_vadc_chip *v)
+{
+    assert(!v->vadc_iadc_sync_lock);
+    ++unlocks;
+}
+""", [(vadc, "qpnp_vadc_channel_index"), (vadc, "qpnp_vadc_625mv_channel_sel"),
+      (vadc, "qpnp_vadc_iadc_sync_complete_request")], """
+int main(void)
+{
+    struct channel channels[] = {{REF_625MV, 0, 0}, {SPARE1, 0, 0}};
+    struct properties props = {0};
+    struct mux mux = {0, &props};
+    struct adc adc = {channels, &mux, NULL};
+    struct qpnp_vadc_chip v = {&adc, 0, 1};
+    struct qpnp_vadc_result result = {0};
+    uint32_t ref = 0;
+    assert(qpnp_vadc_channel_index(&v, REF_625MV) == -EINVAL);
+    qpnp_vadc_625mv_channel_sel(&v, &ref);
+    assert(ref == REF_625MV);
+    v.max_channels_available = 2;
+    assert(qpnp_vadc_channel_index(&v, REF_625MV) == 0);
+    assert(qpnp_vadc_channel_index(&v, SPARE1) == 1);
+    qpnp_vadc_625mv_channel_sel(&v, &ref);
+    assert(ref == SPARE1);
+    assert(qpnp_vadc_iadc_sync_complete_request(&v, MPP4_DIV3, &result) == -EINVAL);
+    assert(unlocks == 1 && !reads && !scales);
+    v.vadc_iadc_sync_lock = 1;
+    assert(!qpnp_vadc_iadc_sync_complete_request(&v, SPARE1, &result));
+    assert(unlocks == 2 && reads == 1 && scales == 1);
+    conversion_error = -EIO;
+    v.vadc_iadc_sync_lock = 1;
+    assert(qpnp_vadc_iadc_sync_complete_request(&v, SPARE1, &result) == -EIO);
+    assert(unlocks == 3 && reads == 2 && scales == 1);
+    return 0;
+}
+""")

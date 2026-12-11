@@ -1141,17 +1141,22 @@ int32_t qpnp_vbat_sns_comp_result(struct qpnp_vadc_chip *vadc,
 }
 EXPORT_SYMBOL(qpnp_vbat_sns_comp_result);
 
+static int qpnp_vadc_channel_index(struct qpnp_vadc_chip *vadc,
+				enum qpnp_vadc_channels channel)
+{
+	int i;
+
+	for (i = 0; i < vadc->max_channels_available; i++)
+		if (vadc->adc->adc_channels[i].channel_num == channel)
+			return i;
+	return -EINVAL;
+}
+
 static void qpnp_vadc_625mv_channel_sel(struct qpnp_vadc_chip *vadc,
 				uint32_t *ref_channel_sel)
 {
-	uint32_t dt_index = 0;
-
 	/* Check if the buffered 625mV channel exists */
-	while ((vadc->adc->adc_channels[dt_index].channel_num
-		!= SPARE1) && (dt_index < vadc->max_channels_available))
-		dt_index++;
-
-	if (dt_index >= vadc->max_channels_available) {
+	if (qpnp_vadc_channel_index(vadc, SPARE1) < 0) {
 		pr_debug("Use default 625mV ref channel\n");
 		*ref_channel_sel = REF_625MV;
 	} else {
@@ -1451,11 +1456,9 @@ static int32_t qpnp_vadc_manage_meas_int_requests(struct qpnp_vadc_chip *chip)
 		pr_debug("put meas interval back in queue\n");
 		vadc->adc->amux_prop->amux_channel =
 				vadc->state_copy->vadc_meas_amux.channel_num;
-		while ((vadc->adc->adc_channels[dt_index].channel_num
-			!= vadc->adc->amux_prop->amux_channel) &&
-			(dt_index < vadc->max_channels_available))
-			dt_index++;
-		if (dt_index >= vadc->max_channels_available) {
+		dt_index = qpnp_vadc_channel_index(vadc,
+				vadc->adc->amux_prop->amux_channel);
+		if (dt_index < 0) {
 			pr_err("not a valid VADC channel\n");
 			rc = -EINVAL;
 			return rc;
@@ -1527,11 +1530,9 @@ int32_t qpnp_vadc_conv_seq_request(struct qpnp_vadc_chip *vadc,
 
 	vadc->adc->amux_prop->amux_channel = channel;
 
-	while ((vadc->adc->adc_channels[dt_index].channel_num
-		!= channel) && (dt_index < vadc->max_channels_available))
-		dt_index++;
+	dt_index = qpnp_vadc_channel_index(vadc, channel);
 
-	if (dt_index >= vadc->max_channels_available) {
+	if (dt_index < 0) {
 		pr_err("not a valid VADC channel\n");
 		rc = -EINVAL;
 		goto fail_unlock;
@@ -1838,11 +1839,9 @@ int32_t qpnp_vadc_iadc_sync_request(struct qpnp_vadc_chip *vadc,
 
 	vadc->adc->amux_prop->amux_channel = channel;
 
-	while ((vadc->adc->adc_channels[dt_index].channel_num
-		!= channel) && (dt_index < vadc->max_channels_available))
-		dt_index++;
+	dt_index = qpnp_vadc_channel_index(vadc, channel);
 
-	if (dt_index >= vadc->max_channels_available) {
+	if (dt_index < 0) {
 		pr_err("not a valid VADC channel\n");
 		rc = -EINVAL;
 		goto fail;
@@ -1894,9 +1893,11 @@ int32_t qpnp_vadc_iadc_sync_complete_request(struct qpnp_vadc_chip *vadc,
 
 	vadc->adc->amux_prop->amux_channel = channel;
 
-	while ((vadc->adc->adc_channels[dt_index].channel_num
-		!= channel) && (dt_index < vadc->max_channels_available))
-		dt_index++;
+	dt_index = qpnp_vadc_channel_index(vadc, channel);
+	if (dt_index < 0) {
+		rc = dt_index;
+		goto fail;
+	}
 
 	rc = qpnp_vadc_read_conversion_result(vadc, &result->adc_code);
 	if (rc) {
@@ -2002,14 +2003,8 @@ int32_t qpnp_vadc_channel_monitor(struct qpnp_vadc_chip *chip,
 	mutex_lock(&vadc->adc->adc_lock);
 
 	channel = param->channel;
-	while (idx < vadc->max_channels_available) {
-		if (vadc->adc->adc_channels[idx].channel_num == channel)
-			break;
-		 else
-			idx++;
-	}
-
-	if (idx >= vadc->max_channels_available)  {
+	idx = qpnp_vadc_channel_index(vadc, channel);
+	if (idx < 0) {
 		pr_err("not a valid VADC channel\n");
 		rc = -EINVAL;
 		goto fail_unlock;
