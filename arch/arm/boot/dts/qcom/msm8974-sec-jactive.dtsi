@@ -286,3 +286,24 @@
 		qcom,src-sel = <0>;
 	};
 };
+
+/ {
+	aliases {
+		i2c13 = &charger_i2c;
+	};
+};
+
+&soc {
+	charger_i2c: i2c-charger {
+		compatible = "i2c-gpio";
+		gpios = <&msmgpio 51 0>, <&msmgpio 52 0>;
+		i2c-gpio,delay-us = <2>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		charger@66 {
+			compatible = "samsung,e470s-max77803";
+			reg = <0x66>;
+		};
+	};
+};
