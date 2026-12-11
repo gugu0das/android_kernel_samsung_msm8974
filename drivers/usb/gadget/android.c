@@ -719,6 +719,20 @@ struct acm_function_config {
 	struct usb_function_instance *f_acm_inst[MAX_ACM_INSTANCES];
 };
 
+/* Magma-NX declares a single local ACM tty before enabling the gadget. */
+static ssize_t jactive_acm_instances_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	return sysfs_streq(buf, "1") ? (ssize_t)count : -EINVAL;
+}
+
+static DEVICE_ATTR(instances, S_IWUSR, NULL, jactive_acm_instances_store);
+
+static struct device_attribute *jactive_acm_attributes[] = {
+	&dev_attr_instances,
+	NULL,
+};
+
 static int
 acm_function_init(struct android_usb_function *f,
 		struct usb_composite_dev *cdev)
@@ -729,6 +743,11 @@ acm_function_init(struct android_usb_function *f,
 	if (!config)
 		return -ENOMEM;
 	f->config = config;
+	if (of_machine_is_compatible("samsung,jactivelteskt")) {
+		strlcpy(acm_transports, "tty", sizeof(acm_transports));
+		f->attributes = jactive_acm_attributes;
+	}
+
 
 	return 0;
 }
