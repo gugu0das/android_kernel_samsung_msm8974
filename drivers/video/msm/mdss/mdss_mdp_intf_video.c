@@ -1081,6 +1081,10 @@ static int mdss_mdp_video_display(struct mdss_mdp_ctl *ctl, void *arg)
 		rc = mdss_iommu_ctrl(1);
 		e470s_diag_mark(E470S_IOMMU, rc);
 		if (IS_ERR_VALUE(rc)) {
+			if (pdata->defer_splash_kickoff) {
+				video_vsync_irq_disable(ctl);
+				ctx->wait_pending = 0;
+			}
 			pr_err("IOMMU attach failed\n");
 			return rc;
 		}
