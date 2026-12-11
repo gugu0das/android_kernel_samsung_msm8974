@@ -149,3 +149,19 @@ with tempfile.TemporaryDirectory(prefix='e470-boost-') as d:
     subprocess.run(['cc', '-std=c99', str(test), '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
 print('PASS: touch event rate limit, worker and boost policy ceiling (host test; no device)')
+
+with tempfile.TemporaryDirectory(prefix='e470-boost-lab-') as d:
+    test = Path(d) / 'input.c'
+    exe = Path(d) / 'input'
+    test.write_text(stubs + function(source, 'static void cpuboost_input_event(') + '''
+int main(void) {
+    input_boost_freq = 2265600; queue_available = 1;
+    for (event_time=150000; event_time<3000000; event_time+=150000)
+        cpuboost_input_event(0, 0, 0, 0);
+    assert(submitted==0 && last_input_time==0);
+    return 0;
+}
+''')
+    subprocess.run(['cc','-std=c99','-DCONFIG_MACH_JACTIVESKT',str(test),'-o',str(exe)],check=True)
+    subprocess.run([str(exe)],check=True)
+print('PASS: E470S repeated input never queues forced CPU floors')
