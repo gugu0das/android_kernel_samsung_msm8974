@@ -356,6 +356,9 @@ struct mdss_dsi_ctrl_pdata {
 	int pwm_pmic_gpio;
 	int pwm_lpg_chan;
 	int bklt_max;
+	const u8 *jactive_pwm;
+	char jactive_bl_payload[2];
+	struct dsi_cmd_desc jactive_bl_cmd;
 	int new_fps;
 	int pwm_enabled;
 	int clk_lane_cnt;

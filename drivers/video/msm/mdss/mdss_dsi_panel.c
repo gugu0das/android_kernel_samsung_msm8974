@@ -189,10 +189,13 @@ static void mdss_dsi_panel_bklt_dcs(struct mdss_dsi_ctrl_pdata *ctrl, int level)
 
 	pr_debug("%s: level=%d\n", __func__, level);
 
-	led_pwm1[1] = (unsigned char)level;
+	if (ctrl->jactive_pwm)
+		ctrl->jactive_bl_payload[1] = ctrl->jactive_pwm[clamp(level, 0, 255)];
+	else
+		led_pwm1[1] = (unsigned char)level;
 
 	memset(&cmdreq, 0, sizeof(cmdreq));
-	cmdreq.cmds = &backlight_cmd;
+	cmdreq.cmds = ctrl->jactive_pwm ? &ctrl->jactive_bl_cmd : &backlight_cmd;
 	cmdreq.cmds_cnt = 1;
 	cmdreq.flags = CMD_REQ_COMMIT | CMD_CLK_CTRL;
 	cmdreq.rlen = 0;
@@ -251,6 +254,48 @@ disp_en_gpio_err:
 	return rc;
 }
 
+/* E470S powers the panel and backlight before releasing reset. */
+static int jactive_panel_reset(struct mdss_dsi_ctrl_pdata *ctrl, int enable)
+{
+	int rc = 0;
+
+	if (enable) {
+		rc = mdss_dsi_request_gpios(ctrl);
+		if (rc)
+			return rc;
+		if (ctrl->panel_data.panel_info.cont_splash_enabled)
+			return 0;
+		msleep(20);
+		rc = gpio_direction_output(ctrl->disp_en_gpio, 1);
+		if (rc)
+			goto release;
+		rc = gpio_direction_output(ctrl->bklt_en_gpio, 1);
+		if (rc)
+			goto disable_display;
+		msleep(20);
+		rc = gpio_direction_output(ctrl->rst_gpio, 1);
+		if (rc)
+			goto disable_backlight;
+		msleep(20);
+		ctrl->ctrl_state &= ~CTRL_STATE_PANEL_INIT;
+		return 0;
+	}
+
+	gpio_set_value_cansleep(ctrl->rst_gpio, 0);
+	msleep(20);
+disable_backlight:
+	gpio_set_value_cansleep(ctrl->bklt_en_gpio, 0);
+disable_display:
+	gpio_set_value_cansleep(ctrl->disp_en_gpio, 0);
+release:
+	gpio_free(ctrl->rst_gpio);
+	gpio_free(ctrl->bklt_en_gpio);
+	gpio_free(ctrl->disp_en_gpio);
+	if (gpio_is_valid(ctrl->mode_gpio))
+		gpio_free(ctrl->mode_gpio);
+	return rc;
+}
+
 int mdss_dsi_panel_reset(struct mdss_panel_data *pdata, int enable)
 {
 	struct mdss_dsi_ctrl_pdata *ctrl_pdata = NULL;
@@ -264,6 +309,14 @@ int mdss_dsi_panel_reset(struct mdss_panel_data *pdata, int enable)
 
 	ctrl_pdata = container_of(pdata, struct mdss_dsi_ctrl_pdata,
 				panel_data);
+
+	if (ctrl_pdata->jactive_pwm) {
+		if (!gpio_is_valid(ctrl_pdata->rst_gpio) ||
+		    !gpio_is_valid(ctrl_pdata->disp_en_gpio) ||
+		    !gpio_is_valid(ctrl_pdata->bklt_en_gpio))
+			return -EINVAL;
+		return jactive_panel_reset(ctrl_pdata, enable);
+	}
 
 	if (!gpio_is_valid(ctrl_pdata->disp_en_gpio)) {
 		pr_debug("%s:%d, reset line not configured\n",
@@ -1997,6 +2050,20 @@ int mdss_dsi_panel_init(struct device_node *node,
 	} else {
 		pr_info("%s: Panel Name = %s\n", __func__, panel_name);
 		strlcpy(&pinfo->panel_name[0], panel_name, MDSS_MAX_PANEL_LEN);
+	}
+	if (of_device_is_compatible(node, "samsung,e470s-s6d6fa0")) {
+		int len;
+		struct dsi_cmd_desc *cmd = &ctrl_pdata->jactive_bl_cmd;
+
+		ctrl_pdata->jactive_pwm = of_get_property(node,
+					"samsung,brightness-pwm-table", &len);
+		if (!ctrl_pdata->jactive_pwm || len != 256)
+			return -EINVAL;
+		*cmd = backlight_cmd;
+		cmd->dchdr.dtype = DTYPE_DCS_LWRITE;
+		cmd->dchdr.wait = 0;
+		cmd->payload = ctrl_pdata->jactive_bl_payload;
+		cmd->payload[0] = 0x51;
 	}
 	rc = mdss_panel_parse_dt(node, ctrl_pdata);
 	if (rc) {

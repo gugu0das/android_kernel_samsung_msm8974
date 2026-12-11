@@ -158,3 +158,32 @@
 &mdss_fb0 {
 	qcom,memblock-reserve = <0x03200000 0x01f00000>;
 };
+
+#include "dsi-panel-e470s-s6d6fa0.dtsi"
+
+&mdss_mdp {
+	qcom,mdss-pref-prim-intf = "dsi";
+};
+
+&mdss_dsi0 {
+	qcom,dsi-pref-prim-pan = <&e470s_panel>;
+	qcom,platform-enable-gpio = <&msmgpio 120 0>;
+	qcom,platform-reset-gpio = <&pm8941_gpios 19 0>;
+	qcom,platform-bklight-en-gpio = <&pm8941_gpios 26 1>;
+	qcom,platform-regulator-settings = [07 09 03 00 20 00 01];
+};
+
+&pm8941_gpios {
+	gpio@d200 {
+		qcom,mode = <1>;
+		qcom,output-type = <0>;
+		qcom,pull = <5>;
+		qcom,vin-sel = <2>;
+		qcom,out-strength = <2>;
+		qcom,src-sel = <0>;
+		qcom,master-en = <1>;
+	};
+	gpio@d900 {
+		qcom,vin-sel = <2>;
+	};
+};
