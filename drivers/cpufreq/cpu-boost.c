@@ -216,6 +216,9 @@ static int boost_migration_notify(struct notifier_block *nb,
 	unsigned long flags;
 	struct cpu_sync *s = &per_cpu(sync_info, dest_cpu);
 
+#ifdef CONFIG_MACH_JACTIVESKT
+	return NOTIFY_OK;
+#endif
 	if (!boost_ms)
 		return NOTIFY_OK;
 
@@ -276,6 +279,9 @@ static void cpuboost_input_event(struct input_handle *handle,
 	unsigned long flags;
 	u64 now;
 
+#ifdef CONFIG_MACH_JACTIVESKT
+	return;
+#endif
 #ifdef CONFIG_TOUCHBOOST_CONTROL
 	// if touch boost (input boost) is switched off, do nothing
 	if (!input_boost_status)

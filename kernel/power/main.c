@@ -871,6 +871,13 @@ int set_freq_limit(unsigned long id, unsigned int freq)
 {
 	ssize_t ret = -EINVAL;
 
+#ifdef CONFIG_MACH_JACTIVESKT
+	if (id & DVFS_TOUCH_ID) {
+		id &= ~DVFS_TOUCH_ID;
+		if (!id)
+			return 0;
+	}
+#endif
 	mutex_lock(&cpufreq_limit_mutex);
 
 	if (cpufreq_min_touch) {

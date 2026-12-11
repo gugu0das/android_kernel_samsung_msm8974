@@ -76,7 +76,7 @@ static unsigned int hispeed_freq = 1728000;
 static unsigned long go_hispeed_load = DEFAULT_GO_HISPEED_LOAD;
 
 /* Sampling down factor to be applied to min_sample_time at max freq */
-static unsigned int sampling_down_factor = 100000;
+static unsigned int sampling_down_factor = IS_ENABLED(CONFIG_MACH_JACTIVESKT) ? 0 : 100000;
 
 /* Target load.  Lower values result in higher CPU speeds. */
 #define DEFAULT_TARGET_LOAD 80
@@ -125,7 +125,7 @@ static u64 boostpulse_endtime;
 #define DEFAULT_TIMER_SLACK 20000
 static int timer_slack_val = DEFAULT_TIMER_SLACK;
 
-static bool io_is_busy = 1;
+static bool io_is_busy = IS_ENABLED(CONFIG_MACH_JACTIVESKT) ? 0 : 1;
 
 /*
  * If the max load among other CPUs is higher than up_threshold_any_cpu_load
@@ -134,7 +134,7 @@ static bool io_is_busy = 1;
  * sync_freq
  */
 static unsigned int up_threshold_any_cpu_load = 95;
-static unsigned int sync_freq = 729600;
+static unsigned int sync_freq = IS_ENABLED(CONFIG_MACH_JACTIVESKT) ? 0 : 729600;
 static unsigned int up_threshold_any_cpu_freq = 960000;
 
 static int cpufreq_governor_leegactive(struct cpufreq_policy *policy,
@@ -1046,6 +1046,8 @@ static ssize_t store_boost(struct kobject *kobj, struct attribute *attr,
 	if (ret < 0)
 		return ret;
 
+	if (IS_ENABLED(CONFIG_MACH_JACTIVESKT) && val)
+		return -EOPNOTSUPP;
 	boost_val = val;
 
 	if (boost_val) {
@@ -1070,6 +1072,8 @@ static ssize_t store_boostpulse(struct kobject *kobj, struct attribute *attr,
 	if (ret < 0)
 		return ret;
 
+	if (IS_ENABLED(CONFIG_MACH_JACTIVESKT))
+		return -EOPNOTSUPP;
 	boostpulse_endtime = ktime_to_us(ktime_get()) + boostpulse_duration_val;
 	trace_cpufreq_leegactive_boost("pulse");
 	cpufreq_leegactive_boost();
@@ -1117,6 +1121,8 @@ static ssize_t store_io_is_busy(struct kobject *kobj,
 	ret = kstrtoul(buf, 0, &val);
 	if (ret < 0)
 		return ret;
+	if (IS_ENABLED(CONFIG_MACH_JACTIVESKT) && val)
+		return -EOPNOTSUPP;
 	io_is_busy = val;
 	return count;
 }
@@ -1139,6 +1145,8 @@ static ssize_t store_sync_freq(struct kobject *kobj,
 	ret = kstrtoul(buf, 0, &val);
 	if (ret < 0)
 		return ret;
+	if (IS_ENABLED(CONFIG_MACH_JACTIVESKT) && val)
+		return -EOPNOTSUPP;
 	sync_freq = val;
 	return count;
 }
@@ -1427,7 +1435,7 @@ static int __init cpufreq_leegactive_init(void)
 	return cpufreq_register_governor(&cpufreq_gov_leegactive);
 }
 
-#ifdef CONFIG_CPU_FREQ_DEFAULT_GOV_leegactive
+#ifdef CONFIG_CPU_FREQ_DEFAULT_GOV_LEEGACTIVE
 fs_initcall(cpufreq_leegactive_init);
 #else
 module_init(cpufreq_leegactive_init);
