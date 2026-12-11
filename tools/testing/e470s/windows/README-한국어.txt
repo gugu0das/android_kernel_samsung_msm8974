@@ -11,7 +11,9 @@
 6. 셸은 열리지만 부팅 완료 값이 비어 있으면 mounts.txt와 kernel.txt를 먼저, 1인데 화면만 검으면 graphics.txt와 선택한 screen.png를 먼저 확인합니다. 스크린샷이 정상인데 LCD가 검다면 실제 패널/백라이트 경로를 좁혀 봅니다. dmesg 권한 오류는 그대로 기록됩니다. 루팅·재부팅·설정 변경 명령은 수집기에 없습니다.
 7. 공유할 때는 각 폴더의 summary.txt, boot-progress.txt, timeline.txt와 화면 증상을 먼저 보내 주세요. ADB 미연결이면 windows-usb.txt도 포함하세요. 원본 logcat, 화면, 커널 로그는 앱 이름·알림·식별자가 포함될 수 있으므로 필요한 부분만 확인 후 공유하세요.
 
-이 후보의 uname -r에는 e470s-drivers1이 들어갑니다. summary.txt에서 확인하세요.
+이 후보의 uname -r에는 e470s-panel2이 들어갑니다. summary.txt에서 확인하세요.
 기존 3.4의 storage-format.txt에서 /data와 /cache가 모두 ext4인지 확인하세요. f2fs이거나 형식을 확인할 수 없으면 3.10 후보 시험은 보류하세요. 이 시험을 위해 포맷할 필요는 없습니다.
 driver-nodes.txt에는 NFC 노드, 사운드 카드, 프레임버퍼, 배터리 원시 잔량·전압, 충전 입력 상태와 microSD 호스트가 기록됩니다. 읽기 권한과 probe 상태에 따라 값이 비어 있을 수 있습니다.
 상세한 설정 및 드라이버 비교 CSV는 패키지의 evidence/audit에 있습니다.
+
+muic.txt에 MAX77803의 STATUS1, STATUS2, CTRL1 값이 16진수 순서대로 기록됩니다. STATUS1/2는 함께 읽고 CTRL1은 따로 읽습니다. USB 연결 알림 성공 여부는 Windows PnP 및 DWC3 로그와 별도로 확인합니다.

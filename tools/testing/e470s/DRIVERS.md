@@ -34,3 +34,15 @@ ARM EABI GCC 4.8, ARCH=arm, jactivelteskt_defconfig를 사용한다. zImage 및 
     python3 -B tools/testing/e470s/check_driver_image.py known-good-3.4-boot.img candidate-boot.img
 
 이 패키지는 boot.img를 담은 일반 ZIP이다. 패키징은 Samsung boot header의 로드 주소·부트 인자와 원래 램디스크를 보존하고 커널과 QCDT만 교체한다. 부트 ID, 페이지 정렬, 20 MiB 파티션 한도 및 SEANDROIDENFORCE 꼬리를 검사한다.
+
+
+## 85608a58 이후 3.10 패널·USB 시험 후보
+
+`jactivelteskt_defconfig`와 Magma-NX 램디스크를 사용한다. uname 식별자는 `3.10.84-e470s-panel2`다.
+패널 GPIO 공급자가 늦으면 probe를 재시도한다. 커널 로그의 `E470S panel registered`와
+`first video frame, panel command rc=`로 등록과 첫 프레임을 구별한다. rc=0은 DSI 전송 결과이고 실제 표시 확인은 별도로 필요하다.
+DWC3 자식 probe 실패 시 정리하고, 듀얼롤 PHY 초기화 전 전원 속성 처리도 검사한다.
+MUIC 진단은 0x25에서 STATUS1/2와 CTRL1을 읽는다. Windows 수집기의 muic.txt에서 순서대로 확인한다.
+데이터 케이블 분류, 리비전별 AP/CP 스위치와 SAFEOUT, attach/detach IRQ를 DWC3 PRESENT에 연결하는 작업은 남아 있다.
+검증 전 단순 충전 입력(CHGIN_OK)을 USB 데이터 케이블로 보고하거나 현재 AP 경로를 강제하지 않는다.
+리커버리 호환 이전 부팅 로그 기록기는 이 후보에 포함되지 않는다.
