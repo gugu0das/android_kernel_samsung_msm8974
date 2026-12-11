@@ -33,6 +33,7 @@ matches_magma() {
 }
 
 if ! matches_magma; then
+    log -t E470S-postboot "MagMa selector or target did not match; using vendor policy"
     exec "$shell" "$rom" "$@"
 fi
 
@@ -49,7 +50,11 @@ done
 # Let all of the ROM's interactive tuners run while their governor is active.
 "$shell" "$rom" "$@"
 rc=$?
-[ "$rc" -eq 0 ] || exit "$rc"
+if [ "$rc" -ne 0 ]; then
+    log -t E470S-postboot "vendor exit=$rc; leaving resulting policy in place"
+    exit "$rc"
+fi
+log -t E470S-postboot "vendor finished; previous non-interactive policies:$restore"
 
 for item in $restore; do
     cpu=${item%%:*}
