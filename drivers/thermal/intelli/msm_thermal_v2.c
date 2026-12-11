@@ -14,6 +14,7 @@
  * Modifications copyright (c) 2014
  */
 
+#include <linux/e470s_steps.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/module.h>
@@ -44,6 +45,9 @@
 #define MAX_THRESHOLD 2
 
 static struct msm_thermal_data msm_thermal_info;
+#ifdef CONFIG_E470S_STEPPED_BOOST
+static int board_cool_limit;
+#endif
 static struct delayed_work check_temp_work;
 static bool core_control_enabled;
 static uint32_t cpus_offlined;
@@ -1196,6 +1200,10 @@ static void __ref do_freq_control(long temp)
 static void __ref check_temp(struct work_struct *work)
 {
 	static int limit_init;
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	static unsigned int cool_samples;
+	bool cool = false;
+#endif
 	long temp = 0;
 	int ret = 0;
 
@@ -1219,8 +1227,16 @@ static void __ref check_temp(struct work_struct *work)
 	do_psm();
 	do_ocr();
 	do_freq_control(temp);
-	//pr_info("%s: worker is alive!\n", KBUILD_MODNAME);
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	cool = enabled && board_cool_limit > 0 &&
+		temp < board_cool_limit &&
+		temp < msm_thermal_info.limit_temp_degC - msm_thermal_info.temp_hysteresis_degC;
+#endif
 reschedule:
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	cool_samples = cool ? min(2U, cool_samples + 1) : 0;
+	e470s_step_thermal(cool_samples == 2, msm_thermal_info.poll_ms);
+#endif
 	if (enabled)
 		schedule_delayed_work(&check_temp_work,
 				msecs_to_jiffies(msm_thermal_info.poll_ms));
@@ -1589,6 +1605,9 @@ static int __ref set_enabled(const char *val, const struct kernel_param *kp)
 
 	if (*val == '0' || *val == 'n' || *val == 'N') {
 		enabled = 0;
+#ifdef CONFIG_E470S_STEPPED_BOOST
+		e470s_step_thermal(false, 0);
+#endif
 		disable_msm_thermal();
 		hotplug_init();
 		freq_mitigation_init();
@@ -1925,6 +1944,9 @@ int __devinit msm_thermal_init(struct msm_thermal_data *pdata)
 	BUG_ON(!pdata);
 	tsens_get_max_sensor_num(&max_tsens_num);
 	memcpy(&msm_thermal_info, pdata, sizeof(struct msm_thermal_data));
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	board_cool_limit = pdata->limit_temp_degC - pdata->temp_hysteresis_degC;
+#endif
 
 	if (create_sensor_id_map())
 		return -EINVAL;

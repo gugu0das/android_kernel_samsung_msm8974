@@ -10,6 +10,7 @@
  * GNU General Public License for more details.
  */
 
+#include <linux/e470s_steps.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/module.h>
@@ -417,10 +418,11 @@ static struct clk *cpu_clk[] = {
 	&krait3_clk.c,
 };
 
-static void get_krait_bin_format_b(struct platform_device *pdev,
+static bool get_krait_bin_format_b(struct platform_device *pdev,
 					int *speed, int *pvs, int *pvs_ver)
 {
 	u32 pte_efuse, redundant_sel;
+	bool valid = true;
 	struct resource *res;
 	void __iomem *base;
 
@@ -432,14 +434,14 @@ static void get_krait_bin_format_b(struct platform_device *pdev,
 	if (!res) {
 		dev_info(&pdev->dev,
 			 "No speed/PVS binning available. Defaulting to 0!\n");
-		return;
+		return false;
 	}
 
 	base = devm_ioremap(&pdev->dev, res->start, resource_size(res));
 	if (!base) {
 		dev_warn(&pdev->dev,
 			 "Unable to read efuse data. Defaulting to 0!\n");
-		return;
+		return false;
 	}
 
 	pte_efuse = readl_relaxed(base);
@@ -463,6 +465,7 @@ static void get_krait_bin_format_b(struct platform_device *pdev,
 		dev_info(&pdev->dev, "Speed bin: %d\n", *speed);
 	} else {
 		dev_warn(&pdev->dev, "Speed bin not set. Defaulting to 0!\n");
+		valid = false;
 		*speed = 0;
 	}
 
@@ -472,12 +475,14 @@ static void get_krait_bin_format_b(struct platform_device *pdev,
 		dev_info(&pdev->dev, "PVS bin: %d\n", *pvs);
 	} else {
 		dev_warn(&pdev->dev, "PVS bin not set. Defaulting to 0!\n");
+		valid = false;
 		*pvs = 0;
 	}
 
 	dev_info(&pdev->dev, "PVS version: %d\n", *pvs_ver);
 
 	devm_iounmap(&pdev->dev, base);
+	return valid;
 }
 
 static int parse_tbl(struct device *dev, char *prop, int num_cols,
@@ -680,6 +685,7 @@ static int clock_krait_8974_driver_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct clk *c;
+	bool verified_bin __maybe_unused;
 	int speed, pvs, pvs_ver, config_ver, rows, cpu;
 	unsigned long *freq, cur_rate, aux_rate;
 	int *uv, *ua;
@@ -770,13 +776,14 @@ static int clock_krait_8974_driver_probe(struct platform_device *pdev)
 		dev_info(&pdev->dev, "PVS config version: %d\n", config_ver);
 	}
 
-	get_krait_bin_format_b(pdev, &speed, &pvs, &pvs_ver);
+	verified_bin = get_krait_bin_format_b(pdev, &speed, &pvs, &pvs_ver);
 	snprintf(table_name, ARRAY_SIZE(table_name),
 			"qcom,speed%d-pvs%d-bin-v%d", speed, pvs, pvs_ver);
 
 	rows = parse_tbl(dev, table_name, 3,
 			(u32 **) &freq, (u32 **) &uv, (u32 **) &ua);
 	if (rows < 0) {
+		verified_bin = false;
 		/* Fall back to most conservative PVS table */
 		dev_err(dev, "Unable to load voltage plan %s!\n", table_name);
 		ret = parse_tbl(dev, "qcom,speed0-pvs0-bin-v0", 3,
@@ -791,6 +798,10 @@ static int clock_krait_8974_driver_probe(struct platform_device *pdev)
 		}
 	}
 
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	e470s_step_clock(verified_bin && speed == 1 && pvs <= 6 && !pvs_ver &&
+			 rows > 0 && freq[rows-1] == 2803200000UL);
+#endif
 	krait_update_uv(uv, rows, pvs ? 25000 : 0);
 
 	if (clk_init_vdd_class(dev, &krait0_clk.c, rows, freq, uv, ua))

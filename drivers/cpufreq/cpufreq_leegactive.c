@@ -17,6 +17,7 @@
  * Author: Gyu-Won Lee (gugu0das@gmail.com)
  */
 
+#include <linux/e470s_steps.h>
 #include <linux/cpu.h>
 #include <linux/cpumask.h>
 #include <linux/cpufreq.h>
@@ -531,6 +532,11 @@ static void cpufreq_leegactive_timer(unsigned long data)
 	if (!pcpu->demand.heavy)
 		new_freq = min(new_freq, e470s_normal_limit());
 #endif
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	new_freq = e470s_step_target(pcpu->policy, pcpu->freq_table, new_freq,
+			loadadjfreq / max(1U, freq_to_targetload(pcpu->policy->cur)),
+			delta_time);
+#endif
 	if (pcpu->target_freq >= hispeed_freq &&
 	    new_freq > pcpu->target_freq &&
 	    now - pcpu->hispeed_validate_time <
@@ -611,7 +617,8 @@ rearm_if_notmax:
 	 * wait until next idle to re-evaluate, don't need timer.
 	 */
 	if (pcpu->target_freq == pcpu->policy->max &&
-	    !IS_ENABLED(CONFIG_E470S_HEAVY_TRIAL))
+	    !IS_ENABLED(CONFIG_E470S_HEAVY_TRIAL) &&
+	    !IS_ENABLED(CONFIG_E470S_STEPPED_BOOST))
 		goto exit;
 
 rearm:
@@ -1382,6 +1389,9 @@ static int cpufreq_governor_leegactive(struct cpufreq_policy *policy,
 		for_each_cpu(j, policy->cpus) {
 			pcpu = &per_cpu(cpuinfo, j);
 			down_write(&pcpu->enable_sem);
+#ifdef CONFIG_E470S_STEPPED_BOOST
+			e470s_step_cancel(j);
+#endif
 			pcpu->governor_enabled = 0;
 			pcpu->target_freq = 0;
 			del_timer_sync(&pcpu->cpu_timer);

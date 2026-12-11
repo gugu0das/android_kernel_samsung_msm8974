@@ -17,6 +17,7 @@
  *
  */
 
+#include <linux/e470s_steps.h>
 #include <linux/earlysuspend.h>
 #include <linux/init.h>
 #include <linux/module.h>
@@ -194,6 +195,22 @@ static int set_cpu_freq(struct cpufreq_policy *policy, unsigned int new_freq,
 	if (new_freq > e470s_normal_limit() && !e470s_heavy_allowed(policy))
 		return -EAGAIN;
 #endif
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	if (new_freq > E470S_NORMAL_KHZ) {
+		unsigned int peer;
+		if (!is_clk || is_sync || cpumask_weight(policy->cpus) != 1 ||
+		    new_freq > e470s_step_limit(policy->cpu))
+			return -EAGAIN;
+		for_each_possible_cpu(peer) {
+			if (peer == policy->cpu)
+				continue;
+			if (!cpu_clk[peer] || cpu_clk[peer] == cpu_clk[policy->cpu] ||
+			    (cpu_online(peer) &&
+			     clk_get_rate(cpu_clk[peer]) >= E470S_NORMAL_KHZ * 1000UL))
+				return -EAGAIN;
+		}
+	}
+#endif
 	if (new_freq > min(policy->max, E470S_TABLE_MAX_KHZ))
 		return -ERANGE;
 #endif
@@ -298,6 +315,12 @@ static int msm_cpufreq_target(struct cpufreq_policy *policy,
 		relation = CPUFREQ_RELATION_H;
 	}
 #endif
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	if (target_freq > e470s_step_limit(policy->cpu)) {
+		target_freq = e470s_step_limit(policy->cpu);
+		relation = CPUFREQ_RELATION_H;
+	}
+#endif
 	if (cpufreq_frequency_table_target(policy, table, target_freq, relation,
 			&index)) {
 		pr_err("cpufreq: invalid target_freq: %d\n", target_freq);
@@ -329,6 +352,9 @@ done:
 
 static int msm_cpufreq_verify(struct cpufreq_policy *policy)
 {
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	cpufreq_verify_within_limits(policy, 0, e470s_step_limit(policy->cpu));
+#endif
 	cpufreq_verify_within_limits(policy, policy->cpuinfo.min_freq,
 			policy->cpuinfo.max_freq);
 	return 0;
@@ -400,6 +426,9 @@ static int __cpuinit msm_cpufreq_init(struct cpufreq_policy *policy)
 #ifdef CONFIG_E470S_HEAVY_TRIAL
 	cur_freq = min_t(unsigned int, cur_freq, e470s_normal_limit());
 #endif
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	cur_freq = min_t(unsigned int, cur_freq, E470S_NORMAL_KHZ);
+#endif
 	if (cpufreq_frequency_table_target(policy, table, cur_freq,
 	    CPUFREQ_RELATION_H, &index) &&
 	    cpufreq_frequency_table_target(policy, table, cur_freq,
@@ -436,6 +465,9 @@ static int __cpuinit msm_cpufreq_cpu_callback(struct notifier_block *nfb,
 		per_cpu(cpufreq_suspend, cpu).device_suspended = 0;
 		break;
 	case CPU_DOWN_PREPARE:
+#ifdef CONFIG_E470S_STEPPED_BOOST
+		e470s_step_topology_change();
+#endif
 		mutex_lock(&per_cpu(cpufreq_suspend, cpu).suspend_mutex);
 		per_cpu(cpufreq_suspend, cpu).device_suspended = 1;
 		mutex_unlock(&per_cpu(cpufreq_suspend, cpu).suspend_mutex);
@@ -462,6 +494,9 @@ static int __cpuinit msm_cpufreq_cpu_callback(struct notifier_block *nfb,
 		}
 		break;
 	case CPU_UP_PREPARE:
+#ifdef CONFIG_E470S_STEPPED_BOOST
+		e470s_step_topology_change();
+#endif
 		if (is_clk) {
 			rc = clk_prepare(l2_clk);
 			if (rc < 0)
@@ -502,6 +537,9 @@ static struct notifier_block __refdata msm_cpufreq_cpu_notifier = {
 static int msm_cpufreq_suspend(struct cpufreq_policy *policy)
 {
 	int cpu;
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	e470s_step_panel(false);
+#endif
 
 	for_each_possible_cpu(cpu) {
 		per_cpu(cpufreq_suspend, cpu).device_suspended = 1;

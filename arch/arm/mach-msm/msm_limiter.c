@@ -10,6 +10,7 @@
  *
  */
 
+#include <linux/e470s_steps.h>
 #include <linux/module.h>
 #include <linux/cpu.h>
 #include <linux/cpufreq.h>
@@ -50,6 +51,9 @@ static unsigned int debug_mask = DEBUG_MODE;
 unsigned int mpd_enabled = MPD_ENABLED;
 
 struct cpu_limit {
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	bool resume_cap_written;
+#endif
 	unsigned int suspend_max_freq;
 	unsigned int resume_max_freq;
 	unsigned int suspend_min_freq;
@@ -81,6 +85,10 @@ static int e470s_limiter_adjust(struct notifier_block *nb, unsigned long event,
 		limits = &per_cpu(limit, cpu);
 		cap = suspended ? ACCESS_ONCE(limits->suspend_max_freq) :
 				  ACCESS_ONCE(limits->resume_max_freq);
+#ifdef CONFIG_E470S_STEPPED_BOOST
+		if (!suspended && !ACCESS_ONCE(limits->resume_cap_written))
+			cap = e470s_step_limit(cpu);
+#endif
 		if (cap)
 			ceiling = min(ceiling, cap);
 		if (suspended)
@@ -306,6 +314,9 @@ static ssize_t set_resume_max_freq(struct kobject *kobj,
 		if (sscanf(buf, "%u\n", &val) != 1)
 			return -EINVAL;
 		for_each_possible_cpu(i) {
+#ifdef CONFIG_E470S_STEPPED_BOOST
+			ACCESS_ONCE(per_cpu(limit, i).resume_cap_written) = true;
+#endif
 			per_cpu(limit, i).resume_max_freq =
 				max(val, per_cpu(limit, i).suspend_min_freq);
 			if (freq_control)
@@ -326,6 +337,9 @@ static ssize_t set_resume_max_freq(struct kobject *kobj,
 		if (cpu >= nr_cpu_ids || !cpu_possible(cpu))
 			return -EINVAL;
 
+#ifdef CONFIG_E470S_STEPPED_BOOST
+		ACCESS_ONCE(per_cpu(limit, cpu).resume_cap_written) = true;
+#endif
 		per_cpu(limit, cpu).resume_max_freq =
 			max(val, per_cpu(limit, cpu).suspend_min_freq);
 

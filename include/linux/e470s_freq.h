@@ -3,7 +3,13 @@
 
 /* kHz. The clock driver still validates these against the selected PVS. */
 #define E470S_NORMAL_KHZ 2572800U
-#ifdef CONFIG_E470S_HEAVY_TRIAL
+#ifdef CONFIG_E470S_STEPPED_BOOST
+#define E470S_TABLE_MAX_KHZ 2803200U
+static inline unsigned int e470s_trial_ceiling(void)
+{
+	return E470S_TABLE_MAX_KHZ;
+}
+#elif defined(CONFIG_E470S_HEAVY_TRIAL)
 #define E470S_TABLE_MAX_KHZ 2649600U
 
 struct cpufreq_policy;

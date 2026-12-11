@@ -462,9 +462,17 @@ config CPU_FREQ_GOV_LEEGACTIVE
 	  'leegactive' - This driver is a custom interactive
 		based on yankactive and arteractive.
 
+config E470S_STEPPED_BOOST
+	bool "E470S progressive PVS clock control"
+	depends on MACH_JACTIVESKT && CPU_FREQ_DEFAULT_GOV_LEEGACTIVE
+	depends on CPUSETS && FB_MSM_MDSS && INTELLI_THERMAL_V2 && BATTERY_SAMSUNG
+	help
+	  Step through real PVS entries and lease high clocks to sustained
+	  foreground work when panel, battery and thermal observations agree.
+
 config E470S_HEAVY_TRIAL
 	bool "E470S sustained CPU load trial"
-	depends on MACH_JACTIVESKT && CPU_FREQ_DEFAULT_GOV_LEEGACTIVE && STATE_NOTIFIER
+	depends on MACH_JACTIVESKT && CPU_FREQ_DEFAULT_GOV_LEEGACTIVE && STATE_NOTIFIER && !E470S_STEPPED_BOOST
 	help
 	  Permit one additional existing clock step only after sustained local
 	  CPU demand. The effective user and limiter caps must allow it.

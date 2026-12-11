@@ -16,6 +16,7 @@
  *
  */
 
+#include <linux/e470s_steps.h>
 #include <linux/battery/sec_fuelgauge.h>
 extern int poweroff_charging;
 
@@ -391,6 +392,11 @@ static int max17048_get_soc(struct i2c_client *client)
 		"%s : raw capacity (%d), data(0x%04x)\n",
 		__func__, soc, (data[0]<<8) | data[1]);
 
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	e470s_step_soc(temp >= 0 && fuelgauge->pdata->fuel_alert_soc > 0 &&
+		soc > 100 * fuelgauge->pdata->fuel_alert_soc && soc <= 10000 &&
+		!fuelgauge->is_fuel_alerted);
+#endif
 	return soc;
 }
 

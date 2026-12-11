@@ -9,6 +9,7 @@
  * it under the terms of the GNU General Public License version 2 as
  * published by the Free Software Foundation.
  */
+#include <linux/e470s_steps.h>
 #include <linux/battery/sec_battery.h>
 #if defined(CONFIG_SENSORS_QPNP_ADC_VOLTAGE)
 #include <linux/qpnp/qpnp-adc.h>
@@ -892,8 +893,13 @@ static bool sec_bat_get_temperature_by_adc(
 	unsigned int temp_adc_table_size;
 
 	temp_adc = sec_bat_get_adc_value(battery, channel);
-	if (temp_adc < 0)
+	if (temp_adc < 0) {
+#ifdef CONFIG_E470S_STEPPED_BOOST
+		if (channel == SEC_BAT_ADC_CHANNEL_TEMP)
+			e470s_step_battery(false, 0);
+#endif
 		return true;
+	}
 
 	switch (channel) {
 	case SEC_BAT_ADC_CHANNEL_TEMP:
@@ -948,6 +954,22 @@ static bool sec_bat_get_temperature_by_adc(
 		((int)temp_adc_table[low].adc - (int)temp_adc_table[high].adc);
 
 temp_by_adc_goto:
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	if (channel == SEC_BAT_ADC_CHANNEL_TEMP) {
+		bool ok = battery->present && battery->siop_level == 100 &&
+			battery->health == POWER_SUPPLY_HEALTH_GOOD &&
+			battery->status == POWER_SUPPLY_STATUS_DISCHARGING &&
+			battery->cable_type == POWER_SUPPLY_TYPE_BATTERY &&
+			!battery->test_mode && !battery->pdata->monitor_initial_count &&
+			battery->capacity > 0 &&
+			battery->capacity <= 100 &&
+			temp_adc > temp_adc_table[0].adc &&
+			temp_adc < temp_adc_table[temp_adc_table_size-1].adc &&
+			temp > battery->pdata->temp_low_recovery_normal &&
+			temp < battery->pdata->temp_high_recovery_normal;
+		e470s_step_battery(ok, 1000 * min(battery->polling_time, 5U));
+	}
+#endif
 	value->intval = temp;
 
 	dev_info(battery->dev,
@@ -3425,6 +3447,11 @@ static int sec_bat_set_property(struct power_supply *psy,
 	union power_supply_propval value;
 #endif
 
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	if (psp == POWER_SUPPLY_PROP_ONLINE || psp == POWER_SUPPLY_PROP_STATUS ||
+	    psp == POWER_SUPPLY_PROP_HEALTH || psp == POWER_SUPPLY_PROP_PRESENT)
+		e470s_step_battery(false, 0);
+#endif
 	dev_dbg(battery->dev,
 		"%s: (%d,%d)\n", __func__, psp, val->intval);
 
@@ -4999,6 +5026,9 @@ static int sec_battery_prepare(struct device *dev)
 
 static int sec_battery_suspend(struct device *dev)
 {
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	e470s_step_battery(false, 0);
+#endif
 	return 0;
 }
 

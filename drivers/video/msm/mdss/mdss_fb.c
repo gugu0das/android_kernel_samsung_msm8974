@@ -16,6 +16,7 @@
 
 #define pr_fmt(fmt)	"%s: " fmt, __func__
 
+#include <linux/e470s_steps.h>
 #include <linux/bootmem.h>
 #include <linux/console.h>
 #include <linux/debugfs.h>
@@ -857,6 +858,10 @@ static int mdss_fb_remove(struct platform_device *pdev)
 	if (!mfd)
 		return -ENODEV;
 
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	if (!mfd->index)
+		e470s_step_panel(false);
+#endif
 	mdss_fb_remove_sysfs(mfd);
 
 	pm_runtime_disable(mfd->fbi->dev);
@@ -1181,6 +1186,10 @@ static int mdss_fb_blank_sub(int blank_mode, struct fb_info *info,
 	if (mfd->dcm_state == DCM_ENTER)
 		return -EPERM;
 
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	if (!mfd->index && blank_mode != FB_BLANK_UNBLANK)
+		e470s_step_panel(false);
+#endif
 	mfd->blank_mode = blank_mode;
 
 	switch (blank_mode) {
@@ -1255,6 +1264,11 @@ static int mdss_fb_blank_sub(int blank_mode, struct fb_info *info,
 		}
 		break;
 	}
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	if (!mfd->index && blank_mode == FB_BLANK_UNBLANK && !ret &&
+	    mfd->panel_power_on)
+		e470s_step_panel(true);
+#endif
 	/* Notify listeners */
 	sysfs_notify(&mfd->fbi->dev->kobj, NULL, "show_blank_event");
 
@@ -2752,6 +2766,10 @@ int mdss_fb_dcm(struct msm_fb_data_type *mfd, int req_state)
 {
 	int ret = 0;
 
+#ifdef CONFIG_E470S_STEPPED_BOOST
+	if (!mfd->index)
+		e470s_step_panel(false);
+#endif
 	if (req_state == mfd->dcm_state) {
 		pr_warn("Already in correct DCM/DTM state");
 		return ret;
