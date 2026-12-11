@@ -23,7 +23,12 @@ static s64 thermal_until, battery_until, soc_until;
 static unsigned int owner = NR_CPUS, level = E470S_NORMAL_KHZ;
 static s64 expires, peak_until, rest_until, window_end;
 static unsigned int reserved_ms;
-static unsigned int profile = 2, peak_requests;
+#ifdef CONFIG_E470S_NORMAL_PROFILE_DEFAULT
+static unsigned int profile;
+#else
+static unsigned int profile = 2;
+#endif
+static unsigned int peak_requests;
 struct load_history {
 	pid_t tid;
 	unsigned int samples;

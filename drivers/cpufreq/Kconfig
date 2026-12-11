@@ -470,6 +470,13 @@ config E470S_STEPPED_BOOST
 	  Step through real PVS entries and lease high clocks to sustained
 	  foreground work when panel, battery and thermal observations agree.
 
+config E470S_NORMAL_PROFILE_DEFAULT
+	bool "Start E470S stepped control in the normal clock range"
+	depends on E470S_STEPPED_BOOST
+	help
+	  Start profile 0 for the same-ROM comparison with the peak-enabled
+	  image. Runtime profile selection and the thermal limits are unchanged.
+
 config E470S_HEAVY_TRIAL
 	bool "E470S sustained CPU load trial"
 	depends on MACH_JACTIVESKT && CPU_FREQ_DEFAULT_GOV_LEEGACTIVE && STATE_NOTIFIER && !E470S_STEPPED_BOOST
