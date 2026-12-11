@@ -11,6 +11,7 @@
  *
  */
 
+#include <linux/e470s_bootdiag.h>
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/slab.h>
@@ -3398,6 +3399,7 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 			dev_warn(&pdev->dev, "cannot expose ADC enable control\n");
 	}
 
+	e470s_diag_mark(E470S_USB_PROBE, 0);
 	return 0;
 
 put_dwc3:

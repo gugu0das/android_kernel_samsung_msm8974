@@ -199,6 +199,7 @@ check("first scanout command waits for a valid frame and runs once", """
 struct mdss_mdp_video_ctx { bool first_frame_pending; int wait_pending; };
 struct mdss_panel_data { int (*first_video_frame)(struct mdss_panel_data *); };
 static int secure, calls, result;
+#define e470s_diag_mark(stage, rc) ((void)0)
 static int mdss_get_sd_client_cnt(void) { return secure; }
 static int send(struct mdss_panel_data *p) { calls++; return -EIO; }
 #define pr_info(format, rc) (result = rc)

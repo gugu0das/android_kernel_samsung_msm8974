@@ -8,6 +8,7 @@
  * Heavily rewritten.
  */
 
+#include <linux/e470s_bootdiag.h>
 #include <linux/syscalls.h>
 #include <linux/export.h>
 #include <linux/capability.h>
@@ -2585,6 +2586,7 @@ SYSCALL_DEFINE5(mount, char __user *, dev_name, char __user *, dir_name,
 
 	ret = do_mount(kernel_dev, kernel_dir->name, kernel_type, flags,
 		(void *) data_page);
+	e470s_diag_mount(kernel_dir->name, flags, ret);
 
 	free_page(data_page);
 out_data:

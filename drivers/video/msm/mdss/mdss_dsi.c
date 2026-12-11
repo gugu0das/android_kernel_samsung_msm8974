@@ -11,6 +11,7 @@
  *
  */
 
+#include <linux/e470s_bootdiag.h>
 #include <linux/module.h>
 #include <linux/interrupt.h>
 #include <linux/spinlock.h>
@@ -2273,9 +2274,11 @@ int dsi_panel_device_register(struct device_node *pan_node,
 		return rc;
 	}
 
-	if (ctrl_pdata->jactive_pwm)
+	if (ctrl_pdata->jactive_pwm) {
+		e470s_diag_mark(E470S_PANEL, pinfo->cont_splash_enabled);
 		pr_info("mdss: E470S panel registered, splash=%d\n",
 			pinfo->cont_splash_enabled);
+	}
 
 	if (pinfo->pdest == DISPLAY_1) {
 		mdss_debug_register_io("dsi0_ctrl", &ctrl_pdata->ctrl_io, NULL);

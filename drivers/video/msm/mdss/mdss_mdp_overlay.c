@@ -13,6 +13,7 @@
 
 #define pr_fmt(fmt)	"%s: " fmt, __func__
 
+#include <linux/e470s_bootdiag.h>
 #include <linux/dma-buf.h>
 #include <linux/dma-mapping.h>
 #include <linux/errno.h>
@@ -5190,6 +5191,7 @@ int mdss_mdp_overlay_init(struct msm_fb_data_type *mfd)
 
 	if (mfd->panel_info->cont_splash_enabled) {
 		rc = mdss_mdp_overlay_handoff(mfd);
+		e470s_diag_mark(E470S_IMPORT, rc);
 		if (rc) {
 			/*
 			 * Even though handoff failed, it is not fatal.

@@ -11,6 +11,7 @@
 
 #define DEBUG		/* Enable initcall_debug */
 
+#include <linux/e470s_bootdiag.h>
 #include <linux/types.h>
 #include <linux/module.h>
 #include <linux/proc_fs.h>
@@ -809,10 +810,19 @@ void __init load_default_modules(void)
 
 static int run_init_process(const char *init_filename)
 {
+	int rc;
+	bool is_ramdisk_init = IS_ENABLED(CONFIG_E470S_BOOTDIAG) &&
+				!strcmp(init_filename, "/init");
+
 	argv_init[0] = init_filename;
-	return do_execve(init_filename,
+	if (is_ramdisk_init)
+		e470s_diag_mark(E470S_INIT_TRY, 0);
+	rc = do_execve(init_filename,
 		(const char __user *const __user *)argv_init,
 		(const char __user *const __user *)envp_init);
+	if (is_ramdisk_init)
+		e470s_diag_mark(E470S_INIT_EXEC, rc);
+	return rc;
 }
 
 static noinline void __init kernel_init_freeable(void);

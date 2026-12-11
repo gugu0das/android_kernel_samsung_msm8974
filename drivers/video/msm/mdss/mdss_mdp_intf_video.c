@@ -13,6 +13,7 @@
 
 #define pr_fmt(fmt)	"%s: " fmt, __func__
 
+#include <linux/e470s_bootdiag.h>
 #include <linux/iopoll.h>
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
@@ -615,6 +616,9 @@ static void mdss_mdp_video_first_frame(struct mdss_mdp_video_ctx *ctx,
 {
 	int rc;
 
+	if (ctx->first_frame_pending && ctx->wait_pending)
+		e470s_diag_mark(E470S_FRAME_WAIT, wait_rc);
+
 	if (!ctx->first_frame_pending || !ctx->wait_pending || wait_rc ||
 	    mdss_get_sd_client_cnt())
 		return;
@@ -622,6 +626,7 @@ static void mdss_mdp_video_first_frame(struct mdss_mdp_video_ctx *ctx,
 	/* One attempt per power-on. Never send from the VSYNC interrupt. */
 	ctx->first_frame_pending = false;
 	rc = pdata->first_video_frame(pdata);
+	e470s_diag_mark(E470S_PANEL_COMMAND, rc);
 	pr_info("mdss: first video frame, panel command rc=%d\n", rc);
 }
 
@@ -654,6 +659,8 @@ static int mdss_mdp_video_wait4comp(struct mdss_mdp_ctl *ctl, void *arg)
 			rc = 0;
 		}
 	}
+	if (ctl->panel_data->panel_info.cont_splash_enabled)
+		e470s_diag_mark(E470S_SPLASH_WAIT, rc);
 	mdss_mdp_video_first_frame(ctx, ctl->panel_data, rc);
 	mdss_mdp_ctl_notify(ctl,
 			rc ? MDP_NOTIFY_FRAME_TIMEOUT : MDP_NOTIFY_FRAME_DONE);
@@ -1053,6 +1060,7 @@ static int mdss_mdp_video_display(struct mdss_mdp_ctl *ctl, void *arg)
 		}
 
 		rc = mdss_iommu_ctrl(1);
+		e470s_diag_mark(E470S_IOMMU, rc);
 		if (IS_ERR_VALUE(rc)) {
 			pr_err("IOMMU attach failed\n");
 			return rc;

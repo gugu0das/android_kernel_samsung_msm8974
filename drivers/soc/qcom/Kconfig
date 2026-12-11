@@ -643,6 +643,13 @@ config KERNEL_TEXT_MPU_PROT
 	  all masters; Write access is only permited to the
 	  secure world.
 
+config E470S_BOOTDIAG
+	bool "E470S Samsung recovery boot milestone recorder"
+	depends on ARCH_MSM8974 && ARM && OF_EARLY_FLATTREE && CMA
+	help
+	  Append bounded boot milestones to an existing Samsung recovery log
+	  only on the identified SHV-E470S hardware and validated memory map.
+
 source "drivers/soc/qcom/memshare/Kconfig"
 
 source "drivers/soc/qcom/lge/Kconfig"

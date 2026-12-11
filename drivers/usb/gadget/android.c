@@ -17,6 +17,7 @@
  *
  */
 
+#include <linux/e470s_bootdiag.h>
 #include <linux/init.h>
 #include <linux/module.h>
 #include <linux/fs.h>
@@ -429,6 +430,9 @@ static void android_work(struct work_struct *data)
 	dev->sw_connected = dev->connected;
 	dev->sw_suspended = dev->suspended;
 	spin_unlock_irqrestore(&cdev->lock, flags);
+
+	if (uevent_envp == configured)
+		e470s_diag_mark(E470S_USB_CONFIG, 0);
 
 	if (pdata->pm_qos_latency[0] && pm_qos_vote == 1) {
 		cancel_delayed_work_sync(&dev->pm_qos_work);
@@ -3678,6 +3682,7 @@ android_setup(struct usb_gadget *gadget, const struct usb_ctrlrequest *c)
 	bool do_work = false;
 	bool prev_configured = false;
 
+	e470s_diag_mark(E470S_USB_SETUP, 0);
 	req->zero = 0;
 	req->length = 0;
 	req->complete = dev->setup_complete;
