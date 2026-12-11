@@ -312,10 +312,12 @@ int __pil_mss_deinit_image(struct pil_desc *pil, bool err_path)
 
 	/* In case of any failure where reclaim MBA memory
 	 * could not happen, free the memory here */
-	if (drv->q6->mba_virt)
+	if (drv->q6->mba_virt) {
 		dma_free_attrs(&drv->mba_mem_dev, drv->q6->mba_size,
 				drv->q6->mba_virt, drv->q6->mba_phys,
 				&drv->attrs_dma);
+		drv->q6->mba_virt = NULL;
+	}
 	return ret;
 }
 
@@ -620,6 +622,13 @@ static int pil_msa_mba_auth(struct pil_desc *pil)
 		ret = -EINVAL;
 	}
 
+	if (ret) {
+		modem_log_rmb_regs(drv->rmb_base);
+		/* Keep MBA memory and the AHB vote until the failure handshake. */
+		if (pil->ops->deinit_image)
+			return ret;
+	}
+
 	if (drv->q6 && drv->q6->mba_virt) {
 		/* Reclaim MBA memory. */
 		dma_free_attrs(&drv->mba_mem_dev, drv->q6->mba_size,
@@ -628,8 +637,6 @@ static int pil_msa_mba_auth(struct pil_desc *pil)
 		drv->q6->mba_virt = NULL;
 	}
 
-	if (ret)
-		modem_log_rmb_regs(drv->rmb_base);
 	if (q6_drv->ahb_clk_vote)
 		clk_disable_unprepare(q6_drv->ahb_clk);
 

@@ -677,7 +677,13 @@ static int pil_auth_and_reset(struct pil_desc *pil)
 	if (rc)
 		goto err_reset;
 
-	return scm_ret;
+	if (scm_ret) {
+		dev_err(pil->dev, "PAS auth/reset returned %#x\n", scm_ret);
+		rc = -EIO;
+		goto err_reset;
+	}
+
+	return 0;
 err_reset:
 	disable_unprepare_clocks(d->clks, d->clk_count);
 err_clks:

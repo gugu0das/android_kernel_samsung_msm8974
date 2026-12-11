@@ -13,6 +13,7 @@
 #include <linux/module.h>
 #include <linux/string.h>
 #include <linux/firmware.h>
+#include <linux/of.h>
 #include <linux/io.h>
 #include <linux/elf.h>
 #include <linux/mutex.h>
@@ -730,9 +731,9 @@ int pil_boot(struct pil_desc *desc)
 
 	ret = desc->ops->auth_and_reset(desc);
 	if (ret) {
-		pil_err(desc, "Failed to bring out of reset\n");
-		/*                                                                                   */
-		panic("pil image load fail");
+		pil_err(desc, "Authentication or reset failed: %d\n", ret);
+		if (!of_machine_is_compatible("samsung,jactivelteskt"))
+			panic("pil image load fail");
 		goto err_deinit_image;
 	}
 	pil_info(desc, "Brought out of reset\n");
