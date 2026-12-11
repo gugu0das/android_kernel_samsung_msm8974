@@ -75,7 +75,8 @@
 		hall_flip {
 			label = "hall_flip";
 			gpios = <&msmgpio 75 0>;
-			linux,input-type = <1>;
+			/* Samsung flip cover switch (EV_SW, code 0x15). */
+			linux,input-type = <5>;
 			linux,code = <0x15>;
 			gpio-key,wakeup;
 			debounce-interval = <15>;
