@@ -980,3 +980,49 @@ int main(void)
     return 0;
 }
 """, arm_display=True)
+
+check("JACTIVE FSA8038: optional board wiring, polarity and probe errors", """
+struct device { void *of_node; };
+enum of_gpio_flags { OF_GPIO_ACTIVE_LOW = 1 };
+enum { GPIOF_OUT_INIT_LOW = 0, GPIOF_OUT_INIT_HIGH = 2 };
+static int present, provider_gpio, request_error, active_low, lookups, requests, level;
+static const void *of_find_property(void *node, const char *name, void *len)
+{
+    assert(node && !strcmp(name, "qcom,fsa8038_enable"));
+    return present ? node : NULL;
+}
+static int of_get_named_gpio_flags(void *node, const char *name, int i,
+                                   enum of_gpio_flags *flags)
+{
+    assert(node && i == 0 && !strcmp(name, "qcom,fsa8038_enable"));
+    ++lookups;
+    *flags = active_low;
+    return provider_gpio;
+}
+static int devm_gpio_request_one(struct device *dev, int gpio, int flags, const char *label)
+{
+    assert(dev && gpio == provider_gpio && !strcmp(label, "fsa8038 enable"));
+    ++requests;
+    level = flags;
+    return request_error;
+}
+""", [("sound/soc/msm/msm8974.c", "jactive_enable_fsa8038")], """
+int main(void)
+{
+    struct device dev = { &dev };
+    assert(jactive_enable_fsa8038(&dev) == 0 && !lookups && !requests);
+    present = 1;
+    provider_gpio = -517;
+    assert(jactive_enable_fsa8038(&dev) == -517 && lookups == 1 && !requests);
+    provider_gpio = -EINVAL;
+    assert(jactive_enable_fsa8038(&dev) == -EINVAL && !requests);
+    provider_gpio = 23;
+    request_error = -EBUSY;
+    assert(jactive_enable_fsa8038(&dev) == -EBUSY && requests == 1);
+    request_error = 0;
+    assert(!jactive_enable_fsa8038(&dev) && level == GPIOF_OUT_INIT_HIGH);
+    active_low = 1;
+    assert(!jactive_enable_fsa8038(&dev) && level == GPIOF_OUT_INIT_LOW);
+    return 0;
+}
+""")
