@@ -1395,6 +1395,13 @@ int fat_fill_super(struct super_block *sb, void *data, int silent, int isvfat,
 		goto out_invalid;
 	}
 
+	if (!b->fat_length && !b->fat32_length) {
+		if (!silent)
+			fat_msg(sb, KERN_ERR, "bogus number of FAT sectors");
+		brelse(bh);
+		goto out_invalid;
+	}
+
 	/*
 	 * Earlier we checked here that b->secs_track and b->head are nonzero,
 	 * but it turns out valid FAT filesystems can have zero there.
