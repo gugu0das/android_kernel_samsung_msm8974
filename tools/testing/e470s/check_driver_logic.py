@@ -164,3 +164,33 @@ int main(void){
     return 0;
 }
 """)
+dsi = "drivers/video/msm/mdss/mdss_dsi.c"
+check("E470S panel providers defer before resources are acquired", """
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+struct device_node { int gpio[3]; };
+static const char *names[] = {"qcom,platform-enable-gpio", "qcom,platform-reset-gpio",
+                              "qcom,platform-bklight-en-gpio"};
+static int count;
+static int of_get_named_gpio(struct device_node *n, const char *name, int index)
+{
+    assert(index == 0 && count < 3 && !strcmp(name, names[count]));
+    return n->gpio[count++];
+}
+""", [(dsi, "jactive_check_panel_gpios")], """
+int main(void)
+{
+    struct device_node n = {{120, 19, 26}};
+    for (int pin = 0; pin < 3; pin++) {
+        int saved = n.gpio[pin];
+        for (int i = 0; i < 2; i++) {
+            count = 0;
+            n.gpio[pin] = i ? -ENOENT : -517;
+            assert(jactive_check_panel_gpios(&n) == n.gpio[pin] && count == pin + 1);
+        }
+        n.gpio[pin] = saved;
+    }
+    count = 0;
+    assert(jactive_check_panel_gpios(&n) == 0 && count == 3);
+    return 0;
+}
+""")

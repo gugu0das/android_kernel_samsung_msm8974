@@ -1612,7 +1612,7 @@ static struct device_node *mdss_dsi_find_panel_of_node(
 {
 	int len, i;
 	int ctrl_id = pdev->id - 1;
-	char panel_name[MDSS_MAX_PANEL_LEN];
+	char panel_name[MDSS_MAX_PANEL_LEN] = "";
 	char ctrl_id_stream[3] =  "0:";
 	char *stream = NULL, *pan = NULL, *override_cfg = NULL;
 	struct device_node *dsi_pan_node = NULL, *mdss_node = NULL;
@@ -1681,6 +1681,24 @@ end:
 		dsi_pan_node = mdss_dsi_pref_prim_panel(pdev);
 
 	return dsi_pan_node;
+}
+
+/* Check providers before populating children or acquiring panel resources. */
+static int jactive_check_panel_gpios(struct device_node *node)
+{
+	static const char * const names[] = {
+		"qcom,platform-enable-gpio",
+		"qcom,platform-reset-gpio",
+		"qcom,platform-bklight-en-gpio",
+	};
+	int i, gpio;
+
+	for (i = 0; i < ARRAY_SIZE(names); i++) {
+		gpio = of_get_named_gpio(node, names[i], 0);
+		if (gpio < 0)
+			return gpio;
+	}
+	return 0;
 }
 
 static int mdss_dsi_ctrl_probe(struct platform_device *pdev)
@@ -1757,6 +1775,12 @@ static int mdss_dsi_ctrl_probe(struct platform_device *pdev)
 	else
 		pdev->id = 2;
 
+	if (!index && of_machine_is_compatible("samsung,jactivelteskt")) {
+		rc = jactive_check_panel_gpios(pdev->dev.of_node);
+		if (rc)
+			goto error_no_mem;
+	}
+
 	rc = of_platform_populate(pdev->dev.of_node,
 				  NULL, NULL, &pdev->dev);
 	if (rc) {
@@ -1791,6 +1815,8 @@ static int mdss_dsi_ctrl_probe(struct platform_device *pdev)
 
 	/* DSI panels can be different between controllers */
 	rc = mdss_dsi_get_panel_cfg(panel_cfg, ctrl_pdata);
+	if (rc < 0)
+		goto error_pan_node;
 	if (!rc)
 		/* dsi panel cfg not present */
 		pr_warn("%s:%d:dsi specific cfg not present\n",
@@ -1799,11 +1825,15 @@ static int mdss_dsi_ctrl_probe(struct platform_device *pdev)
 	/* find panel device node */
 	dsi_pan_node = mdss_dsi_find_panel_of_node(pdev, panel_cfg);
 	if (!dsi_pan_node) {
+		rc = -ENODEV;
 		pr_err("%s: can't find panel node %s\n", __func__, panel_cfg);
 		goto error_pan_node;
 	}
 
-	cmd_cfg_cont_splash = mdss_panel_get_boot_cfg() ? true : false;
+	rc = mdss_panel_get_boot_cfg();
+	if (rc < 0)
+		goto error_pan_node;
+	cmd_cfg_cont_splash = !!rc;
 
 	rc = mdss_dsi_panel_init(dsi_pan_node, ctrl_pdata, cmd_cfg_cont_splash);
 	if (rc) {
@@ -1843,6 +1873,7 @@ error_vreg:
 		mdss_dsi_put_dt_vreg_data(&pdev->dev,
 			&ctrl_pdata->power_data[i]);
 error_no_mem:
+	platform_set_drvdata(pdev, NULL);
 	devm_kfree(&pdev->dev, ctrl_pdata);
 
 	return rc;
