@@ -832,6 +832,18 @@ int mdss_iommu_ctrl(int enable)
 		return mdata->iommu_ref_cnt;
 }
 
+/* DSI drops only successful acquisitions. The legacy MDP API counts
+ * even an unsuccessful attach, so balance that reference here.
+ */
+static int mdss_dsi_iommu_ctrl(int enable)
+{
+	int rc = mdss_iommu_ctrl(enable);
+
+	if (enable && rc < 0)
+		mdss_iommu_ctrl(0);
+	return rc;
+}
+
 /**
  * mdss_mdp_idle_pc_restore() - Restore MDSS settings when exiting idle pc
  *
@@ -1135,7 +1147,9 @@ int mdss_iommu_attach(struct mdss_data_type *mdata)
 			WARN(1, "mdp::iommu device attach failed rc:%d\n", rc);
 			for (i--; i >= 0; i--) {
 				iomap = mdata->iommu_map + i;
-				iommu_detach_device(domain, iomap->ctx);
+				domain = msm_get_iommu_domain(iomap->domain_idx);
+				if (domain)
+					iommu_detach_device(domain, iomap->ctx);
 			}
 			goto end;
 		}
@@ -1704,7 +1718,7 @@ static int mdss_mdp_probe(struct platform_device *pdev)
 	mdss_res->mdss_util->iommu_attached = is_mdss_iommu_attached;
 	mdss_res->mdss_util->iommu_lock = mdss_iommu_lock;
 	mdss_res->mdss_util->iommu_unlock = mdss_iommu_unlock;
-	mdss_res->mdss_util->iommu_ctrl = mdss_iommu_ctrl;
+	mdss_res->mdss_util->iommu_ctrl = mdss_dsi_iommu_ctrl;
 	mdss_res->mdss_util->bus_scale_set_quota = mdss_bus_scale_set_quota;
 	mdss_res->mdss_util->bus_bandwidth_ctrl = mdss_bus_bandwidth_ctrl;
 	mdss_res->mdss_util->panel_intf_type = mdss_panel_intf_type;

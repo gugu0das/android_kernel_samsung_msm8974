@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 def function(path, name):
     src = (ROOT / path).read_text()
-    start = re.search(r"^static [^;\n]+\b" + name + r"\(", src, re.M).start()
+    start = re.search(r"^[a-zA-Z_][^;\n]*\b" + name + r"\(", src, re.M).start()
     return src[start:src.index("\n}", start) + 2]
 
 
@@ -250,6 +250,106 @@ int main(void)
     assert(muic_registers_show(NULL, NULL, buf) == -EIO);
     ctrl = 0x09;
     assert(muic_registers_show(NULL, NULL, buf) == 9 && !strcmp(buf, "1f 41 09\\n"));
+    return 0;
+}
+""")
+
+host = "drivers/video/msm/mdss/mdss_dsi_host.c"
+mdp = "drivers/video/msm/mdss/mdss_mdp.c"
+check("DSI attach failure, bus votes and command mutex ownership", """
+#define MDSS_XLOG(...) ((void)0)
+#define pr_debug(...) ((void)0)
+#define pr_err(...) ((void)0)
+#define CMD_REQ_HS_MODE 1
+#define CMD_REQ_DMA_TPG 2
+#define CMD_REQ_RX 4
+#define MDSS_DSI_HW_REV_103 0x103
+#define DSI_CMD_MODE 1
+#define MDSS_DSI_RT 0
+#define SZ_1M 1048576
+#define DSI_ALL_CLKS 1
+#define IS_ERR_VALUE(rc) ((rc) < 0)
+struct mdss_rect {int w,h;};
+struct mdss_panel_info {bool partial_update_enabled; struct mdss_rect roi;};
+struct dcs_cmd_req {int flags;};
+struct util {void (*bus_bandwidth_ctrl)(int); void (*bus_scale_set_quota)(int,int,int);
+             int (*iommu_ctrl)(int);};
+struct mdss_dsi_ctrl_pdata {
+    int cmd_mutex, ndx, mdp_busy, hw_rev, panel_mode, cmd_clk_ln_recovery_en;
+    struct {struct mdss_panel_info panel_info;} panel_data;
+    struct util *mdss_util;
+};
+static int fail, refs, bw, quota, starts, transfers;
+static struct dcs_cmd_req queued_req;
+static void bandwidth(int en) { bw += en ? 1 : -1; }
+static void vote(int client, int ab, int ib) { quota = ib; }
+static int mdss_iommu_ctrl(int en) { refs += en ? 1 : -1; return en && fail ? -EIO : refs; }
+static void mutex_lock(int *lock) {assert(!*lock); *lock=1;}
+static void mutex_unlock(int *lock) {assert(*lock); *lock=0;}
+#define mdss_get_sd_client_cnt() 0
+#define mdss_dsi_cmdlist_get(c) (&queued_req)
+#define mdss_dsi_cmd_mdp_busy(c) ((void)0)
+#define mdss_dsi_get_hw_revision(c) ((void)0)
+#define mdss_dsi_start_hs_clk_lane(c) ((void)0)
+#define mdss_dsi_cmd_start_hs_clk_lane(c) ((void)0)
+#define mdss_dsi_cmd_stop_hs_clk_lane(c) ((void)0)
+#define mdss_dsi_clk_ctrl(c,which,on) ((void)0)
+#define mdss_dsi_set_tx_power_mode(mode,p) ((void)0)
+#define mdss_dsi_cmdlist_rx(c,r) (++transfers)
+#define mdss_dsi_cmdlist_tx(c,r) (++transfers)
+#define mdss_dsi_cmd_mdp_start(c) (starts++)
+""", [(mdp, "mdss_dsi_iommu_ctrl"), (host, "mdss_dsi_release_bus_vote"),
+      (host, "mdss_dsi_cmdlist_commit")], """
+int main(void)
+{
+    struct util ops = { bandwidth, vote, mdss_dsi_iommu_ctrl };
+    struct mdss_dsi_ctrl_pdata ctrl = { .mdss_util = &ops };
+    for (int mdp_caller = 0; mdp_caller <= 1; mdp_caller++) {
+        ctrl.cmd_mutex = !mdp_caller;
+        transfers = starts = 0;
+        fail = 1;
+        assert(mdss_dsi_cmdlist_commit(&ctrl, mdp_caller) == -EIO);
+        assert(ctrl.cmd_mutex == !mdp_caller && !refs && !bw && !quota);
+        assert(!starts && !transfers);
+        fail = 0;
+        assert(mdss_dsi_cmdlist_commit(&ctrl, mdp_caller) == 1);
+        assert(ctrl.cmd_mutex == !mdp_caller && !refs && !bw && !quota);
+        assert(starts == mdp_caller && transfers == 1);
+    }
+    return 0;
+}
+""")
+
+check("MDP rolls back the matching domain for each attached context", """
+#define MDSS_XLOG(...) ((void)0)
+#define pr_debug(...) ((void)0)
+#define WARN(...) ((void)0)
+#define MDSS_IOMMU_MAX_DOMAIN 3
+struct iommu_domain {int id;};
+struct mdss_iommu_map_type {int domain_idx, ctx;};
+struct mdss_data_type { bool iommu_attached; struct mdss_iommu_map_type iommu_map[3]; };
+static int mdp_iommu_lock, fail_index, attached[3];
+static struct iommu_domain domains[3] = {{0},{1},{2}};
+static void mutex_lock(int *l) { assert(!*l); *l=1; }
+static void mutex_unlock(int *l) { assert(*l); *l=0; }
+static struct iommu_domain *msm_get_iommu_domain(int i) { return &domains[i]; }
+static int iommu_attach_device(struct iommu_domain *d, int ctx) {
+    assert(ctx==d->id && !attached[ctx]);
+    if (ctx == fail_index) return -EIO;
+    attached[ctx]=1; return 0;
+}
+static void iommu_detach_device(struct iommu_domain *d, int ctx) {
+    assert(ctx==d->id && attached[ctx]); attached[ctx]=0;
+}
+""", [(mdp, "mdss_iommu_attach")], """
+int main(void) {
+    struct mdss_data_type m={.iommu_map={{0,0},{1,1},{2,2}}};
+    for(fail_index=0; fail_index<3; fail_index++) {
+        assert(mdss_iommu_attach(&m)==-EIO && !m.iommu_attached);
+        assert(!attached[0] && !attached[1] && !attached[2] && !mdp_iommu_lock);
+    }
+    assert(mdss_iommu_attach(&m)==0 && m.iommu_attached);
+    assert(attached[0] && attached[1] && attached[2]);
     return 0;
 }
 """)

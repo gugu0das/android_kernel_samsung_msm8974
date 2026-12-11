@@ -2160,6 +2160,14 @@ int mdss_dsi_cmdlist_rx(struct mdss_dsi_ctrl_pdata *ctrl,
 	return len;
 }
 
+static void mdss_dsi_release_bus_vote(struct mdss_dsi_ctrl_pdata *ctrl)
+{
+	if (ctrl->mdss_util->bus_scale_set_quota)
+		ctrl->mdss_util->bus_scale_set_quota(MDSS_DSI_RT, 0, 0);
+	if (ctrl->mdss_util->bus_bandwidth_ctrl)
+		ctrl->mdss_util->bus_bandwidth_ctrl(0);
+}
+
 int mdss_dsi_cmdlist_commit(struct mdss_dsi_ctrl_pdata *ctrl, int from_mdp)
 {
 	struct dcs_cmd_req *req;
@@ -2200,6 +2208,27 @@ int mdss_dsi_cmdlist_commit(struct mdss_dsi_ctrl_pdata *ctrl, int from_mdp)
 	pr_debug("%s: ctrl=%d from_mdp=%d pid=%d\n", __func__,
 				ctrl->ndx, from_mdp, current->pid);
 
+	if (req && !(req->flags & CMD_REQ_DMA_TPG)) {
+		if (ctrl->mdss_util->bus_bandwidth_ctrl)
+			ctrl->mdss_util->bus_bandwidth_ctrl(1);
+
+		if (ctrl->mdss_util->bus_scale_set_quota)
+			ctrl->mdss_util->bus_scale_set_quota(MDSS_DSI_RT,
+								0, SZ_1M);
+
+		if (ctrl->mdss_util->iommu_ctrl) {
+			rc = ctrl->mdss_util->iommu_ctrl(1);
+			if (IS_ERR_VALUE(rc)) {
+				pr_err("IOMMU attach failed\n");
+				mdss_dsi_release_bus_vote(ctrl);
+				if (from_mdp)
+					mutex_unlock(&ctrl->cmd_mutex);
+				return rc;
+			}
+			use_iommu = true;
+		}
+	}
+
 	if (from_mdp) { /* from mdp kickoff */
 		/*
 		 * when partial update enabled, the roi of pinfo
@@ -2225,25 +2254,6 @@ int mdss_dsi_cmdlist_commit(struct mdss_dsi_ctrl_pdata *ctrl, int from_mdp)
 
 	pr_debug("%s:  from_mdp=%d pid=%d\n", __func__, from_mdp, current->pid);
 
-	if (!(req->flags & CMD_REQ_DMA_TPG)) {
-		if (ctrl->mdss_util->bus_bandwidth_ctrl)
-			ctrl->mdss_util->bus_bandwidth_ctrl(1);
-
-		if (ctrl->mdss_util->bus_scale_set_quota)
-			ctrl->mdss_util->bus_scale_set_quota(MDSS_DSI_RT,
-								0, SZ_1M);
-
-		if (ctrl->mdss_util->iommu_ctrl) {
-			rc = ctrl->mdss_util->iommu_ctrl(1);
-			if (IS_ERR_VALUE(rc)) {
-				pr_err("IOMMU attach failed\n");
-				mutex_unlock(&ctrl->cmd_mutex);
-				return rc;
-			}
-			use_iommu = true;
-		}
-	}
-
 	mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 1);
 
 	if (req->flags & CMD_REQ_HS_MODE)
@@ -2261,10 +2271,7 @@ int mdss_dsi_cmdlist_commit(struct mdss_dsi_ctrl_pdata *ctrl, int from_mdp)
 		if (use_iommu)
 			ctrl->mdss_util->iommu_ctrl(0);
 
-		if (ctrl->mdss_util->bus_scale_set_quota)
-			ctrl->mdss_util->bus_scale_set_quota(MDSS_DSI_RT, 0, 0);
-		if (ctrl->mdss_util->bus_bandwidth_ctrl)
-			ctrl->mdss_util->bus_bandwidth_ctrl(0);
+		mdss_dsi_release_bus_vote(ctrl);
 	}
 
 	mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 0);
