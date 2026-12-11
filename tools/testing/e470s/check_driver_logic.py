@@ -703,13 +703,13 @@ struct fb {struct mdss_overlay_private *overlay;struct {bool splash_logo_enabled
 #define mfd_to_mdp5_data(m) ((m)->overlay)
 struct mdata {bool handoff_pending;};
 struct mdss_mdp_ctl {struct mdss_panel_data *panel_data;void *intf_ctx[1];struct mdata *mdata;struct fb *mfd;int intf_num;};
-static int timing,irq,link,unblank,panel_on,maps,map_rc,writes,votes;
+static int timing,irq,link,unblank,panel_on,maps,map_rc,writes,votes,failed_event;
 static void video_vsync_irq_enable(struct mdss_mdp_ctl *c,bool on){assert(irq++==0);}
 static void video_vsync_irq_disable(struct mdss_mdp_ctl *c){assert(irq--==1);}
 static int mdp_video_read(struct mdss_mdp_video_ctx *c,int reg){return timing;}
 static void mdp_video_write(struct mdss_mdp_video_ctx *c,int reg,int v){timing=v;writes++;}
 static int mdss_mdp_ctl_intf_event(void *p,int e,void *data){
-    if(e==1)link++; else if(e==2)unblank++;else if(e==3)panel_on++;return 0;
+    if(e==1)link++; else if(e==2)unblank++;else if(e==3)panel_on++;return e==failed_event ? -EIO : 0;
 }
 static int mdss_iommu_ctrl(int on){if(on){maps++;votes++;return map_rc;} assert(votes--==1);return 0;}
 static int wait_for_completion_timeout(int *c,int t){return 1;}
@@ -738,7 +738,12 @@ int main(void){
     assert(!mdss_mdp_video_display(&c,NULL));
     assert(ctx.wait_pending && irq==1 && !maps && !writes && !link && !panel_on && !ctx.first_frame_pending);
     video_vsync_irq_disable(&c);ctx.wait_pending=0;
-    p.panel_info.cont_splash_enabled=0;map_rc=-EIO;
+    p.panel_info.cont_splash_enabled=0;
+    for (failed_event=1; failed_event<=2; failed_event++) {
+        assert(mdss_mdp_video_display(&c,NULL)==-EIO);
+        assert(!ctx.wait_pending && !irq && !maps && !writes && !panel_on && !ctx.first_frame_pending);
+    }
+    failed_event=0; link=0; unblank=0; map_rc=-EIO;
     assert(mdss_mdp_video_display(&c,NULL)==-EIO && !ctx.wait_pending && !ctx.timegen_en && !irq && !writes && !votes);
     map_rc=0;assert(!mdss_mdp_video_display(&c,NULL));
     assert(maps==2 && link==2 && unblank==2 && writes==1 && panel_on==1 && ctx.first_frame_pending && votes==1);
@@ -857,6 +862,33 @@ int main(void){
     begin_rc=0;stuck=1;assert(mdss_mdp_video_reconfigure_splash_done(&ctl,false)==-EBUSY && !finishes);
     stuck=0;finish_rc=-EIO;assert(mdss_mdp_video_reconfigure_splash_done(&ctl,false)==-EIO && finishes==1);
     finish_rc=0;assert(!mdss_mdp_video_reconfigure_splash_done(&ctl,false) && finishes==2 && !ctx.live);
+    return 0;
+}
+""")
+
+
+check("DSI link event preserves the first failure before register access and permits retry", """
+struct mdss_panel_data {
+    bool defer_splash_kickoff;
+    struct { struct { int mode; } mipi; } panel_info;
+};
+struct mdss_dsi_ctrl_pdata { struct mdss_panel_data panel_data; bool refresh_clk_rate; };
+static int clock_result, power_result, clocks, power, registers;
+static int mdss_dsi_clk_refresh(struct mdss_panel_data *p) { clocks++; return clock_result; }
+static int mdss_dsi_on(struct mdss_panel_data *p) { power++; return power_result; }
+static void mdss_dsi_op_mode_config(int mode, struct mdss_panel_data *p) { registers++; }
+""", [("drivers/video/msm/mdss/mdss_dsi.c", "mdss_dsi_link_ready")], """
+int main(void)
+{
+    struct mdss_dsi_ctrl_pdata ctrl = { .refresh_clk_rate=true, .panel_data={true} };
+    clock_result=-EINVAL;
+    assert(mdss_dsi_link_ready(&ctrl)==-EINVAL && clocks==1 && !power && !registers);
+    clock_result=0; power_result=-EIO;
+    assert(mdss_dsi_link_ready(&ctrl)==-EIO && power==1 && !registers);
+    ctrl.refresh_clk_rate=false; power_result=0;
+    assert(!mdss_dsi_link_ready(&ctrl) && clocks==2 && power==2 && registers==1);
+    ctrl.panel_data.defer_splash_kickoff=false; power_result=-EIO;
+    assert(mdss_dsi_link_ready(&ctrl)==-EIO && registers==2);
     return 0;
 }
 """)
