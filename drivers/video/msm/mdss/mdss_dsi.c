@@ -1430,6 +1430,25 @@ int mdss_dsi_register_recovery_handler(struct mdss_dsi_ctrl_pdata *ctrl,
 	return 0;
 }
 
+static int mdss_dsi_link_ready(struct mdss_dsi_ctrl_pdata *ctrl)
+{
+	struct mdss_panel_data *pdata = &ctrl->panel_data;
+	int rc;
+
+	if (ctrl->refresh_clk_rate) {
+		rc = mdss_dsi_clk_refresh(pdata);
+		if (rc && pdata->defer_splash_kickoff)
+			return rc;
+	}
+
+	rc = mdss_dsi_on(pdata);
+	/* Mode selection reads and writes controller registers. */
+	if (!rc || !pdata->defer_splash_kickoff)
+		mdss_dsi_op_mode_config(pdata->panel_info.mipi.mode, pdata);
+
+	return rc;
+}
+
 static int mdss_dsi_event_handler(struct mdss_panel_data *pdata,
 				  int event, void *arg)
 {
@@ -1454,12 +1473,7 @@ static int mdss_dsi_event_handler(struct mdss_panel_data *pdata,
 		ctrl_pdata->refresh_clk_rate = true;
 		break;
 	case MDSS_EVENT_LINK_READY:
-		if (ctrl_pdata->refresh_clk_rate)
-			rc = mdss_dsi_clk_refresh(pdata);
-
-		rc = mdss_dsi_on(pdata);
-		mdss_dsi_op_mode_config(pdata->panel_info.mipi.mode,
-							pdata);
+		rc = mdss_dsi_link_ready(ctrl_pdata);
 		break;
 	case MDSS_EVENT_UNBLANK:
 		mdss_dsi_get_hw_revision(ctrl_pdata);
