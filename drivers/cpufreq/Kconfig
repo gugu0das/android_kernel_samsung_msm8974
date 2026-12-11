@@ -462,6 +462,14 @@ config CPU_FREQ_GOV_LEEGACTIVE
 	  'leegactive' - This driver is a custom interactive
 		based on yankactive and arteractive.
 
+config E470S_HEAVY_TRIAL
+	bool "E470S sustained CPU load trial"
+	depends on MACH_JACTIVESKT && CPU_FREQ_DEFAULT_GOV_LEEGACTIVE && STATE_NOTIFIER
+	help
+	  Permit one additional existing clock step only after sustained local
+	  CPU demand. The effective user and limiter caps must allow it.
+	  Leave disabled for the equal-ceiling governor comparison.
+
 menu "x86 CPU frequency scaling drivers"
 depends on X86
 source "drivers/cpufreq/Kconfig.x86"

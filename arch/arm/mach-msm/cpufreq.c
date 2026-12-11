@@ -189,6 +189,10 @@ static int set_cpu_freq(struct cpufreq_policy *policy, unsigned int new_freq,
 	}
 #endif
 #ifdef CONFIG_MACH_JACTIVESKT
+#ifdef CONFIG_E470S_HEAVY_TRIAL
+	if (new_freq > E470S_NORMAL_KHZ && !e470s_heavy_allowed(policy))
+		return -EAGAIN;
+#endif
 	if (new_freq > min(policy->max, E470S_TABLE_MAX_KHZ))
 		return -ERANGE;
 #endif
@@ -284,6 +288,12 @@ static int msm_cpufreq_target(struct cpufreq_policy *policy,
 	}
 
 	table = cpufreq_frequency_get_table(policy->cpu);
+#ifdef CONFIG_E470S_HEAVY_TRIAL
+	if (!e470s_heavy_allowed(policy) && target_freq > E470S_NORMAL_KHZ) {
+		target_freq = E470S_NORMAL_KHZ;
+		relation = CPUFREQ_RELATION_H;
+	}
+#endif
 	if (cpufreq_frequency_table_target(policy, table, target_freq, relation,
 			&index)) {
 		pr_err("cpufreq: invalid target_freq: %d\n", target_freq);
@@ -383,6 +393,9 @@ static int __cpuinit msm_cpufreq_init(struct cpufreq_policy *policy)
 	else
 		cur_freq = acpuclk_get_rate(policy->cpu);
 
+#ifdef CONFIG_E470S_HEAVY_TRIAL
+	cur_freq = min_t(unsigned int, cur_freq, E470S_NORMAL_KHZ);
+#endif
 	if (cpufreq_frequency_table_target(policy, table, cur_freq,
 	    CPUFREQ_RELATION_H, &index) &&
 	    cpufreq_frequency_table_target(policy, table, cur_freq,

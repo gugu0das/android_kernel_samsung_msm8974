@@ -36,6 +36,9 @@
 #define CREATE_TRACE_POINTS
 #include <trace/events/cpufreq_leegactive.h>
 
+#include <linux/e470s_freq.h>
+#include <linux/state_notifier.h>
+
 #define MIN_TIMER_JIFFIES 1UL
 
 static int active_count;
@@ -58,9 +61,23 @@ struct cpufreq_leegactive_cpuinfo {
 	int governor_enabled;
 	int prev_load;
 	bool limits_changed;
+#ifdef CONFIG_E470S_HEAVY_TRIAL
+	struct e470s_demand demand;
+#endif
 };
 
 static DEFINE_PER_CPU(struct cpufreq_leegactive_cpuinfo, cpuinfo);
+
+#ifdef CONFIG_E470S_HEAVY_TRIAL
+bool e470s_heavy_allowed(struct cpufreq_policy *policy)
+{
+	struct cpufreq_leegactive_cpuinfo *pcpu = &per_cpu(cpuinfo, policy->cpu);
+
+	return policy->governor == &cpufreq_gov_leegactive &&
+		cpumask_weight(policy->cpus) == 1 && !ACCESS_ONCE(state_suspended) &&
+		ACCESS_ONCE(pcpu->governor_enabled) && ACCESS_ONCE(pcpu->demand.heavy);
+}
+#endif
 
 /* realtime thread handles frequency scaling */
 static struct task_struct *speedchange_task;
@@ -465,6 +482,17 @@ static void cpufreq_leegactive_timer(unsigned long data)
 		}
 	}
 
+#ifdef CONFIG_E470S_HEAVY_TRIAL
+	/* choose_freq already accounts for time executing, ignoring I/O wait. */
+	e470s_sample(&pcpu->demand, !ACCESS_ONCE(state_suspended) &&
+		     cpumask_weight(pcpu->policy->cpus) == 1 &&
+		     pcpu->policy->max >= E470S_TABLE_MAX_KHZ &&
+		     pcpu->policy->cur >= E470S_NORMAL_KHZ &&
+		     delta_time <= 2 * DEFAULT_TIMER_RATE,
+		     new_freq);
+	if (!pcpu->demand.heavy)
+		new_freq = min(new_freq, E470S_NORMAL_KHZ);
+#endif
 	if (pcpu->target_freq >= hispeed_freq &&
 	    new_freq > pcpu->target_freq &&
 	    now - pcpu->hispeed_validate_time <
@@ -544,7 +572,8 @@ rearm_if_notmax:
 	 * Already set max speed and don't see a need to change that,
 	 * wait until next idle to re-evaluate, don't need timer.
 	 */
-	if (pcpu->target_freq == pcpu->policy->max)
+	if (pcpu->target_freq == pcpu->policy->max &&
+	    !IS_ENABLED(CONFIG_E470S_HEAVY_TRIAL))
 		goto exit;
 
 rearm:
@@ -1279,6 +1308,9 @@ static int cpufreq_governor_leegactive(struct cpufreq_policy *policy,
 			down_write(&pcpu->enable_sem);
 			del_timer_sync(&pcpu->cpu_timer);
 			del_timer_sync(&pcpu->cpu_slack_timer);
+#ifdef CONFIG_E470S_HEAVY_TRIAL
+			e470s_sample(&pcpu->demand, false, 0);
+#endif
 			cpufreq_leegactive_timer_start(j, 0);
 			pcpu->governor_enabled = 1;
 			up_write(&pcpu->enable_sem);
@@ -1349,6 +1381,9 @@ static int cpufreq_governor_leegactive(struct cpufreq_policy *policy,
 				continue;
 			}
 
+#ifdef CONFIG_E470S_HEAVY_TRIAL
+			e470s_sample(&pcpu->demand, false, 0);
+#endif
 			/* update target_freq firstly */
 			if (policy->max < pcpu->target_freq)
 				pcpu->target_freq = policy->max;
