@@ -111,7 +111,7 @@ struct pil_seg {
  * @region_end: address where relocatable region ends or highest address for
  * non-relocatable images
  * @region: region allocated for relocatable images
- * @unvoted_flag: flag to keep track if we have unvoted or not.
+ * @proxy_vote_held: an outstanding proxy vote and its module reference.
  *
  * This struct contains data for a pil_desc that should not be exposed outside
  * of this file. This structure points to the descriptor and the descriptor
@@ -131,7 +131,7 @@ struct pil_priv {
 	void *region;
 	struct pil_image_info __iomem *info;
 	int id;
-	int unvoted_flag;
+	atomic_t proxy_vote_held;
 	size_t region_size;
 };
 
@@ -187,6 +187,8 @@ static void __pil_proxy_unvote(struct pil_priv *priv)
 {
 	struct pil_desc *desc = priv->desc;
 
+	if (!atomic_xchg(&priv->proxy_vote_held, 0))
+		return;
 	desc->ops->proxy_unvote(desc);
 	notify_proxy_unvote(desc->dev);
 	wake_unlock(&priv->wlock);
@@ -203,59 +205,59 @@ static void pil_proxy_unvote_work(struct work_struct *work)
 
 static int pil_proxy_vote(struct pil_desc *desc)
 {
-	int ret = 0;
 	struct pil_priv *priv = desc->priv;
+	int ret;
+
+	if (desc->ops->proxy_unvote && !try_module_get(desc->owner))
+		return -ENODEV;
 
 	if (desc->ops->proxy_vote) {
 		wake_lock(&priv->wlock);
 		ret = desc->ops->proxy_vote(desc);
-		if (ret)
+		if (ret) {
 			wake_unlock(&priv->wlock);
+			if (desc->ops->proxy_unvote)
+				module_put(desc->owner);
+			return ret;
+		}
 	}
 
+	if (desc->ops->proxy_unvote)
+		atomic_set(&priv->proxy_vote_held, 1);
+	notify_proxy_vote(desc->dev);
 	if (desc->proxy_unvote_irq)
 		enable_irq(desc->proxy_unvote_irq);
-	notify_proxy_vote(desc->dev);
-
-	return ret;
+	return 0;
 }
 
-static void pil_proxy_unvote(struct pil_desc *desc, int immediate)
+static void pil_proxy_unvote(struct pil_desc *desc)
 {
-	struct pil_priv *priv = desc->priv;
 	unsigned long timeout;
 
-	if (proxy_timeout_ms == 0 && !immediate)
+	if (!desc->ops->proxy_unvote || desc->proxy_unvote_irq ||
+	    proxy_timeout_ms == 0)
 		return;
-	else if (proxy_timeout_ms > 0)
-		timeout = proxy_timeout_ms;
+
+	timeout = proxy_timeout_ms > 0 ? proxy_timeout_ms : desc->proxy_timeout;
+	schedule_delayed_work(&desc->priv->proxy, msecs_to_jiffies(timeout));
+}
+
+/* Finish all releases before this descriptor can be started again. */
+static void pil_finish_proxy_vote(struct pil_desc *desc)
+{
+	if (desc->proxy_unvote_irq)
+		disable_irq(desc->proxy_unvote_irq);
 	else
-		timeout = desc->proxy_timeout;
-
-	if (desc->ops->proxy_unvote) {
-		if (WARN_ON(!try_module_get(desc->owner)))
-			return;
-
-		if (immediate)
-			timeout = 0;
-
-		if (!desc->proxy_unvote_irq || immediate)
-			schedule_delayed_work(&priv->proxy,
-					      msecs_to_jiffies(timeout));
-	}
+		flush_delayed_work(&desc->priv->proxy);
+	__pil_proxy_unvote(desc->priv);
 }
 
 static irqreturn_t proxy_unvote_intr_handler(int irq, void *dev_id)
 {
 	struct pil_desc *desc = dev_id;
-	struct pil_priv *priv = desc->priv;
 
 	pil_info(desc, "Power/Clock ready interrupt received\n");
-	if (!desc->priv->unvoted_flag) {
-		desc->priv->unvoted_flag = 1;
-		__pil_proxy_unvote(priv);
-	}
-
+	__pil_proxy_unvote(desc->priv);
 	return IRQ_HANDLED;
 }
 
@@ -701,7 +703,6 @@ int pil_boot(struct pil_desc *desc)
 	if (ret)
 		goto release_fw;
 
-	desc->priv->unvoted_flag = 0;
 	ret = pil_proxy_vote(desc);
 	if (ret) {
 		pil_err(desc, "Failed to proxy vote\n");
@@ -741,9 +742,10 @@ err_deinit_image:
 	if (ret && desc->ops->deinit_image)
 		desc->ops->deinit_image(desc);
 err_boot:
-	if (ret && desc->proxy_unvote_irq)
-		disable_irq(desc->proxy_unvote_irq);
-	pil_proxy_unvote(desc, ret);
+	if (ret)
+		pil_finish_proxy_vote(desc);
+	else
+		pil_proxy_unvote(desc);
 release_fw:
 	release_firmware(fw);
 out:
@@ -757,6 +759,11 @@ out:
 		}
 		pil_release_mmap(desc);
 	}
+	/* PAS may return a positive firmware status; callers use ERR_PTR. */
+	if (ret > 0) {
+		pil_err(desc, "Firmware returned status %d\n", ret);
+		return -EIO;
+	}
 	return ret;
 }
 EXPORT_SYMBOL(pil_boot);
@@ -767,8 +774,6 @@ EXPORT_SYMBOL(pil_boot);
  */
 void pil_shutdown(struct pil_desc *desc)
 {
-	struct pil_priv *priv = desc->priv;
-
 	if (desc->ops->shutdown) {
 		if (desc->ops->shutdown(desc))
 			desc->shutdown_fail = true;
@@ -776,14 +781,7 @@ void pil_shutdown(struct pil_desc *desc)
 			desc->shutdown_fail = false;
 	}
 
-	if (desc->proxy_unvote_irq) {
-		disable_irq(desc->proxy_unvote_irq);
-		if (!desc->priv->unvoted_flag)
-			pil_proxy_unvote(desc, 1);
-	} else if (!proxy_timeout_ms)
-		pil_proxy_unvote(desc, 1);
-	else
-		flush_delayed_work(&priv->proxy);
+	pil_finish_proxy_vote(desc);
 }
 EXPORT_SYMBOL(pil_shutdown);
 
