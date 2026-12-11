@@ -637,3 +637,7 @@ source "drivers/misc/mei/Kconfig"
 source "drivers/misc/vmw_vmci/Kconfig"
 source "drivers/misc/qcom/Kconfig"
 endmenu
+
+config BCM2079X_NFC_I2C
+	bool "Samsung JACTIVE Broadcom BCM2079x NFC transport"
+	depends on I2C && OF_GPIO && HAS_WAKELOCK
