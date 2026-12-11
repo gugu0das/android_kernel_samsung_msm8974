@@ -2308,9 +2308,6 @@ static int dwc3_msm_power_set_property_usb(struct power_supply *psy,
 {
 	struct dwc3_msm *mdwc = container_of(psy, struct dwc3_msm,
 								usb_psy);
-	struct dwc3 *dwc = platform_get_drvdata(mdwc->dwc3);
-	struct dwc3_otg *dotg = dwc->dotg;
-	struct usb_phy *phy = dotg->otg.phy;
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_USB_OTG:
@@ -2321,6 +2318,8 @@ static int dwc3_msm_power_set_property_usb(struct power_supply *psy,
 
 		break;
 	case POWER_SUPPLY_PROP_SCOPE:
+		if (IS_ERR_OR_NULL(mdwc->hs_phy) || IS_ERR_OR_NULL(mdwc->ss_phy))
+			return -EAGAIN;
 		mdwc->scope = val->intval;
 		if (mdwc->scope == POWER_SUPPLY_SCOPE_SYSTEM) {
 			mdwc->hs_phy->flags |= PHY_HOST_MODE;
@@ -2367,6 +2366,8 @@ static int dwc3_msm_power_set_property_usb(struct power_supply *psy,
 		mdwc->current_max = val->intval;
 		break;
 	case POWER_SUPPLY_PROP_TYPE:
+		if (val->intval == POWER_SUPPLY_TYPE_USB_HVDCP && !mdwc->otg_xceiv)
+			return -EAGAIN;
 		psy->type = val->intval;
 
 		switch (psy->type) {
@@ -2378,7 +2379,7 @@ static int dwc3_msm_power_set_property_usb(struct power_supply *psy,
 			break;
 		case POWER_SUPPLY_TYPE_USB_HVDCP:
 			mdwc->charger.chg_type = DWC3_DCP_CHARGER;
-			usb_phy_set_power(phy, hvdcp_max_current);
+			usb_phy_set_power(mdwc->otg_xceiv, hvdcp_max_current);
 			break;
 		case POWER_SUPPLY_TYPE_USB_CDP:
 			mdwc->charger.chg_type = DWC3_CDP_CHARGER;
@@ -2862,6 +2863,15 @@ unreg_chrdev:
 	return ret;
 }
 
+/* Only unregister children created by of_platform_populate(). */
+static int dwc3_msm_remove_dt_child(struct device *dev, void *parent_node)
+{
+	if (dev->bus == &platform_bus_type && dev->of_node &&
+	    dev->of_node->parent == parent_node)
+		platform_device_unregister(to_platform_device(dev));
+	return 0;
+}
+
 static int dwc3_msm_probe(struct platform_device *pdev)
 {
 	struct device_node *node = pdev->dev.of_node, *dwc3_node;
@@ -3112,12 +3122,8 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 		}
 	}
 
-	if (mdwc->pmic_id_irq <= 0) {
-		/* If no PMIC ID IRQ, use ADC for ID pin detection */
-		queue_work(system_nrt_wq, &mdwc->init_adc_work.work);
-		device_create_file(&pdev->dev, &dev_attr_adc_enable);
+	if (mdwc->pmic_id_irq <= 0)
 		mdwc->pmic_id_irq = 0;
-	}
 
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
 	if (!res) {
@@ -3197,6 +3203,7 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 	/* Assumes dwc3 is the only DT child of dwc3-msm */
 	dwc3_node = of_get_next_available_child(node, NULL);
 	if (!dwc3_node) {
+		ret = -ENODEV;
 		dev_err(&pdev->dev, "failed to find dwc3 child\n");
 		goto put_psupply;
 	}
@@ -3262,6 +3269,7 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 	mdwc->dwc3 = of_find_device_by_node(dwc3_node);
 	of_node_put(dwc3_node);
 	if (!mdwc->dwc3) {
+		ret = -ENODEV;
 		dev_err(&pdev->dev, "failed to get dwc3 platform device\n");
 		goto put_dwc3;
 	}
@@ -3296,7 +3304,8 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 
 	dwc = platform_get_drvdata(mdwc->dwc3);
 	if (!dwc) {
-		dev_err(&pdev->dev, "Failed to get dwc3 device\n");
+		ret = -EPROBE_DEFER;
+		dev_dbg(&pdev->dev, "waiting for dwc3 core\n");
 		goto put_dwc3;
 	}
 
@@ -3311,7 +3320,9 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 			mdwc->charger.start_detection = dwc3_start_chg_det;
 			ret = dwc3_set_charger(mdwc->otg_xceiv->otg,
 					&mdwc->charger);
-			if (ret || !mdwc->charger.notify_detection_complete) {
+			if (!ret && !mdwc->charger.notify_detection_complete)
+				ret = -ENODEV;
+			if (ret) {
 				dev_err(&pdev->dev,
 					"failed to register charger: %d\n",
 					ret);
@@ -3322,7 +3333,9 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 		mdwc->ext_xceiv.ext_block_reset = dwc3_msm_block_reset;
 		ret = dwc3_set_ext_xceiv(mdwc->otg_xceiv->otg,
 						&mdwc->ext_xceiv);
-		if (ret || !mdwc->ext_xceiv.notify_ext_events) {
+		if (!ret && !mdwc->ext_xceiv.notify_ext_events)
+			ret = -ENODEV;
+		if (ret) {
 			dev_err(&pdev->dev, "failed to register xceiver: %d\n",
 									ret);
 			goto put_dwc3;
@@ -3379,6 +3392,12 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 
 	msm_bam_set_usb_dev(mdwc->dev);
 
+	if (!mdwc->pmic_id_irq) {
+		queue_delayed_work(system_nrt_wq, &mdwc->init_adc_work, 0);
+		if (device_create_file(&pdev->dev, &dev_attr_adc_enable))
+			dev_warn(&pdev->dev, "cannot expose ADC enable control\n");
+	}
+
 	return 0;
 
 put_dwc3:
@@ -3386,6 +3405,7 @@ put_dwc3:
 	if (mdwc->bus_perf_client)
 		msm_bus_scale_unregister_client(mdwc->bus_perf_client);
 disable_vbus:
+	device_for_each_child(&pdev->dev, node, dwc3_msm_remove_dt_child);
 	if (!IS_ERR_OR_NULL(mdwc->vbus_otg))
 		regulator_disable(mdwc->vbus_otg);
 put_psupply:
@@ -3410,12 +3430,6 @@ disable_dwc3_gdsc:
 	dwc3_msm_config_gdsc(mdwc, 0);
 
 	return ret;
-}
-
-static int dwc3_msm_remove_children(struct device *dev, void *data)
-{
-	device_unregister(dev);
-	return 0;
 }
 
 static int dwc3_msm_remove(struct platform_device *pdev)
@@ -3450,6 +3464,10 @@ static int dwc3_msm_remove(struct platform_device *pdev)
 		unregister_chrdev_region(mdwc->ext_chg_dev, 1);
 	}
 
+	if (!mdwc->pmic_id_irq) {
+		device_remove_file(&pdev->dev, &dev_attr_adc_enable);
+		cancel_delayed_work_sync(&mdwc->init_adc_work);
+	}
 	if (mdwc->id_adc_detect)
 		qpnp_adc_tm_usbid_end(mdwc->adc_tm_dev);
 	if (dwc3_debugfs_root)
@@ -3461,7 +3479,8 @@ static int dwc3_msm_remove(struct platform_device *pdev)
 	if (mdwc->hs_phy)
 		mdwc->hs_phy->flags &= ~PHY_HOST_MODE;
 	platform_device_put(mdwc->dwc3);
-	device_for_each_child(&pdev->dev, NULL, dwc3_msm_remove_children);
+	device_for_each_child(&pdev->dev, pdev->dev.of_node,
+			      dwc3_msm_remove_dt_child);
 
 	dbg_event(0xFF, "Remov put", 0);
 	pm_runtime_disable(mdwc->dev);
