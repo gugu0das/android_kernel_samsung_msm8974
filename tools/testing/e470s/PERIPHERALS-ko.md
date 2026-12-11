@@ -26,3 +26,20 @@ E에는 해당 레거시 호스트 노드, msm_sdcc.c, ICE4 공급자 및 삼성
 ## 검증
 
 tools/testing/e470s/check_driver_logic.py는 실제 r00 enable 함수의 속성 부재, GPIO 공급 지연·오류, 선점, 정상 활성화와 극성을 모의 시험한다. check_headset_images.py에 정상 3.4, 기존 E, 새 MagMa boot.img를 순서대로 넘기면 r00의 소비자 핀 및 PMIC 설정을 정상본과 비교하고 이전 E와의 DT 변경 범위를 검사한다. r03에서는 DTB 전체가 E와 같은지 검사한다. check_driver_image.py는 램디스크·부트 ID·파티션 크기와 기존 주변기기 DT 회귀를 검사한다. 이어잭 실동작과 검은 화면 뒤 재부팅의 원인은 실기기에서 확인되지 않았다.
+
+## r03 이어잭 이식 결과
+
+후속 r03 시험본은 별도 입력 드라이버가 h2w(없음 0, 마이크 포함 1, 헤드폰 2)와 send_end, sec_jack 입력 이벤트를 제공한다. sound 노드가 r03에서만 이 감지기를 참조한다. 코덱의 내부 MBHC 시작과 오류 정리를 같이 건너뛰며 ADSP 알림 등록은 유지한다. r00은 이전 4d31b2cd 이미지의 DTB를 그대로 사용한다.
+
+r03 디바이스 트리에 PM8941 MPP4의 아날로그 경로와 1:3 VADC 채널 0x23을 복원했다. GPIO 22의 원본 qcom,master_en은 양쪽 커널 드라이버가 읽는 이름과 달라, 3.10에서는 qcom,master-en으로 명시한다. 감지는 Low, FSA enable·마이크 바이어스·버튼 누름은 High가 실제 활성 상태다. 3.4의 FSA 초기화는 DT 플래그와 무관하게 실제 출력을 High로 설정했다. MSM GPIO 76은 삼성 보드 핀 설정대로 GPIO 입력, 풀다운, 2 mA로 설정한다.
+
+삽입 후 50 ms 디바운스를 거치고, 정상 ADC 표본이 같은 구간에 11개 모이면 분류한다. 지원 범위의 ADC 표본은 최대 41회이며 오류는 3회에서 종료한다. 분류하지 못하면 마이크 바이어스를 끈다. 새 감지 에지나 절전 복귀 시 다시 판정할 수 있다. 4극 인식 뒤 1초 동안 버튼을 무시하고 이후 30 ms 디바운스를 적용한다. 분리 또는 드라이버 해제 때 눌린 키를 해제한다.
+
+다음 명령으로 실제 드라이버를 모의 GPIO·ADC·IRQ·시간원과 실행하고, 패키지에 들어간 보드별 배선을 대조할 수 있다.
+
+~~~sh
+python3 -B tools/testing/e470s/check_r03_headset.py
+python3 -B tools/testing/e470s/check_r03_images.py booted-3.4.img previous-4d31b2cd.img candidate.img
+~~~
+
+실기기에서 확인이 필요한 항목은 이어폰 탈착, 세 버튼의 단발 눌림·해제, 통화 마이크 오디오, 절전 중 IRQ와 복귀다. 삼성 로고 후 검은 화면 및 재부팅 원인은 별도 진단 대상이다. BCM4335 Wi-Fi, 마이크 녹음 경로와 삼성 공장 점검 앱 전용 sysfs는 이 드라이버에서 검증하지 않았다.

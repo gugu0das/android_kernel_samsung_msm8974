@@ -66,7 +66,8 @@ static void set_pin(struct jack_pin *pin, bool active)
 
 static int voltage_mv(struct e470s_headset *jack)
 {
-	struct qpnp_vadc_result sample;
+	/* Some legacy scale callbacks can return without filling physical. */
+	struct qpnp_vadc_result sample = { .physical = -1 };
 	int err = qpnp_vadc_read(jack->vadc, P_MUX4_1_3, &sample);
 
 	if (err)
