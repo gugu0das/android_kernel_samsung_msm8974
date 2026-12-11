@@ -63,6 +63,10 @@ class Tree:
 
 
 def compare(before, after):
+    assert after.nodes["/"]["compatible"].split(b"\0")[0] == b"samsung,jactivelteskt"
+    assert after.unique("qcom,wcnss-wlan@fb000000")["status"] == b"disabled\0"
+    for service in ("qcom,mss@fc880000", "qcom,pronto@fb21b000", "qcom,smem@fa00000"):
+        after.active("/soc/" + service)
     dsi = "qcom,mdss_dsi@fd922800"
     oc, nc = before.unique(dsi), after.unique(dsi)
     op = before.ref(oc["qcom,dsi-pref-prim-pan"])
@@ -176,5 +180,5 @@ if __name__ == "__main__":
     assert struct.unpack_from("<I", b[0], 36) == (0x016f2818,)
     for key, dtb in release_dtbs(orig).items():
         compare(Tree(dtb), Tree(release_dtbs(new)[key]))
-        print("PASS chip=%#x rev=%d panel/PHY/GPIO/256 PWM, touch, SD, NFC, power, audio" % key)
+        print("PASS chip=%#x rev=%d panel/PHY/GPIO/256 PWM, touch, SD, NFC, power, audio, WLAN/PIL" % key)
     print("PASS boot ID, zImage, Magma ramdisk, partition size, footer")

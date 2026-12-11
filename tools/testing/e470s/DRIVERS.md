@@ -46,3 +46,15 @@ MUIC 진단은 0x25에서 STATUS1/2와 CTRL1을 읽는다. Windows 수집기의 
 데이터 케이블 분류, 리비전별 AP/CP 스위치와 SAFEOUT, attach/detach IRQ를 DWC3 PRESENT에 연결하는 작업은 남아 있다.
 검증 전 단순 충전 입력(CHGIN_OK)을 USB 데이터 케이블로 보고하거나 현재 AP 경로를 강제하지 않는다.
 리커버리 호환 이전 부팅 로그 기록기는 이 후보에 포함되지 않는다.
+
+## b10698b1 이후의 3.10 호환 시험본
+
+식별자는 `3.10.84-e470s-compat1`이다. 실기기에서 사용자 조작 없이 재부팅한 것으로 보고된 빌드는 85608a58이다. 당시 Linux 로그가 없어 아래 수정 중 어느 것이 그 재부팅에 관련됐는지는 미확인이다.
+
+- SMD는 E470S에서 전송 형식 0을 받으면 삼성 3.4와 같이 채널 이름과 ID로 스트림·패킷을 구분한다. 형식 1·2에는 기존 규칙을 쓴다. 펌웨어가 제공하는 실제 채널 목록은 기기에서 확인해야 한다.
+- E470S의 PIL은 마지막 인증·리셋이 실패하면 기동 요청자에게 오류를 전달한다. 인증 거부는 유지한다. 호스트 검사는 클럭·전원 참조를 해제하는 순서, 준비 인터럽트와 실패 처리의 순서, 재시도를 포함한다. 이미 작동 중이던 모뎀의 치명적 장애나 재시작 정책은 별도 경로다.
+- 보드에 없는 Qualcomm WCNSS WLAN 엔드포인트를 r00/r03에서 비활성화했다. SMEM과 모뎀·Pronto PIL 노드는 최종 DT에서 확인한다. 실제 BCM4335 및 ICE4 제어는 남았다.
+- E470S defconfig는 실시간 태스크 예산 소진을 기록하고 스케줄러가 해당 큐를 제한한다. 이때 진단용 BUG 승격을 해제했다. 워치독 및 열 보호 설정은 유지했다.
+- Magma의 기존 /data와 /cache가 ext4인 경우가 대상이다. 이 분기의 F2FS에는 SELinux security xattr 핸들러가 없어 defconfig에서 활성화하지 않았다. 기존 파일시스템 타입을 유지한다.
+
+호스트 C 회귀는 `python3 -B tools/testing/e470s/check_driver_logic.py`로 실행한다. ARMv7 명령어 시험은 Python unicorn 2.1.4와 GCC 4.8 도구체인이 필요하다. `CROSS_COMPILE=/path/to/arm-eabi- python3 -B tools/testing/e470s/check_smd_arm.py`는 실제 소스의 SMD 판별 함수를 ARM 코드로 컴파일하고 보드 식별 입력을 모의한다. 실제 모뎀, 패널과 TrustZone 초기화, 전체 단말 부팅은 이 시험 범위 밖이다.

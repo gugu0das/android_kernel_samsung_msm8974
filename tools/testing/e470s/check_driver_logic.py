@@ -408,3 +408,268 @@ int main(void) {
     return 0;
 }
 """)
+
+pil = "drivers/soc/qcom/peripheral-loader.c"
+check("PIL proxy votes balance after IRQ, rejection, retry, delayed work and shutdown", """
+struct pil_desc;
+struct pil_priv { struct pil_desc *desc; int proxy_vote_held, wlock, proxy; };
+struct pil_ops {
+    int (*proxy_vote)(struct pil_desc *); void (*proxy_unvote)(struct pil_desc *);
+};
+struct pil_desc {
+    struct pil_priv *priv; struct pil_ops *ops; int owner, dev, proxy_unvote_irq, proxy_timeout;
+};
+static struct pil_priv priv;
+static int refs, releases, irqs, voted, get_ok=1, vote_rc, proxy_timeout_ms=-1;
+typedef int irqreturn_t;
+#define IRQ_HANDLED 1
+#define msecs_to_jiffies(x) (x)
+#define pil_info(...) ((void)0)
+#define notify_proxy_vote(...) ((void)0)
+#define notify_proxy_unvote(...) ((void)0)
+static void atomic_set(int *v, int value) { *v=value; }
+static int atomic_xchg(int *v, int value) { int old=*v; *v=value; return old; }
+static int try_module_get(int owner) { if (get_ok) refs++; return get_ok; }
+static void module_put(int owner) { assert(refs==1); refs--; }
+static void wake_lock(int *v) { assert((*v)++==0); }
+static void wake_unlock(int *v) { assert((*v)--==1); }
+static void enable_irq(int irq) { assert(irq && irqs++==0); }
+static void disable_irq(int irq) { assert(irq && irqs--==1); }
+static void schedule_delayed_work(int *pending, unsigned long timeout) {
+    assert((*pending)++==0 && timeout>0);
+}
+static void __pil_proxy_unvote(struct pil_priv *);
+static void flush_delayed_work(int *pending) {
+    if (*pending) { *pending=0; __pil_proxy_unvote(&priv); }
+}
+static int get_vote(struct pil_desc *d) {
+    if (!vote_rc) { assert(!voted); voted=1; } return vote_rc;
+}
+static void put_vote(struct pil_desc *d) { assert(voted==1); voted=0; releases++; }
+""", [(pil, name) for name in ("__pil_proxy_unvote", "pil_proxy_vote", "pil_proxy_unvote",
+                              "pil_finish_proxy_vote", "proxy_unvote_intr_handler")], """
+static void idle(void) { assert(!refs && !voted && !irqs && !priv.proxy && !priv.wlock); }
+int main(void) {
+    struct pil_ops ops={get_vote,put_vote};
+    struct pil_desc d={.priv=&priv,.ops=&ops,.proxy_unvote_irq=5,.proxy_timeout=100};
+    priv.desc=&d;
+    assert(!pil_proxy_vote(&d) && refs==1 && priv.wlock==1);
+    assert(proxy_unvote_intr_handler(5,&d)==IRQ_HANDLED);
+    proxy_unvote_intr_handler(5,&d); pil_finish_proxy_vote(&d);
+    idle(); assert(releases==1);
+    assert(!pil_proxy_vote(&d)); pil_finish_proxy_vote(&d); idle(); assert(releases==2);
+    assert(!pil_proxy_vote(&d)); pil_proxy_unvote(&d); assert(irqs && !priv.proxy);
+    proxy_unvote_intr_handler(5,&d); pil_finish_proxy_vote(&d); idle(); assert(releases==3);
+    get_ok=0; assert(pil_proxy_vote(&d)==-ENODEV); idle(); get_ok=1;
+    vote_rc=-EIO; assert(pil_proxy_vote(&d)==-EIO); idle(); vote_rc=0;
+    d.proxy_unvote_irq=0;
+    assert(!pil_proxy_vote(&d)); pil_proxy_unvote(&d); assert(priv.proxy);
+    pil_finish_proxy_vote(&d); idle(); assert(releases==4);
+    assert(!pil_proxy_vote(&d)); pil_proxy_unvote(&d); flush_delayed_work(&priv.proxy);
+    pil_finish_proxy_vote(&d); idle(); assert(releases==5);
+    proxy_timeout_ms=0;
+    assert(!pil_proxy_vote(&d)); pil_proxy_unvote(&d); assert(!priv.proxy && refs==1);
+    pil_finish_proxy_vote(&d); idle(); assert(releases==6);
+    return 0;
+}
+""")
+
+check("PAS firmware rejection, transport error, resource rollback and retry on both SCM ABIs", """
+typedef unsigned int u32;
+struct pil_desc { void *dev; };
+struct pil_tz_data { struct {int no_auth;} subsys_desc; int pas_id, reg_count, clk_count, regs, clks; };
+struct scm_desc {unsigned args[1], arginfo, ret[1];};
+static struct pil_tz_data tz={.pas_id=7};
+static int reg, clk, bw, fail, abi, transport, calls;
+static u32 secure;
+#define desc_to_data(p) (&tz)
+#define SCM_ARGS(x) (x)
+#define SCM_SIP_FNID(s,c) 3
+#define SCM_SVC_PIL 0
+#define PAS_AUTH_AND_RESET_CMD 1
+#define dev_err(...) ((void)0)
+static int is_scm_armv8(void) {return abi;}
+static int enable_regulators(void *d,int r,int n) {if(fail==1)return -EAGAIN;assert(!reg++);return 0;}
+static int prepare_enable_clocks(void *d,int c,int n) {if(fail==2)return -EAGAIN;assert(!clk++);return 0;}
+static int scm_pas_enable_bw(void) {if(fail==3)return -EAGAIN;assert(!bw++);return 0;}
+static void scm_pas_disable_bw(void) {assert(bw--==1);}
+static void disable_unprepare_clocks(int c,int n) {assert(clk--==1);}
+static void disable_regulators(int r,int n) {assert(reg--==1);}
+static int scm_call(int svc,int cmd,u32 *p,size_t len,u32 *out,size_t outlen) {
+   assert(*p==7 && len==4 && outlen==4 && reg && clk && bw); *out=secure; calls++;return transport;
+}
+static int scm_call2(int id,struct scm_desc *d) {
+   assert(id==3 && d->args[0]==7 && d->arginfo==1 && reg && clk && bw);
+   d->ret[0]=secure; calls++;return transport;
+}
+""", [("drivers/soc/qcom/subsys-pil-tz.c", "pil_auth_and_reset")], """
+int main(void) {
+    struct pil_desc d={0};
+    for(abi=0;abi<2;abi++) {
+        int initial=calls;
+        for(fail=1;fail<=3;fail++) {
+            assert(pil_auth_and_reset(&d)==-EAGAIN && !clk && !reg && !bw && calls==initial);
+        }
+        fail=0; secure=2;
+        assert(pil_auth_and_reset(&d)==-EIO && !clk && !reg && !bw);
+        transport=-ETIMEDOUT;
+        assert(pil_auth_and_reset(&d)==-ETIMEDOUT && !clk && !reg && !bw);
+        secure=0; transport=0;
+        assert(!pil_auth_and_reset(&d) && clk && reg && !bw && calls==initial+3);
+        disable_unprepare_clocks(0,0); disable_regulators(0,0);
+    }
+    return 0;
+}
+""")
+
+check("E470S cold PIL boot returns the firmware error, releases resources and permits a retry", """
+#include <stdio.h>
+typedef unsigned char u8;
+struct elf32_hdr {char e_ident[16]; unsigned short e_phnum;};
+struct elf32_phdr {unsigned field;};
+struct pil_mdt {struct elf32_hdr hdr; struct elf32_phdr ph;};
+struct firmware {const u8 *data; size_t size;};
+struct pil_seg {int n;};
+struct pil_desc;
+struct pil_ops {
+    int (*init_image)(struct pil_desc *,const u8 *,size_t);
+    int (*mem_setup)(struct pil_desc *,unsigned,unsigned);
+    int (*auth_and_reset)(struct pil_desc *);
+    int (*deinit_image)(struct pil_desc *);
+};
+struct pil_priv {unsigned region_start, region_end,region_size; void *region; int segs;};
+struct pil_desc {
+    int shutdown_fail,attrs; void *dev;
+    const char *fw_name; struct pil_priv *priv; const struct pil_ops *ops;
+};
+static int raw_status, unvote, finish, deinit, auth, release, region_frees, sem, voted, mapped;
+static struct pil_mdt mdt_image={{"ELF!",1},{0}};
+static struct firmware fw_image={(const u8 *)&mdt_image,sizeof(mdt_image)};
+static struct pil_seg segment;
+#define ELFMAG "ELF!"
+#define SELFMAG 4
+#define pil_err(...) ((void)0)
+#define pil_info(...) ((void)0)
+#define panic(...) assert(0)
+#define init_dma_attrs(p) ((void)0)
+#define pil_pm_rwsem sem
+#define list_for_each_entry(s,h,m) for ((s)=&segment;(s);(s)=NULL)
+static int of_machine_is_compatible(const char *s) { return !strcmp(s,"samsung,jactivelteskt"); }
+static void down_read(int *value) {assert((*value)++==0);}
+static void up_read(int *value) {assert((*value)--==1);}
+static int request_firmware(const struct firmware **f,const char *name,void *dev) {
+    assert(!strcmp(name,"modem.mdt")); *f=&fw_image; return 0;
+}
+static void release_firmware(const struct firmware *f) {assert(f==&fw_image);release++;}
+static int pil_init_mmap(struct pil_desc *d,const struct pil_mdt *m) {
+    mapped=1;d->priv->region=&segment;return 0;
+}
+static void pil_release_mmap(struct pil_desc *d) {mapped=0;}
+static void dma_free_attrs(void *dev,unsigned size,void *p,unsigned start,void *attrs) {
+    assert(p==&segment);region_frees++;
+}
+static int pil_proxy_vote(struct pil_desc *d) {assert(!voted);voted=1;return 0;}
+static void pil_finish_proxy_vote(struct pil_desc *d) {assert(voted);voted=0;finish++;}
+static void pil_proxy_unvote(struct pil_desc *d) {assert(voted);voted=0;unvote++;}
+static int pil_load_seg(struct pil_desc *d,struct pil_seg *s) {assert(s==&segment);return 0;}
+static int accepted_header(struct pil_desc *d,const u8 *data,size_t n) {return 0;}
+static int auth_result(struct pil_desc *d) {assert(voted && mapped);auth++;return raw_status;}
+static int deinit_image(struct pil_desc *d) {assert(voted && mapped);deinit++;return 0;}
+""", [(pil,"pil_boot")], """
+int main(void) {
+    struct pil_priv p={0};
+    struct pil_ops ops={.init_image=accepted_header,.auth_and_reset=auth_result,.deinit_image=deinit_image};
+    struct pil_desc d={.fw_name="modem",.priv=&p,.ops=&ops};
+    raw_status=-ETIMEDOUT;assert(pil_boot(&d)==-ETIMEDOUT);
+    assert(!p.region && !mapped && !sem && !voted && region_frees==1);
+    raw_status=7;assert(pil_boot(&d)==-EIO);
+    assert(!p.region && !mapped && !sem && !voted && region_frees==2);
+    raw_status=0;assert(!pil_boot(&d));
+    assert(p.region && mapped && !sem && !voted && region_frees==2);
+    assert(finish==2 && deinit==2 && unvote==1 && auth==3 && release==3);
+    return 0;
+}
+""")
+
+msa = "drivers/soc/qcom/pil-msa.c"
+check("MBA handshake precedes DMA release on rejection or timeout; normal completion and retry", """
+typedef int s32;
+struct pil_desc;
+struct pil_ops {int (*deinit_image)(struct pil_desc *);};
+struct pil_desc {void *dev; struct pil_ops *ops;};
+struct q6v5_data {struct pil_desc desc; int ahb_clk_vote,ahb_clk,mba_size,mba_phys; void *mba_virt;};
+struct modem_data {int rmb_base,mba_mem_dev,attrs_dma;struct q6v5_data *q6;};
+static struct modem_data modem;
+static int clk,handled,auth_return,auth_status,shutdowns,frees,system_state,auth_logs;
+#define container_of(p,t,m) ((t*)((char*)(p)-offsetof(t,m)))
+#define dev_get_drvdata(d) (&modem)
+#define dev_err(...) ((void)0)
+#define pr_err(...) ((void)0)
+#define SYSTEM_RESTART 1
+#define SYSTEM_POWER_OFF 2
+#define RMB_MBA_STATUS 1
+#define RMB_MBA_COMMAND 2
+#define STATUS_MBA_UNLOCKED 6
+#define CMD_PILFAIL_NFY_MBA 9
+#define STATUS_AUTH_COMPLETE 4
+#define readl_poll_timeout(addr,s,cond,interval,timeout) \
+    ((s)=handled ? STATUS_MBA_UNLOCKED : auth_status, (cond) ? 0 : auth_return)
+static void writel_relaxed(int v,int addr) {
+    assert(v==CMD_PILFAIL_NFY_MBA && clk==1 && modem.q6->mba_virt);handled=1;
+}
+static int pil_mss_shutdown(struct pil_desc *p) {assert(handled && clk);shutdowns++;return 0;}
+static void clk_disable_unprepare(int c) {assert(clk--==1);}
+static void dma_free_attrs(int *dev,int size,void *addr,int phys,int *attrs) {
+    assert(addr==modem.q6->mba_virt && addr);frees++;
+}
+static void modem_log_rmb_regs(int r) {auth_logs++;}
+static int can_deinit(struct pil_desc *p) {return 0;}
+""", [(msa,"pil_msa_mba_auth"),(msa,"__pil_mss_deinit_image")], """
+int main(void) {
+    struct pil_ops ops={can_deinit}; struct q6v5_data q={.desc={.ops=&ops},.ahb_clk_vote=1};
+    modem.q6=&q;
+    int status[]={-3,0,STATUS_AUTH_COMPLETE},rc[]={-EINVAL,-ETIMEDOUT,0};
+    for (int i=0;i<3;i++) {
+        q.mba_virt=&modem;clk=1;handled=0;auth_status=status[i];auth_return=-ETIMEDOUT;
+        assert(pil_msa_mba_auth(&q.desc)==rc[i]);
+        if (i<2) {
+            assert(q.mba_virt && clk && !handled && frees==i);
+            assert(!__pil_mss_deinit_image(&q.desc,true) && handled);
+        }
+        assert(!q.mba_virt && !clk && frees==i+1);
+    }
+    ops.deinit_image=NULL;q.mba_virt=&modem;clk=1;handled=0;auth_status=-4;
+    assert(pil_msa_mba_auth(&q.desc)==-EINVAL && !q.mba_virt && !clk);
+    assert(shutdowns==2 && frees==4 && auth_logs==3);
+    return 0;
+}
+""")
+
+check("RT budget throttles and dequeues once; budget below limit, unlimited and zero-runtime cases", """
+typedef unsigned long long u64;
+#define RUNTIME_INF (~(u64)0)
+#define likely(x) (x)
+struct rt_bandwidth {u64 rt_runtime;};
+struct rt_rq {int rt_throttled; u64 rt_time,runtime,period;struct rt_bandwidth bw;};
+static int reports, dequeues;
+static u64 sched_rt_runtime(struct rt_rq *q) {return q->runtime;}
+static u64 sched_rt_period(struct rt_rq *q) {return q->period;}
+static int rt_rq_throttled(struct rt_rq *q) {return q->rt_throttled;}
+static void balance_runtime(struct rt_rq *q) {}
+static struct rt_bandwidth *sched_rt_bandwidth(struct rt_rq *q) {return &q->bw;}
+static void dump_throttled_rt_tasks(struct rt_rq *q) {assert(q->rt_throttled);reports++;}
+static void sched_rt_rq_dequeue(struct rt_rq *q) {assert(q->rt_throttled);dequeues++;}
+""", [("kernel/sched/rt.c","sched_rt_runtime_exceeded")], """
+int main(void) {
+    struct rt_rq q={.rt_time=9,.runtime=10,.period=20,.bw={10}};
+    assert(!sched_rt_runtime_exceeded(&q) && !q.rt_throttled);
+    q.rt_time=10;assert(!sched_rt_runtime_exceeded(&q));
+    q.rt_time=11;assert(sched_rt_runtime_exceeded(&q) && q.rt_throttled);
+    assert(sched_rt_runtime_exceeded(&q) && reports==1 && dequeues==1);
+    q.rt_throttled=0;q.bw.rt_runtime=0;
+    assert(!sched_rt_runtime_exceeded(&q) && !q.rt_time);
+    q.rt_time=100;q.runtime=RUNTIME_INF;assert(!sched_rt_runtime_exceeded(&q));
+    assert(reports==1 && dequeues==1);
+    return 0;
+}
+""")
