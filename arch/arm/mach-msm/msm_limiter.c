@@ -499,7 +499,7 @@ static ssize_t set_scaling_governor(struct kobject *kobj,
 
 	/* single value: apply to all CPUs */
 	if (!ntokens) {
-		if (sscanf(buf, "%s\n", val) != 1)
+		if (sscanf(buf, "%15s\n", val) != 1)
 			return -EINVAL;
 		for_each_possible_cpu(i)
 			cpufreq_set_gov(val, i);
@@ -513,7 +513,7 @@ static ssize_t set_scaling_governor(struct kobject *kobj,
 
 	cp = buf;
 	for (i = 0; i < ntokens; i += 2) {
-		if (sscanf(cp, "%u:%s", &cpu, val) != 2)
+		if (sscanf(cp, "%u:%15s", &cpu, val) != 2)
 			return -EINVAL;
 		if (cpu >= nr_cpu_ids || !cpu_possible(cpu))
 			return -EINVAL;

@@ -63,6 +63,7 @@ struct cpufreq_leegactive_cpuinfo {
 	bool limits_changed;
 #ifdef CONFIG_E470S_HEAVY_TRIAL
 	struct e470s_demand demand;
+	bool trial_steps_present;
 #endif
 };
 
@@ -85,6 +86,22 @@ unsigned int e470s_trial_ceiling(void)
 	if (trial_normal_khz == E470S_NORMAL_KHZ)
 		return E470S_TABLE_MAX_KHZ;
 	return E470S_NORMAL_KHZ;
+}
+
+static bool e470s_has_trial_steps(struct cpufreq_frequency_table *table)
+{
+	unsigned int previous = 0;
+
+	if (!table || e470s_normal_limit() == e470s_trial_ceiling())
+		return false;
+	for (; table->frequency != CPUFREQ_TABLE_END; table++) {
+		if (table->frequency == CPUFREQ_ENTRY_INVALID)
+			continue;
+		if (table->frequency == e470s_trial_ceiling())
+			return previous == e470s_normal_limit();
+		previous = table->frequency;
+	}
+	return false;
 }
 
 bool e470s_heavy_allowed(struct cpufreq_policy *policy)
@@ -503,7 +520,8 @@ static void cpufreq_leegactive_timer(unsigned long data)
 
 #ifdef CONFIG_E470S_HEAVY_TRIAL
 	/* choose_freq already accounts for time executing, ignoring I/O wait. */
-	e470s_sample(&pcpu->demand, !ACCESS_ONCE(state_suspended) &&
+	e470s_sample(&pcpu->demand, pcpu->trial_steps_present &&
+		     !ACCESS_ONCE(state_suspended) &&
 		     cpumask_weight(pcpu->policy->cpus) == 1 &&
 		     pcpu->policy->max >= e470s_trial_ceiling() &&
 		     new_freq <= e470s_trial_ceiling() &&
@@ -1329,6 +1347,7 @@ static int cpufreq_governor_leegactive(struct cpufreq_policy *policy,
 			del_timer_sync(&pcpu->cpu_timer);
 			del_timer_sync(&pcpu->cpu_slack_timer);
 #ifdef CONFIG_E470S_HEAVY_TRIAL
+			pcpu->trial_steps_present = e470s_has_trial_steps(freq_table);
 			e470s_sample(&pcpu->demand, false, 0, e470s_normal_limit());
 #endif
 			cpufreq_leegactive_timer_start(j, 0);

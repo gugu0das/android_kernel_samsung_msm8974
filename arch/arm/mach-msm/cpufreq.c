@@ -165,6 +165,7 @@ static int set_cpu_freq(struct cpufreq_policy *policy, unsigned int new_freq,
 	int saved_sched_policy = -EINVAL;
 	int saved_sched_rt_prio = -EINVAL;
 	struct cpufreq_freqs freqs;
+	unsigned long rate = 0;
 	struct sched_param param = { .sched_priority = MAX_RT_PRIO-1 };
 
 #ifdef CONFIG_SEC_DVFS
@@ -196,6 +197,30 @@ static int set_cpu_freq(struct cpufreq_policy *policy, unsigned int new_freq,
 	if (new_freq > min(policy->max, E470S_TABLE_MAX_KHZ))
 		return -ERANGE;
 #endif
+	if (is_clk) {
+#ifdef CONFIG_SEC_PM
+		extern int jig_boot_clk_limit;
+
+#endif
+		rate = new_freq * 1000UL;
+#ifdef CONFIG_SEC_PM
+		if (jig_boot_clk_limit == 1) { //limit 1.5Ghz to block whitescreen during 50 secs on JIG
+			unsigned long long t = sched_clock();
+			do_div(t, 1000000000);
+			if (t <= 50 && rate > 1574400000)
+				rate = 1574400000;
+			else if (t > 50) {		// no need to check after 50 sec
+				jig_boot_clk_limit = 0;
+			}
+		}
+#endif
+		rate = clk_round_rate(cpu_clk[policy->cpu], rate);
+#ifdef CONFIG_MACH_JACTIVESKT
+		if (IS_ERR_VALUE(rate) || rate > new_freq * 1000UL ||
+		    rate > min(policy->max, e470s_trial_ceiling()) * 1000UL)
+			return -ERANGE;
+#endif
+	}
 	freqs.old = policy->cur;
 	freqs.new = new_freq;
 	freqs.cpu = policy->cpu;
@@ -215,28 +240,7 @@ static int set_cpu_freq(struct cpufreq_policy *policy, unsigned int new_freq,
 
 	trace_cpu_frequency_switch_start(freqs.old, freqs.new, policy->cpu);
 	if (is_clk) {
-		unsigned long rate = new_freq * 1000;
-#ifdef CONFIG_SEC_PM
-		extern int jig_boot_clk_limit;
-
-		if (jig_boot_clk_limit == 1) { //limit 1.5Ghz to block whitescreen during 50 secs on JIG
-			unsigned long long t = sched_clock();
-			do_div(t, 1000000000);
-			if (t <= 50 && rate > 1574400000)
-				rate = 1574400000;
-			else if (t > 50) {		// no need to check after 50 sec
-				jig_boot_clk_limit = 0;
-			}
-		}
-#endif
-		rate = clk_round_rate(cpu_clk[policy->cpu], rate);
-#ifdef CONFIG_MACH_JACTIVESKT
-		if (IS_ERR_VALUE(rate) ||
-		    rate > min(policy->max, E470S_TABLE_MAX_KHZ) * 1000UL)
-			ret = -ERANGE;
-		else
-#endif
-			ret = clk_set_rate(cpu_clk[policy->cpu], rate);
+		ret = clk_set_rate(cpu_clk[policy->cpu], rate);
 		if (!ret) {
 			freq_index[policy->cpu] = index;
 			update_l2_bw(NULL);
