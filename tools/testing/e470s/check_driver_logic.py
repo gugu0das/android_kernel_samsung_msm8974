@@ -353,3 +353,58 @@ int main(void) {
     return 0;
 }
 """)
+
+check("panel selection without boot arguments uses DT; explicit none stays off", """
+#define MDSS_MAX_PANEL_LEN 80
+#define NONE_PANEL "none"
+#define OVERRIDE_CFG "cfg"
+#define strnchr(s,n,c) strchr(s,c)
+#define strnstr(s,needle,n) strstr(s,needle)
+#define strlcpy(d,s,n) snprintf(d,n,"%s",s)
+#include <stdio.h>
+#define pr_debug(...) ((void)0)
+#define pr_err(...) ((void)0)
+struct device_node {int index;};
+struct platform_device { int id; struct {struct device_node *of_node;} dev; };
+struct mdss_panel_info {int sim_panel_mode;};
+struct mdss_dsi_ctrl_pdata {struct {struct mdss_panel_info panel_info;} panel_data;};
+static struct mdss_dsi_ctrl_pdata ctrl;
+static struct device_node fallback, selected;
+#define platform_get_drvdata(p) (&ctrl)
+#define mdss_dsi_set_override_cfg(a,b,c) 0
+#define of_parse_phandle(...) (&fallback)
+static struct device_node *of_find_node_by_name(struct device_node *n, char *s)
+{ return strcmp(s,"named") ? NULL : &selected; }
+#define mdss_dsi_pref_prim_panel(p) (&fallback)
+""", [(dsi, "mdss_dsi_find_panel_of_node")], """
+int main(void) {
+    struct platform_device p={.id=1};
+    char empty[]="", other[]="1:named", named[]="0:named", missing[]="0:missing", none[]="0:none";
+    assert(mdss_dsi_find_panel_of_node(&p,empty)==&fallback);
+    assert(mdss_dsi_find_panel_of_node(&p,other)==&fallback);
+    assert(mdss_dsi_find_panel_of_node(&p,named)==&selected);
+    assert(mdss_dsi_find_panel_of_node(&p,missing)==&fallback);
+    assert(!mdss_dsi_find_panel_of_node(&p,none));
+    return 0;
+}
+""")
+
+check("DWC3 probe unwind only unregisters direct DT platform children", """
+struct node { struct node *parent; };
+struct device { void *bus; struct node *of_node; };
+static int platform_bus_type, other_bus, removals;
+#define to_platform_device(d) (d)
+static void platform_device_unregister(struct device *d) { removals++; }
+""", [("drivers/usb/dwc3/dwc3-msm.c", "dwc3_msm_remove_dt_child")], """
+int main(void) {
+    struct node parent={}, other={}, child={&parent};
+    struct device dev={&platform_bus_type, &child};
+    dwc3_msm_remove_dt_child(&dev,&other);
+    dev.bus=&other_bus; dwc3_msm_remove_dt_child(&dev,&parent);
+    dev.bus=&platform_bus_type; dev.of_node=NULL; dwc3_msm_remove_dt_child(&dev,&parent);
+    assert(!removals);
+    dev.of_node=&child; dwc3_msm_remove_dt_child(&dev,&parent);
+    assert(removals==1);
+    return 0;
+}
+""")
