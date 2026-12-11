@@ -64,6 +64,37 @@ do { 				\
 		pr_info(msg);	\
 } while (0)
 
+#ifdef CONFIG_MACH_JACTIVESKT
+/* Reapply independent limiter votes without rewriting the user's min/max. */
+static int e470s_limiter_adjust(struct notifier_block *nb, unsigned long event,
+				void *data)
+{
+	struct cpufreq_policy *policy = data;
+	struct cpu_limit *limits;
+	unsigned int cpu, ceiling = policy->max, floor = policy->min;
+	bool suspended = ACCESS_ONCE(state_suspended);
+
+	if (event != CPUFREQ_INCOMPATIBLE || !ACCESS_ONCE(freq_control))
+		return NOTIFY_DONE;
+	for_each_cpu(cpu, policy->cpus) {
+		unsigned int cap;
+		limits = &per_cpu(limit, cpu);
+		cap = suspended ? ACCESS_ONCE(limits->suspend_max_freq) :
+				  ACCESS_ONCE(limits->resume_max_freq);
+		if (cap)
+			ceiling = min(ceiling, cap);
+		if (suspended)
+			floor = max(floor, ACCESS_ONCE(limits->suspend_min_freq));
+	}
+	cpufreq_verify_within_limits(policy, min(floor, ceiling), ceiling);
+	return NOTIFY_OK;
+}
+
+static struct notifier_block e470s_limiter_nb = {
+	.notifier_call = e470s_limiter_adjust,
+};
+#endif
+
 static void update_cpu_max_freq(unsigned int cpu)
 {
 	uint32_t max_freq;
@@ -79,7 +110,11 @@ static void update_cpu_max_freq(unsigned int cpu)
 	mutex_lock(&per_cpu(limit, cpu).msm_limiter_mutex);
 	dprintk("%s: Setting max frequency for CPU%u: %u Hz\n",
 			MSM_LIMITER, cpu, max_freq);
+#ifdef CONFIG_MACH_JACTIVESKT
+	cpufreq_update_policy(cpu);
+#else
 	cpufreq_set_freq(max_freq, 0, cpu);
+#endif
 	mutex_unlock(&per_cpu(limit, cpu).msm_limiter_mutex);
 }
 
@@ -96,7 +131,11 @@ static void update_cpu_min_freq(unsigned int cpu)
 	mutex_lock(&per_cpu(limit, cpu).msm_limiter_mutex);
 	dprintk("%s: Setting min frequency for CPU%u: %u Hz\n",
 			MSM_LIMITER, cpu, min_freq);
+#ifdef CONFIG_MACH_JACTIVESKT
+	cpufreq_update_policy(cpu);
+#else
 	cpufreq_set_freq(0, min_freq, cpu);
+#endif
 	mutex_unlock(&per_cpu(limit, cpu).msm_limiter_mutex);
 }
 
@@ -165,6 +204,10 @@ static void msm_limiter_stop(void)
 
 	state_unregister_client(&notif);
 	notif.notifier_call = NULL;
+#ifdef CONFIG_MACH_JACTIVESKT
+	for_each_online_cpu(cpu)
+		cpufreq_update_policy(cpu);
+#endif
 }
 
 static ssize_t freq_control_show(struct kobject *kobj,
@@ -636,6 +679,11 @@ static int msm_limiter_init(void)
 #endif
 	}
 
+#ifdef CONFIG_MACH_JACTIVESKT
+	ret = cpufreq_register_notifier(&e470s_limiter_nb, CPUFREQ_POLICY_NOTIFIER);
+	if (ret)
+		goto err_dev;
+#endif
 	if (freq_control)
 		msm_limiter_start();
 
@@ -648,6 +696,9 @@ err_dev:
 
 static void msm_limiter_exit(void)
 {
+#ifdef CONFIG_MACH_JACTIVESKT
+	cpufreq_unregister_notifier(&e470s_limiter_nb, CPUFREQ_POLICY_NOTIFIER);
+#endif
 	if (msm_limiter_kobj != NULL)
 		kobject_put(msm_limiter_kobj);
 

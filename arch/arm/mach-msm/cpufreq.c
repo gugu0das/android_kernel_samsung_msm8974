@@ -33,6 +33,7 @@
 #include <trace/events/power.h>
 #include <mach/socinfo.h>
 #include <mach/cpufreq.h>
+#include <linux/e470s_freq.h>
 
 #include "acpuclock.h"
 
@@ -187,6 +188,10 @@ static int set_cpu_freq(struct cpufreq_policy *policy, unsigned int new_freq,
 			return 0;
 	}
 #endif
+#ifdef CONFIG_MACH_JACTIVESKT
+	if (new_freq > min(policy->max, E470S_TABLE_MAX_KHZ))
+		return -ERANGE;
+#endif
 	freqs.old = policy->cur;
 	freqs.new = new_freq;
 	freqs.cpu = policy->cpu;
@@ -221,7 +226,13 @@ static int set_cpu_freq(struct cpufreq_policy *policy, unsigned int new_freq,
 		}
 #endif
 		rate = clk_round_rate(cpu_clk[policy->cpu], rate);
-		ret = clk_set_rate(cpu_clk[policy->cpu], rate);
+#ifdef CONFIG_MACH_JACTIVESKT
+		if (IS_ERR_VALUE(rate) ||
+		    rate > min(policy->max, E470S_TABLE_MAX_KHZ) * 1000UL)
+			ret = -ERANGE;
+		else
+#endif
+			ret = clk_set_rate(cpu_clk[policy->cpu], rate);
 		if (!ret) {
 			freq_index[policy->cpu] = index;
 			update_l2_bw(NULL);
@@ -558,6 +569,10 @@ static int cpufreq_parse_dt(struct device *dev)
 		f = clk_round_rate(cpu_clk[0], data[j++] * 1000);
 		if (IS_ERR_VALUE(f))
 			break;
+#ifdef CONFIG_MACH_JACTIVESKT
+		if (f > E470S_TABLE_MAX_KHZ * 1000UL)
+			break;
+#endif
 		f /= 1000;
 
 		/*
@@ -596,6 +611,8 @@ static int cpufreq_parse_dt(struct device *dev)
 		mem_bw[i] = data[j++];
 	}
 
+	if (!i)
+		return -EINVAL;
 	freq_table[i].index = i;
 	freq_table[i].frequency = CPUFREQ_TABLE_END;
 
