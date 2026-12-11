@@ -1542,8 +1542,23 @@ static int msm8974_taiko_event_cb(struct snd_soc_codec *codec,
 	}
 }
 
+static bool jactive_has_external_headset(struct device *dev)
+{
+	struct device_node *np;
+	bool external;
+
+	np = of_parse_phandle(dev->of_node, "samsung,headset-detector", 0);
+	if (!np)
+		return false;
+	external = of_device_is_compatible(np, "samsung,e470s-r03-headset") &&
+			of_device_is_available(np);
+	of_node_put(np);
+	return external;
+}
+
 static int msm_audrx_init(struct snd_soc_pcm_runtime *rtd)
 {
+	bool external_headset = jactive_has_external_headset(rtd->card->dev);
 	int err;
 	void *config_data;
 	struct snd_soc_codec *codec = rtd->codec;
@@ -1643,15 +1658,15 @@ static int msm_audrx_init(struct snd_soc_pcm_runtime *rtd)
 			return err;
 		}
 	}
-	/* start mbhc */
-	mbhc_cfg.calibration = def_taiko_mbhc_cal();
-	if (mbhc_cfg.calibration) {
+	if (!external_headset) {
+		mbhc_cfg.calibration = def_taiko_mbhc_cal();
+		if (!mbhc_cfg.calibration) {
+			err = -ENOMEM;
+			goto out;
+		}
 		err = taiko_hs_detect(codec, &mbhc_cfg);
 		if (err)
 			goto out;
-	} else {
-		err = -ENOMEM;
-		goto out;
 	}
 	adsp_state_notifier =
 	    subsys_notif_register_notifier("adsp",
@@ -1660,7 +1675,8 @@ static int msm_audrx_init(struct snd_soc_pcm_runtime *rtd)
 		pr_err("%s: Failed to register adsp state notifier\n",
 		       __func__);
 		err = -EFAULT;
-		taiko_hs_detect_exit(codec);
+		if (!external_headset)
+			taiko_hs_detect_exit(codec);
 		goto out;
 	}
 

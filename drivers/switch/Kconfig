@@ -12,4 +12,11 @@ config SWITCH_GPIO
 	help
 	  Say Y here to enable GPIO based switch support.
 
+config SWITCH_E470S_HEADSET
+	bool "Samsung E470S r03 wired headset"
+	depends on OF_GPIO && INPUT && SENSORS_QPNP_ADC_VOLTAGE
+	help
+	  Report wired headset insertion and inline buttons on Samsung
+	  JACTIVE r03 boards with the external PM8941 headset circuit.
+
 endif # SWITCH
