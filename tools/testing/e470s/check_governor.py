@@ -47,27 +47,31 @@ int main(void)
 	struct cpufreq_policy p = {300000, 2649600, 1, 0, &cpufreq_gov_leegactive};
 	struct e470s_demand *d = &cpuinfo[0].demand;
 	unsigned i;
+	assert(e470s_trial_ceiling()==E470S_NORMAL_KHZ);
+	trial_normal_khz=2265600;
+	assert(e470s_normal_limit()==2265600 && e470s_trial_ceiling()==2342400);
+	trial_normal_khz=2572800;
 	assert(E470S_TABLE_MAX_KHZ < 2803200);
 	cpuinfo[0].governor_enabled = true;
 	for (i = 0; i < 2; i++) {
-		e470s_sample(d, true, E470S_TABLE_MAX_KHZ);
+		e470s_sample(d, true, E470S_TABLE_MAX_KHZ, e470s_normal_limit());
 		assert(!e470s_heavy_allowed(&p));
 	}
-	e470s_sample(d, true, E470S_TABLE_MAX_KHZ);
+	e470s_sample(d, true, E470S_TABLE_MAX_KHZ, e470s_normal_limit());
 	assert(e470s_heavy_allowed(&p));
-	e470s_sample(d, true, 300000);
+	e470s_sample(d, true, 300000, e470s_normal_limit());
 	assert(e470s_heavy_allowed(&p));
-	e470s_sample(d, true, E470S_TABLE_MAX_KHZ);
+	e470s_sample(d, true, E470S_TABLE_MAX_KHZ, e470s_normal_limit());
 	assert(e470s_heavy_allowed(&p));
-	e470s_sample(d, true, 300000);
-	e470s_sample(d, true, 300000);
+	e470s_sample(d, true, 300000, e470s_normal_limit());
+	e470s_sample(d, true, 300000, e470s_normal_limit());
 	assert(!e470s_heavy_allowed(&p));
-	for(i=0;i<3;i++) e470s_sample(d, true, E470S_TABLE_MAX_KHZ);
+	for(i=0;i<3;i++) e470s_sample(d, true, E470S_TABLE_MAX_KHZ, e470s_normal_limit());
 	p.cpus=3; assert(!e470s_heavy_allowed(&p)); p.cpus=1;
 	state_suspended=true; assert(!e470s_heavy_allowed(&p)); state_suspended=false;
 	p.governor=NULL; assert(!e470s_heavy_allowed(&p)); p.governor=&cpufreq_gov_leegactive;
 	cpuinfo[0].governor_enabled=false; assert(!e470s_heavy_allowed(&p));
-	e470s_sample(d, false, E470S_TABLE_MAX_KHZ);
+	e470s_sample(d, false, E470S_TABLE_MAX_KHZ, e470s_normal_limit());
 	cpuinfo[0].governor_enabled=true; assert(!e470s_heavy_allowed(&p));
 	for(i=0;i<4;i++) limit[i]=(struct cpu_limit){1958400,2572800,300000};
 	p.max=1190400; e470s_limiter_adjust(NULL,3,&p); assert(p.max==1190400);
@@ -80,7 +84,9 @@ int main(void)
 }
 '''
 src = stubs + function('include/linux/cpufreq.h','static inline void cpufreq_verify_within_limits')
-src += function('drivers/cpufreq/cpufreq_leegactive.c','bool e470s_heavy_allowed')
+src += 'static unsigned int trial_normal_khz;'
+for decl in ('unsigned int e470s_normal_limit','unsigned int e470s_trial_ceiling','bool e470s_heavy_allowed'):
+    src += function('drivers/cpufreq/cpufreq_leegactive.c',decl)
 src += function('arch/arm/mach-msm/msm_limiter.c','static int e470s_limiter_adjust') + body
 with tempfile.TemporaryDirectory() as tmp:
     exe = str(pathlib.Path(tmp) / 'governor')

@@ -7,6 +7,8 @@
 #define E470S_TABLE_MAX_KHZ 2649600U
 
 struct cpufreq_policy;
+unsigned int e470s_normal_limit(void);
+unsigned int e470s_trial_ceiling(void);
 bool e470s_heavy_allowed(struct cpufreq_policy *policy);
 
 /* Counts are trial parameters. A cold or discontinuous sample cannot qualify. */
@@ -17,12 +19,12 @@ struct e470s_demand {
 };
 
 static inline void e470s_sample(struct e470s_demand *s, bool eligible,
-				unsigned int wanted)
+				unsigned int wanted, unsigned int normal)
 {
 	if (!eligible) {
 		s->high_samples = s->low_samples = 0;
 		s->heavy = false;
-	} else if (wanted > E470S_NORMAL_KHZ) {
+	} else if (wanted > normal) {
 		s->low_samples = 0;
 		if (s->high_samples < 3)
 			s->high_samples++;
@@ -38,6 +40,10 @@ static inline void e470s_sample(struct e470s_demand *s, bool eligible,
 }
 #else
 #define E470S_TABLE_MAX_KHZ E470S_NORMAL_KHZ
+static inline unsigned int e470s_trial_ceiling(void)
+{
+	return E470S_NORMAL_KHZ;
+}
 #endif
 
 #endif
