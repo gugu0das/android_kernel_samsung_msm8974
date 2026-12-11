@@ -31,3 +31,15 @@ charger nodes are disabled on this board. Porting the power stack and
 validating its thermal inputs, the Samsung memory reservations and the
 JDI S6D6FA0 panel power/reset and command sequences are outstanding.
 Boot-image layout and hardware operation have yet to be verified.
+
+Both board revisions reserve 31 MiB at 0x03200000 for the primary
+framebuffer. To compare compiled DTBs with all four entries in the
+M2.8 v1.1 release boot image, run:
+
+  python3 tools/testing/e470s/check_framebuffer.py /path/to/boot.img \
+      ../out-e470s/arch/arm/boot/dts/qcom --dtc ../out-e470s/scripts/dtc/dtc
+
+The release ramdisk lists both ext4 and F2FS for userdata and cache.
+This bring-up config builds ext4 into the kernel. The donor F2FS
+implementation lacks the inline_xattr mount option used by that ramdisk
+and its Kconfig lacks F2FS security labels. F2FS volumes are unsupported.

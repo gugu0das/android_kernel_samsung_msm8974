@@ -141,3 +141,7 @@
 &pm8941_bms {
 	status = "disabled";
 };
+
+&mdss_fb0 {
+	qcom,memblock-reserve = <0x03200000 0x01f00000>;
+};
