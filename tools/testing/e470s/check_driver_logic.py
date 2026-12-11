@@ -15,17 +15,21 @@ def function(path, name):
     return src[start:src.index("\n}", start) + 2]
 
 
-def check(label, prelude, functions, test):
+def check(label, prelude, functions, test, arm_display=False):
     with tempfile.TemporaryDirectory() as directory:
         c = Path(directory, "test.c")
         exe = Path(directory, "test")
+        body = prelude + "\n" + "\n".join(function(*args) for args in functions) + "\n" + test
         c.write_text("#include <assert.h>\n#include <stdbool.h>\n#include <errno.h>\n"
-                     "#include <stddef.h>\n#include <string.h>\n" + prelude + "\n" +
-                     "\n".join(function(*args) for args in functions) + "\n" + test)
+                     "#include <stddef.h>\n#include <string.h>\n" + body)
         subprocess.run([os.getenv("CC", "cc"), "-std=gnu99", "-Wall", "-Werror",
                         str(c), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
         print("PASS", label)
+        if arm_display and os.getenv("E470S_ARM_DISPLAY") == "1":
+            from arm_display_test import run
+            run(directory, body)
+            print("PASS ARMv7", label)
 
 
 panel = "drivers/video/msm/mdss/mdss_dsi_panel.c"
@@ -749,7 +753,7 @@ int main(void){
     assert(maps==2 && link==2 && unblank==2 && writes==1 && panel_on==1 && ctx.first_frame_pending && votes==1);
     return 0;
 }
-""")
+""", arm_display=True)
 
 check("handoff buffer ownership on commit/wait failure, stop failure and successful retry", """
 struct mdss_panel_data {bool defer_splash_kickoff;};
@@ -891,7 +895,7 @@ int main(void)
     assert(mdss_dsi_link_ready(&ctrl)==-EIO && registers==2);
     return 0;
 }
-""")
+""", arm_display=True)
 
 check("fb pan preserves foreign IOMMU votes before attach, after attach failure, and across retry", """
 typedef unsigned u32;
@@ -975,4 +979,4 @@ int main(void)
     }
     return 0;
 }
-""")
+""", arm_display=True)

@@ -66,6 +66,8 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     for name in ('booted34','base310','recovery','control','display'):
         parser.add_argument(name,type=Path)
+    parser.add_argument('--control-release', default='3.10.84-e470s-logdiag1')
+    parser.add_argument('--display-release', default='3.10.84-e470s-display1')
     args=parser.parse_args()
     old,base,recovery,control,display=[getattr(args,n).read_bytes() for n in
                                         ('booted34','base310','recovery','control','display')]
@@ -80,7 +82,7 @@ def main():
     assert BASE%PAGE==0 and MAPPED_END==0x10101000 and DEBUG_END==0x10180008
     assert BASE<END<MAPPED_END<DEBUG_END<=0x10200000
     assert all(parts(base)[1:3]==parts(x)[1:3] for x in (old,control,display))
-    for blob,stamp in ((control,'3.10.84-e470s-logdiag1'),(display,'3.10.84-e470s-display1')):
+    for blob,stamp in ((control,args.control_release),(display,args.display_release)):
         z,_,_,dt=parts(blob)
         assert parts(base)[3]==dt and len(blob)<=20<<20
         a,b=bytearray(base[:2048]),bytearray(blob[:2048])
@@ -101,6 +103,9 @@ def main():
             compare(good,Tree(release_dtbs(name)[key]))
         old_panel=good.ref(good.unique("qcom,mdss_dsi@fd922800")["qcom,dsi-pref-prim-pan"])
         new_panel=now.ref(now.unique("qcom,mdss_dsi@fd922800")["qcom,dsi-pref-prim-pan"])
+        assert new_panel["qcom,mdss-dsi-panel-type"] == b"dsi_video_mode\0"
+        assert "qcom,dynamic-mode-switch-enabled" not in new_panel
+        assert new_panel["qcom,mdss-dsi-on-command-state"] == b"dsi_hs_mode\0"
         assert 'qcom,cont-splash-enabled' in old_panel and 'qcom,cont-splash-enabled' in new_panel
         assert cells(old_panel['qcom,mdss-pan-bpp'])==cells(new_panel['qcom,mdss-dsi-bpp'])==(24,)
         assert cells(old_panel['qcom,mdss-pan-underflow-clr'])==cells(new_panel['qcom,mdss-dsi-underflow-color'])==(255,)
