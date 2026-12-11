@@ -299,11 +299,11 @@ static void mutex_unlock(int *lock) {assert(*lock); *lock=0;}
 #define mdss_dsi_cmdlist_rx(c,r) (++transfers)
 #define mdss_dsi_cmdlist_tx(c,r) (++transfers)
 #define mdss_dsi_cmd_mdp_start(c) (starts++)
-""", [(mdp, "mdss_dsi_iommu_ctrl"), (host, "mdss_dsi_release_bus_vote"),
+""", [(mdp, "mdss_iommu_ctrl_balanced"), (host, "mdss_dsi_release_bus_vote"),
       (host, "mdss_dsi_cmdlist_commit")], """
 int main(void)
 {
-    struct util ops = { bandwidth, vote, mdss_dsi_iommu_ctrl };
+    struct util ops = { bandwidth, vote, mdss_iommu_ctrl_balanced };
     struct mdss_dsi_ctrl_pdata ctrl = { .mdss_util = &ops };
     for (int mdp_caller = 0; mdp_caller <= 1; mdp_caller++) {
         ctrl.cmd_mutex = !mdp_caller;
@@ -889,6 +889,90 @@ int main(void)
     assert(!mdss_dsi_link_ready(&ctrl) && clocks==2 && power==2 && registers==1);
     ctrl.panel_data.defer_splash_kickoff=false; power_result=-EIO;
     assert(mdss_dsi_link_ready(&ctrl)==-EIO && registers==2);
+    return 0;
+}
+""")
+
+check("fb pan preserves foreign IOMMU votes before attach, after attach failure, and across retry", """
+typedef unsigned u32;
+#define pr_err(...) ((void)0)
+#define IS_ERR_VALUE(v) ((v)<0)
+enum { MDP_BLOCK_POWER_OFF, MDP_BLOCK_POWER_ON, DCM_ENTER, MIPI_CMD_PANEL,
+       MDSS_MDP_MIXER_MUX_LEFT, MDSS_MDP_MIXER_MUX_RIGHT };
+enum { FB_ACTIVATE_VBL=16, FB_ACTIVATE_FORCE=128 };
+struct fb_info {
+    struct { unsigned smem_start, smem_len, line_length; } fix;
+    struct { unsigned xoffset, yoffset, bits_per_pixel, xres, activate; } var;
+};
+struct mdss_overlay_private { int ov_lock, borderfill_enable, ctl; };
+struct mdss_data_type {
+    unsigned max_pipe_width;
+    struct util { int (*iommu_ctrl)(int); int (*iommu_attached)(void); } *mdss_util;
+};
+struct msm_fb_data_type {
+    struct { void *private1; void (*kickoff_fnc)(struct msm_fb_data_type *, void *); } mdp;
+    struct fb_info *fbi;
+    struct { int type; } panel;
+    int dcm_state; unsigned iova;
+};
+struct mdss_mdp_data { struct { unsigned addr, len; } p[1]; int num_planes; };
+struct mdss_mdp_pipe { int id; };
+static int votes, gets, puts, locks, clocks, fail, kicks, frees;
+static struct mdss_data_type display_data;
+static struct mdss_overlay_private overlay = {.ctl=1};
+static struct mdss_mdp_data buf[2];
+static struct mdss_mdp_pipe pipes[2]={{0},{1}};
+#define mfd_to_mdata(f) (&display_data)
+#define mfd_to_mdp5_data(f) (&overlay)
+#define mdss_fb_is_power_off(f) 0
+#define is_split_lm(f) 0
+static int mutex_lock_interruptible(int *l) { assert(!locks++); return 0; }
+static void mutex_unlock(int *l) { assert(locks--==1); }
+static void mdss_mdp_clk_ctrl(int on) { clocks += on ? 1 : -1; assert(clocks>=0); }
+static int mdss_mdp_overlay_start(struct msm_fb_data_type *m) { return fail==1 ? -EIO : 0; }
+static int mdss_iommu_ctrl(int on) {
+    if (on) { gets++; votes++; return fail==2 ? -EIO : votes; }
+    puts++; assert(votes>0); return --votes;
+}
+static int attached(void) { return 1; }
+static int mdss_mdp_overlay_get_fb_pipe(void *f,struct mdss_mdp_pipe **p,int mux) {
+    *p=&pipes[mux==MDSS_MDP_MIXER_MUX_RIGHT]; return fail==3 ? -ENOMEM : 0;
+}
+static int mdss_mdp_pipe_map(struct mdss_mdp_pipe *p) {return fail==4 ? -EBUSY : 0;}
+static void mdss_mdp_pipe_unmap(struct mdss_mdp_pipe *p) {}
+static struct mdss_mdp_data *mdss_mdp_overlay_buf_alloc(void *f,struct mdss_mdp_pipe *p) {
+    return fail==5 ? NULL : &buf[p->id];
+}
+static void mdss_mdp_overlay_buf_free(void *f,void *b) {frees++;}
+static void kickoff(struct msm_fb_data_type *f, void *d) { assert(!locks); kicks++; }
+""", [(mdp,"mdss_iommu_ctrl_balanced"),
+      ("drivers/video/msm/mdss/mdss_mdp_overlay.c","mdss_mdp_overlay_pan_display")], """
+int main(void)
+{
+    struct util ops={mdss_iommu_ctrl_balanced,attached};
+    struct fb_info fb={.fix={100,4096,100},.var={0,0,32,100,FB_ACTIVATE_VBL}};
+    struct msm_fb_data_type f={.mdp={&overlay,kickoff},.fbi=&fb,.iova=8192};
+    display_data.mdss_util=&ops; display_data.max_pipe_width=200;
+    for (int prior=0;prior<=2;prior++) {
+        votes=prior; gets=puts=kicks=frees=0;
+        fb.var.yoffset=50;
+        mdss_mdp_overlay_pan_display(&f);
+        assert(votes==prior && !gets && !puts && !locks && !clocks);
+        fb.var.yoffset=0;
+        for (fail=1;fail<=5;fail++) {
+            int before=gets;
+            mdss_mdp_overlay_pan_display(&f);
+            assert(gets==before+(fail!=1) && gets==puts && votes==prior);
+            assert(!locks && !clocks && !kicks);
+        }
+        fail=0; f.iova=0;
+        mdss_mdp_overlay_pan_display(&f);
+        assert(frees==1 && !kicks && gets==puts && votes==prior);
+        f.iova=8192; fb.var.xres=201;
+        mdss_mdp_overlay_pan_display(&f);
+        assert(kicks==1 && !locks && !clocks && gets==puts && votes==prior);
+        assert(buf[0].p[0].addr==8192 && buf[1].p[0].len==4096);
+    }
     return 0;
 }
 """)

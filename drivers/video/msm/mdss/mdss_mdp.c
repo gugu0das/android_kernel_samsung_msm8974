@@ -832,10 +832,10 @@ int mdss_iommu_ctrl(int enable)
 		return mdata->iommu_ref_cnt;
 }
 
-/* DSI drops only successful acquisitions. The legacy MDP API counts
+/* DSI and overlay callers drop only successful acquisitions. The legacy API counts
  * even an unsuccessful attach, so balance that reference here.
  */
-static int mdss_dsi_iommu_ctrl(int enable)
+static int mdss_iommu_ctrl_balanced(int enable)
 {
 	int rc = mdss_iommu_ctrl(enable);
 
@@ -1718,7 +1718,7 @@ static int mdss_mdp_probe(struct platform_device *pdev)
 	mdss_res->mdss_util->iommu_attached = is_mdss_iommu_attached;
 	mdss_res->mdss_util->iommu_lock = mdss_iommu_lock;
 	mdss_res->mdss_util->iommu_unlock = mdss_iommu_unlock;
-	mdss_res->mdss_util->iommu_ctrl = mdss_dsi_iommu_ctrl;
+	mdss_res->mdss_util->iommu_ctrl = mdss_iommu_ctrl_balanced;
 	mdss_res->mdss_util->bus_scale_set_quota = mdss_bus_scale_set_quota;
 	mdss_res->mdss_util->bus_bandwidth_ctrl = mdss_bus_bandwidth_ctrl;
 	mdss_res->mdss_util->panel_intf_type = mdss_panel_intf_type;
