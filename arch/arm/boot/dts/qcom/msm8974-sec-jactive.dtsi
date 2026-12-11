@@ -227,3 +227,28 @@
 		synaptics,power-down;
 	};
 };
+
+&sdhc_3 {
+	#address-cells = <0>;
+	interrupt-parent = <&sdhc_3>;
+	interrupts = <0 1 2>;
+	#interrupt-cells = <1>;
+	interrupt-map-mask = <0xffffffff>;
+	interrupt-map = <0 &intc 0 127 0
+			1 &intc 0 224 0
+			2 &msmgpio 62 0x3>;
+	interrupt-names = "hc_irq", "pwr_irq", "status_irq";
+
+	vdd-supply = <&pm8941_l21>;
+	vdd-io-supply = <&pm8941_l21>;
+	qcom,vdd-voltage-level = <2950000 2950000>;
+	qcom,vdd-current-level = <9000 800000>;
+	qcom,vdd-io-voltage-level = <2950000 2950000>;
+	qcom,vdd-io-current-level = <6 22000>;
+	qcom,sup-voltages = <2950 2950>;
+
+	cd-gpios = <&msmgpio 62 0x1>;
+	wp-gpios = <&pm8941_gpios 29 0x1>;
+
+	status = "ok";
+};

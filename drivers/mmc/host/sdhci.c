@@ -2364,7 +2364,10 @@ static int sdhci_get_ro(struct mmc_host *mmc)
 	int ret;
 
 	sdhci_runtime_pm_get(host);
-	ret = sdhci_do_get_ro(host);
+	/* A socket GPIO may live on a sleeping PMIC bus. */
+	ret = mmc_gpio_get_ro(mmc);
+	if (ret == -ENOSYS)
+		ret = sdhci_do_get_ro(host);
 	sdhci_runtime_pm_put(host);
 	return ret;
 }

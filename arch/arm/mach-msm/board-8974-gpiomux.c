@@ -1453,6 +1453,13 @@ static struct msm_gpiomux_config apq8074_interposer_config[] __initdata = {
 
 
 static struct msm_gpiomux_config jactive_configs[] __initdata = {
+	{	/* Removable SD card detect */
+		.gpio = 62,
+		.settings = {
+			[GPIOMUX_ACTIVE] = &gpio_suspend_config[0],
+			[GPIOMUX_SUSPENDED] = &gpio_suspend_config[0],
+		},
+	},
 	{	/* BLSP1 QUP2 SDA and SCL */
 		.gpio = 6,
 		.settings = { [GPIOMUX_SUSPENDED] = &gpio_i2c_config },
@@ -1501,6 +1508,7 @@ void __init msm_8974_init_gpiomux(void)
 
 	/* The reference board assigns different functions to JACTIVE pins. */
 	if (of_machine_is_compatible("samsung,jactivelteskt")) {
+		msm_gpiomux_sdc3_install();
 		msm_gpiomux_install(jactive_configs,
 				    ARRAY_SIZE(jactive_configs));
 		return;
