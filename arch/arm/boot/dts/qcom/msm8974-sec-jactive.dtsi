@@ -24,6 +24,11 @@
 };
 
 &soc {
+	/* JACTIVE uses a BCM4335 SDIO radio powered by the Samsung board. */
+	qcom,wcnss-wlan@fb000000 {
+		status = "disabled";
+	};
+
 	fuel_i2c: i2c-fuelgauge {
 		compatible = "i2c-gpio";
 		gpios = <&msmgpio 23 0>, <&msmgpio 24 0>;
