@@ -7,6 +7,8 @@
 #include <linux/memblock.h>
 #include <linux/of_fdt.h>
 #include <linux/spinlock.h>
+#include <linux/notifier.h>
+#include <generated/utsrelease.h>
 
 #define LOG_BASE	0x10000000UL
 #define DATA_OFFSET	8
@@ -24,7 +26,7 @@ static const char *const names[E470S_STAGE_COUNT] = {
 	"BEGIN", "PANEL_REGISTER", "FRAME_WAIT", "PANEL_COMMAND",
 	"DWC3_PROBE", "USB_SETUP", "USB_CONFIGURED", "INIT_TRY",
 	"INIT_EXEC", "MOUNT_SYSTEM", "MOUNT_DATA", "MOUNT_CACHE",
-	"SPLASH_IMPORT", "SPLASH_WAIT", "VIDEO_IOMMU"
+	"SPLASH_IMPORT", "SPLASH_WAIT", "VIDEO_IOMMU", "PANIC_NOTIFY"
 };
 
 static int __init log_setup(char *s)
@@ -88,11 +90,16 @@ void e470s_diag_mark(enum e470s_stage stage, int result)
 
 	if (!ring || (unsigned int)stage >= E470S_STAGE_COUNT)
 		return;
-	raw_spin_lock_irqsave(&ring_lock, flags);
+	if (stage == E470S_PANIC) {
+		if (!raw_spin_trylock_irqsave(&ring_lock, flags))
+			return;
+	} else {
+		raw_spin_lock_irqsave(&ring_lock, flags);
+	}
 	if (test_bit(stage, &seen[failed]))
 		goto out;
 	pos = readl_relaxed(ring + 4);
-	len = scnprintf(line, sizeof(line), "\nE470D1 id=%08x %s rc=%d\n",
+	len = scnprintf(line, sizeof(line), "\nE470D1 " UTS_RELEASE " id=%08x %s rc=%d\n",
 			session_start, names[stage], result);
 	/* The recovery reader caps its copy using the unsigned position. */
 	if (pos > U32_MAX - len)
@@ -107,6 +114,17 @@ void e470s_diag_mark(enum e470s_stage stage, int result)
 out:
 	raw_spin_unlock_irqrestore(&ring_lock, flags);
 }
+
+static int e470s_diag_panic(struct notifier_block *nb, unsigned long code,
+			    void *message)
+{
+	e470s_diag_mark(E470S_PANIC, 0);
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block panic_note = {
+	.notifier_call = e470s_diag_panic,
+};
 
 static int __init e470s_diag_init(void)
 {
@@ -124,6 +142,7 @@ static int __init e470s_diag_init(void)
 	session_start = readl_relaxed(map + 4);
 	ring = map;
 	e470s_diag_mark(E470S_BEGIN, 0);
+	atomic_notifier_chain_register(&panic_notifier_list, &panic_note);
 	return 0;
 }
 early_initcall(e470s_diag_init);
