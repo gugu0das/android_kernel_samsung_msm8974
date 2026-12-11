@@ -323,10 +323,12 @@ enum {
 	BINDER_LOOPER_STATE_EXITED      = 0x04,
 	BINDER_LOOPER_STATE_INVALID     = 0x08,
 	BINDER_LOOPER_STATE_WAITING     = 0x10,
-	BINDER_LOOPER_STATE_NEED_RETURN = 0x20
+	BINDER_LOOPER_STATE_NEED_RETURN = 0x20,
+	BINDER_LOOPER_STATE_POLL        = 0x40,
 };
 
 struct binder_thread {
+	struct rcu_head rcu;
 	struct binder_proc *proc;
 	struct rb_node rb_node;
 	int pid;
@@ -2672,7 +2674,14 @@ static int binder_free_thread(struct binder_proc *proc,
 	if (send_reply)
 		binder_send_failed_reply(send_reply, BR_DEAD_REPLY);
 	binder_release_work(&thread->todo);
-	kfree(thread);
+	if (thread->looper & BINDER_LOOPER_STATE_POLL) {
+		/* Notify all waiters before retiring this thread's queue. */
+		__wake_up(&thread->wait, TASK_NORMAL, 0,
+			  (void *)(POLLHUP | POLLFREE));
+		kfree_rcu(thread, rcu);
+	} else {
+		kfree(thread);
+	}
 	binder_stats_deleted(BINDER_STAT_THREAD);
 	return active_transactions;
 }
@@ -2686,9 +2695,15 @@ static unsigned int binder_poll(struct file *filp,
 
 	mutex_lock(&binder_lock);
 	thread = binder_get_thread(proc);
+	if (!thread) {
+		mutex_unlock(&binder_lock);
+		return POLLERR;
+	}
 
 	wait_for_proc_work = thread->transaction_stack == NULL &&
 		list_empty(&thread->todo) && thread->return_error == BR_OK;
+	if (!wait_for_proc_work)
+		thread->looper |= BINDER_LOOPER_STATE_POLL;
 	mutex_unlock(&binder_lock);
 
 	if (wait_for_proc_work) {
