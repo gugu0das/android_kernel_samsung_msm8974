@@ -1,0 +1,33 @@
+SHV-E470S (jactivelteskt) Linux 3.10 bring-up
+============================================
+
+The kernel base is CAFans/android_kernel_lge_msm8974, commit
+251c5495f8380c0d8d6c21282a83cb394fcbc41f (3.10.84). Board wiring comes
+from gugu0das/android_kernel_samsung_msm8974 at
+16a9a670a589cbba82f99c61016d88d9459ee1a3. The Samsung sources are
+arch/arm/boot/dts/msm8974/msm8974-sec-jactive-r{00,03}.{dts,dtsi}
+and arch/arm/mach-msm/board-8974-sec-jactive-gpiomux.c.
+
+Build from the repository root with Python 3, GNU make, bc, a host C
+compiler and the Android arm-eabi GCC 4.8 toolchain on PATH:
+
+  export ARCH=arm CROSS_COMPILE=arm-eabi-
+  mkdir -p ../out-e470s
+  make O=../out-e470s jactivelteskt_defconfig
+  make O=../out-e470s qcom/msm8974-sec-jactive-r00.dtb \
+       qcom/msm8974-sec-jactive-r03.dtb
+  make O=../out-e470s -j4 zImage
+
+The old Samsung bootloader selects between two DTBs using six-cell
+qcom,msm-id properties. Both use 0x7e015201 and 0xb8015201; the middle
+cell in each triple is 0 for r00 and 3 for r03. Each DT selects a
+JACTIVE-specific machine compatible before the Qualcomm fallback. The
+board mux currently sets up the serial pins. The eMMC uses the SDHCI
+pinctrl binding, with 16/10/10 mA active and 2/2/2 mA sleep settings.
+
+This is a source bring-up for host-side builds. The original Samsung
+power stack uses MAX77803 and MAX17048. The reference QPNP battery and
+charger nodes are disabled on this board. Porting the power stack and
+validating its thermal inputs, the Samsung memory reservations and the
+JDI S6D6FA0 panel power/reset and command sequences are outstanding.
+Boot-image layout and hardware operation have yet to be verified.
