@@ -85,6 +85,7 @@ $mounts = Capture 'storage-format.txt' 'cat /proc/mounts'
 if ($Mode -eq 'baseline' -and $mounts.Text -match '(?m)^\S+ (?:/data|/cache) f2fs ') {
     Write-Host 'F2FS detected for /data or /cache. Keep this device on the working 3.4 image.'
 }
+$null = Capture 'muic.txt' 'for f in /sys/bus/i2c/devices/*-0025/muic_registers; do if [ -r "$f" ]; then cat "$f"; else echo unavailable; fi; done'
 $null = Capture 'driver-nodes.txt' 'ls -l /dev/bcm2079x /sys/class/sound; cat /proc/asound/cards; for p in /sys/class/power_supply/*; do echo $p; cat $p/type $p/online $p/status $p/capacity $p/voltage_now; done; for p in /sys/class/graphics/fb*; do echo $p; cat $p/name $p/modes $p/virtual_size; done; for p in /sys/class/backlight/*; do echo $p; cat $p/brightness $p/actual_brightness; done; ls -l /sys/class/mmc_host /sys/bus/i2c/devices/*/driver'
 $null = Capture 'graphics.txt' 'dumpsys display; dumpsys SurfaceFlinger --list' 12
 $null = Capture 'cpu-thermal.txt' 'cat /sys/devices/system/cpu/online; for p in /sys/devices/system/cpu/cpu*/cpufreq; do echo $p; for f in scaling_governor scaling_available_governors related_cpus scaling_min_freq scaling_max_freq scaling_cur_freq stats/time_in_state; do echo $f; cat $p/$f; done; done; for z in /sys/class/thermal/thermal_zone*; do cat $z/type $z/temp; done'

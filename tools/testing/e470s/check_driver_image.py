@@ -120,6 +120,9 @@ def compare(before, after):
     assert cells(rail["regulator-min-microvolt"]) == cells(rail["regulator-max-microvolt"]) == (1800000,)
     assert after.gpio(rail["gpio"])[1] == (9, 0) and "enable-active-high" in rail
     assert cells(rail["startup-delay-us"]) == (30000,)
+    muic = after.unique("muic@25")
+    assert list(cells(muic["reg"])) == [0x25]
+    assert muic["compatible"] == b"samsung,e470s-max77803-muic\0"
     for n, old in (("charger@66", "max77803@66"), ("nfc@77", "bcm2079x-i2c@77"),
                    ("fuel-gauge@36", "sec-fuelgauge@36")):
         assert after.unique(n)["reg"] == before.unique(old)["reg"]

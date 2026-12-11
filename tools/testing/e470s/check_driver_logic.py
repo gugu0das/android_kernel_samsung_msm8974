@@ -223,3 +223,33 @@ int main(void)
     return 0;
 }
 """)
+
+check("MUIC readout preserves sample order and I2C errors", """
+#include <stdio.h>
+#include <sys/types.h>
+struct device {int unused;}; struct device_attribute {int unused;};
+struct i2c_client {int unused;};
+#define MAX77803_MUIC_STATUS1 4
+#define MAX77803_MUIC_CTRL1 12
+#define PAGE_SIZE 4096
+#define scnprintf snprintf
+#define to_i2c_client(d) ((struct i2c_client *)(d))
+static int status, ctrl, reads;
+static int i2c_smbus_read_word_data(struct i2c_client *c, int reg)
+{ assert(reg == 4); return status; }
+static int i2c_smbus_read_byte_data(struct i2c_client *c, int reg)
+{ assert(reg == 12); reads++; return ctrl; }
+""", [("drivers/power/max77803_muic_monitor.c", "muic_registers_show")], """
+int main(void)
+{
+    char buf[PAGE_SIZE];
+    status = -ENXIO;
+    assert(muic_registers_show(NULL, NULL, buf) == -ENXIO && !reads);
+    status = 0x411f;
+    ctrl = -EIO;
+    assert(muic_registers_show(NULL, NULL, buf) == -EIO);
+    ctrl = 0x09;
+    assert(muic_registers_show(NULL, NULL, buf) == 9 && !strcmp(buf, "1f 41 09\\n"));
+    return 0;
+}
+""")

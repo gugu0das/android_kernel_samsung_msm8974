@@ -301,6 +301,11 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
+		muic@25 {
+			compatible = "samsung,e470s-max77803-muic";
+			reg = <0x25>;
+		};
+
 		charger@66 {
 			compatible = "samsung,e470s-max77803";
 			reg = <0x66>;

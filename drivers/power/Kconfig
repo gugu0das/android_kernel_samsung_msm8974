@@ -578,5 +578,5 @@ source "drivers/power/avs/Kconfig"
 source "drivers/power/qcom/Kconfig"
 
 config MAX77803_JACTIVE_MONITOR
-	bool "Read Samsung JACTIVE MAX77803 charger status"
+	bool "Read Samsung JACTIVE MAX77803 charger and MUIC status"
 	depends on I2C && POWER_SUPPLY && OF
