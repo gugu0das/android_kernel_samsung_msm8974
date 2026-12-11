@@ -2871,6 +2871,24 @@ static int msm8974_prepare_us_euro(struct snd_soc_card *card)
 	return 0;
 }
 
+/* Early JACTIVE boards route headset detection through an external switch. */
+static int jactive_enable_fsa8038(struct device *dev)
+{
+	const char *prop = "qcom,fsa8038_enable";
+	enum of_gpio_flags flags;
+	int gpio;
+
+	if (!of_find_property(dev->of_node, prop, NULL))
+		return 0;
+	gpio = of_get_named_gpio_flags(dev->of_node, prop, 0, &flags);
+	if (gpio < 0)
+		return gpio;
+
+	return devm_gpio_request_one(dev, gpio,
+			flags & OF_GPIO_ACTIVE_LOW ? GPIOF_OUT_INIT_LOW :
+			GPIOF_OUT_INIT_HIGH, "fsa8038 enable");
+}
+
 static int msm8974_asoc_machine_probe(struct platform_device *pdev)
 {
 	struct snd_soc_card *card = &snd_soc_card_msm8974;
@@ -2904,6 +2922,10 @@ static int msm8974_asoc_machine_probe(struct platform_device *pdev)
 
 	ret = snd_soc_of_parse_audio_routing(card,
 			"qcom,audio-routing");
+	if (ret)
+		goto err;
+
+	ret = jactive_enable_fsa8038(&pdev->dev);
 	if (ret)
 		goto err;
 
