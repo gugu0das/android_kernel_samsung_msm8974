@@ -130,6 +130,33 @@ void acm_port_cleanup(void)
 		gserial_free_line(gacm_ports[i].client_port_num);
 }
 
+/* The Magma configuration has a single, fixed local tty. Allocate the
+ * line before publishing its port, so a failed bind can be retried. */
+int acm_jactive_tty_setup(void)
+{
+	int ret;
+	unsigned char line;
+
+	if (nr_acm_ports)
+		return -EBUSY;
+	ret = gserial_alloc_line(&line);
+	if (ret)
+		return ret;
+	gacm_ports[0].transport = USB_GADGET_XPORT_TTY;
+	gacm_ports[0].port_num = 0;
+	gacm_ports[0].client_port_num = line;
+	nr_acm_ports = 1;
+	no_acm_tty_ports = 1;
+	return 0;
+}
+
+void acm_jactive_tty_cleanup(void)
+{
+	gserial_free_line(gacm_ports[0].client_port_num);
+	nr_acm_ports = 0;
+	no_acm_tty_ports = 0;
+}
+
 static int acm_port_connect(struct f_acm *acm)
 {
 	unsigned port_num;

@@ -715,6 +715,7 @@ static char acm_transports[32];	/*enabled ACM ports - "tty[,sdio]"*/
 struct acm_function_config {
 	int instances;
 	int instances_on;
+	bool jactive_tty;
 	struct usb_function *f_acm[MAX_ACM_INSTANCES];
 	struct usb_function_instance *f_acm_inst[MAX_ACM_INSTANCES];
 };
@@ -744,12 +745,40 @@ acm_function_init(struct android_usb_function *f,
 		return -ENOMEM;
 	f->config = config;
 	if (of_machine_is_compatible("samsung,jactivelteskt")) {
-		strlcpy(acm_transports, "tty", sizeof(acm_transports));
+		config->jactive_tty = true;
 		f->attributes = jactive_acm_attributes;
 	}
 
-
 	return 0;
+}
+
+static int jactive_acm_bind(struct acm_function_config *config,
+			   struct usb_configuration *c)
+{
+	struct usb_function_instance *instance;
+	struct usb_function *func;
+	int ret;
+
+	if (!config->instances_on) {
+		ret = acm_jactive_tty_setup();
+		if (ret)
+			return ret;
+		instance = usb_get_function_instance("acm");
+		if (IS_ERR(instance)) {
+			acm_jactive_tty_cleanup();
+			return PTR_ERR(instance);
+		}
+		func = usb_get_function(instance);
+		if (IS_ERR(func)) {
+			usb_put_function_instance(instance);
+			acm_jactive_tty_cleanup();
+			return PTR_ERR(func);
+		}
+		config->f_acm_inst[0] = instance;
+		config->f_acm[0] = func;
+		config->instances_on = 1;
+	}
+	return usb_add_function(c, config->f_acm[0]);
 }
 
 static void acm_function_cleanup(struct android_usb_function *f)
@@ -757,11 +786,14 @@ static void acm_function_cleanup(struct android_usb_function *f)
 	int i;
 	struct acm_function_config *config = f->config;
 
-	acm_port_cleanup();
+	if (!config->jactive_tty)
+		acm_port_cleanup();
 	for (i = 0; i < config->instances_on; i++) {
 		usb_put_function(config->f_acm[i]);
 		usb_put_function_instance(config->f_acm_inst[i]);
 	}
+	if (config->jactive_tty && config->instances_on)
+		acm_jactive_tty_cleanup();
 	kfree(f->config);
 	f->config = NULL;
 }
@@ -775,6 +807,9 @@ acm_function_bind_config(struct android_usb_function *f,
 	int err = -1, i;
 	static int acm_initialized, ports;
 	struct acm_function_config *config = f->config;
+
+	if (config->jactive_tty)
+		return jactive_acm_bind(config, c);
 
 	if (acm_initialized)
 		goto bind_config;
@@ -853,7 +888,9 @@ static void acm_function_unbind_config(struct android_usb_function *f,
 				       struct usb_configuration *c)
 {
 	struct acm_function_config *config = f->config;
-	config->instances_on = 0;
+
+	if (!config->jactive_tty)
+		config->instances_on = 0;
 }
 
 static ssize_t acm_transports_store(
