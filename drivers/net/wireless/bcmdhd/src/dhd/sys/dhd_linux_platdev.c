@@ -672,6 +672,46 @@ extern struct semaphore dhd_registration_sem;
 #endif 
 
 #ifdef BCMSDIO
+#if defined(BCMLXSDMMC)
+static int dhd_sdio_start_adapter(wifi_adapter_info_t *adapter)
+{
+	struct semaphore chipup;
+	int retries = POWERUP_MAX_RETRY;
+	int err, power_err, detect_err;
+	bool powered;
+
+	do {
+		sema_init(&chipup, 0);
+		err = dhd_bus_reg_sdio_notify(&chipup);
+		if (err)
+			return err;
+
+		err = wifi_platform_set_power(adapter, TRUE, WIFI_TURNON_DELAY);
+		powered = !err;
+		if (powered)
+			err = wifi_platform_bus_enumerate(adapter, TRUE);
+		if (!err)
+			err = down_timeout(&chipup, msecs_to_jiffies(POWERUP_WAIT_MS));
+		dhd_bus_unreg_sdio_notify();
+		if (!err)
+			return 0;
+
+		/* A failed power request can leave WL_REG_ON partially asserted. */
+		power_err = wifi_platform_set_power(adapter, FALSE, WIFI_TURNOFF_DELAY);
+		detect_err = powered ? wifi_platform_bus_enumerate(adapter, FALSE) : 0;
+		if (power_err || detect_err) {
+			DHD_ERROR(("%s: start %d, power-off %d, card removal %d\n",
+				__FUNCTION__, err, power_err, detect_err));
+			return power_err ? power_err : detect_err;
+		}
+		if (err == -EPROBE_DEFER)
+			break;
+	} while (retries--);
+
+	return err;
+}
+#endif /* BCMLXSDMMC */
+
 static int dhd_wifi_platform_load_sdio(void)
 {
 	int i;
@@ -697,53 +737,13 @@ static int dhd_wifi_platform_load_sdio(void)
 	sema_init(&dhd_registration_sem, 0);
 	/* power up all adapters */
 	for (i = 0; i < dhd_wifi_platdata->num_adapters; i++) {
-		bool chip_up = FALSE;
-		int retry = POWERUP_MAX_RETRY;
-		struct semaphore dhd_chipup_sem;
-
 		adapter = &dhd_wifi_platdata->adapters[i];
-
-		DHD_ERROR(("Power-up adapter '%s'\n", adapter->name));
-		DHD_INFO((" - irq %d [flags %d], firmware: %s, nvram: %s\n",
-			adapter->irq_num, adapter->intr_flags, adapter->fw_path, adapter->nv_path));
-		DHD_INFO((" - bus type %d, bus num %d, slot num %d\n\n",
-			adapter->bus_type, adapter->bus_num, adapter->slot_num));
-
-		do {
-			sema_init(&dhd_chipup_sem, 0);
-			err = dhd_bus_reg_sdio_notify(&dhd_chipup_sem);
-			if (err) {
-				DHD_ERROR(("%s dhd_bus_reg_sdio_notify fail(%d)\n\n",
-					__FUNCTION__, err));
-				return err;
-			}
-			err = wifi_platform_set_power(adapter, TRUE, WIFI_TURNON_DELAY);
-			if (err) {
-				/* WL_REG_ON state unknown, Power off forcely */
-				wifi_platform_set_power(adapter, FALSE, WIFI_TURNOFF_DELAY);
-				continue;
-			} else {
-				wifi_platform_bus_enumerate(adapter, TRUE);
-				err = 0;
-			}
-
-			if (down_timeout(&dhd_chipup_sem, msecs_to_jiffies(POWERUP_WAIT_MS)) == 0) {
-				dhd_bus_unreg_sdio_notify();
-				chip_up = TRUE;
-				break;
-			}
-
-			DHD_ERROR(("failed to power up %s, %d retry left\n", adapter->name, retry));
-			dhd_bus_unreg_sdio_notify();
-			wifi_platform_set_power(adapter, FALSE, WIFI_TURNOFF_DELAY);
-			wifi_platform_bus_enumerate(adapter, FALSE);
-		} while (retry--);
-
-		if (!chip_up) {
-			DHD_ERROR(("failed to power up %s, max retry reached**\n", adapter->name));
-			return -ENODEV;
+		err = dhd_sdio_start_adapter(adapter);
+		if (err) {
+			DHD_ERROR(("%s: failed to start %s: %d\n",
+				__FUNCTION__, adapter->name, err));
+			goto fail;
 		}
-
 	}
 
 	err = dhd_bus_register();
@@ -769,9 +769,9 @@ static int dhd_wifi_platform_load_sdio(void)
 	return err;
 
 fail:
-	/* power down all adapters */
-	for (i = 0; i < dhd_wifi_platdata->num_adapters; i++) {
-		adapter = &dhd_wifi_platdata->adapters[i];
+	/* Only adapters that completed startup are still owned here. */
+	while (i > 0) {
+		adapter = &dhd_wifi_platdata->adapters[--i];
 		wifi_platform_set_power(adapter, FALSE, WIFI_TURNOFF_DELAY);
 		wifi_platform_bus_enumerate(adapter, FALSE);
 	}

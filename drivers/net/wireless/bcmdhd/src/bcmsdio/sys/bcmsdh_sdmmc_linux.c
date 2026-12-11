@@ -30,6 +30,7 @@
 #include <bcmsdbus.h>	/* bcmsdh to/from specific controller APIs */
 #include <sdiovar.h>	/* to get msglevel bit values */
 
+#include <linux/mutex.h>
 #include <linux/sched.h>	/* request_irq() */
 
 #include <linux/mmc/core.h>
@@ -280,7 +281,8 @@ static const struct dev_pm_ops bcmsdh_sdmmc_pm_ops = {
 #endif  /* (LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 39)) && defined(CONFIG_PM) */
 
 #if defined(BCMLXSDMMC)
-static struct semaphore *notify_semaphore = NULL;
+static DEFINE_MUTEX(notify_lock);
+static struct semaphore *notify_semaphore;
 
 static int dummy_probe(struct sdio_func *func,
                               const struct sdio_device_id *id)
@@ -307,14 +309,35 @@ static struct sdio_driver dummy_sdmmc_driver = {
 
 int sdio_func_reg_notify(void* semaphore)
 {
-	notify_semaphore = semaphore;
-	return sdio_register_driver(&dummy_sdmmc_driver);
+	int err;
+
+	if (!semaphore)
+		return -EINVAL;
+
+	mutex_lock(&notify_lock);
+	if (notify_semaphore) {
+		err = -EBUSY;
+	} else {
+		/* Registration can probe an existing function synchronously. */
+		notify_semaphore = semaphore;
+		err = sdio_register_driver(&dummy_sdmmc_driver);
+		if (err)
+			notify_semaphore = NULL;
+	}
+	mutex_unlock(&notify_lock);
+	return err;
 }
 
 void sdio_func_unreg_notify(void)
 {
-	OSL_SLEEP(15);
-	sdio_unregister_driver(&dummy_sdmmc_driver);
+	mutex_lock(&notify_lock);
+	if (notify_semaphore) {
+		OSL_SLEEP(15);
+		sdio_unregister_driver(&dummy_sdmmc_driver);
+		/* All probes have returned before the caller releases its semaphore. */
+		notify_semaphore = NULL;
+	}
+	mutex_unlock(&notify_lock);
 }
 
 #endif /* defined(BCMLXSDMMC) */
