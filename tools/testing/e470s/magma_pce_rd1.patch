@@ -1,0 +1,51 @@
+--- a/default.prop
++++ b/default.prop
+@@ -12,0 +13 @@
++ro.e470s.ramdisk=pce-r1
+--- a/fstab.qcom
++++ b/fstab.qcom
+@@ -10 +9,0 @@
+-/dev/block/platform/msm_sdcc.1/by-name/userdata		/data       	f2fs 	nosuid,nodev,noatime,nodiratime,discard,inline_xattr                                         wait,encryptable=footer
+@@ -12,2 +11 @@
+-/dev/block/platform/msm_sdcc.1/by-name/cache		/cache       	f2fs   rw,nosuid,nodev,noatime,nodiratime,inline_xattr                                              wait,check,formattable
+-/dev/block/platform/msm_sdcc.1/by-name/cache		/cache       	ext4   noatime,nosuid,nodev,barrier=1,data=ordered,nomblk_io_submit,noauto_da_alloc,errors=panic    wait,check,formattable
++/dev/block/platform/msm_sdcc.1/by-name/cache		/cache       	ext4   noatime,nosuid,nodev,barrier=1,data=ordered,noauto_da_alloc,errors=panic    wait,check
+--- a/init.gugu0das.rc
++++ b/init.gugu0das.rc
+@@ -28,9 +27,0 @@
+-# gugu0das
+-service gugu0das-init /system/bin/sh /init.gugu0das.sh
+-    class main
+-    user root
+-    oneshot
+-
+-on property:sys.boot_completed=1
+-    start gugu0das-init
+-
+--- a/init.qcom.rc
++++ b/init.qcom.rc
+@@ -582,4 +581,0 @@
+-on property:crypto.driver.load=1
+-     insmod /system/lib/modules/qce.ko
+-     insmod /system/lib/modules/qcedev.ko
+-
+--- a/init.rc
++++ b/init.rc
+@@ -19,0 +20 @@
++    write /dev/kmsg "<6>E470D1 pce-r1 early-init"
+@@ -1145 +1145,0 @@
+-    mount f2fs /dev/block/platform/msm_sdcc.1/by-name/system /system wait ro
+--- a/init.target.rc
++++ b/init.target.rc
+@@ -44,0 +45 @@
++    write /dev/kmsg "<6>E470D1 pce-r1 mount_all enter"
+@@ -45,0 +47 @@
++    write /dev/kmsg "<6>E470D1 pce-r1 mount_all returned"
+@@ -50,5 +51,0 @@
+-
+-    wait /dev/block/platform/msm_sdcc.1/by-name/cache
+-    check_fs /dev/block/platform/msm_sdcc.1/by-name/cache ext4
+-    mount f2fs /dev/block/platform/msm_sdcc.1/by-name/cache /cache nosuid nodev noatime nodiratime discard,inline_xattr
+-    mount ext4 /dev/block/platform/msm_sdcc.1/by-name/cache /cache nosuid nodev noatime noauto_da_alloc,discard,journal_async_commit,errors=panic
+@@ -104 +100,0 @@
+-    insmod /system/lib/modules/adsprpc.ko
