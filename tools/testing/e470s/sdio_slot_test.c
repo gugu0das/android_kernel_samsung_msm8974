@@ -42,6 +42,7 @@ static atomic_t presence;
 static struct sdhci_host controller = { &mmc, &presence, 0, SDHCI_QUIRK_BROKEN_CARD_DETECTION };
 static int claimed, inserted, removed, drains, shakes, gpio_cd = -1, native_cd, settled;
 static int bound_host;
+static bool bt_enable_during_settle;
 #ifdef ICE4_ARM_TEST
 static void mutex_lock(int *lock) { assert(!*lock); *lock = 1; }
 static void mutex_unlock(int *lock) { assert(*lock); *lock = 0; }
@@ -79,6 +80,10 @@ static void msleep(int delay)
 		}
 		pthread_mutex_unlock(&test_lock);
 #endif
+		if (bt_enable_during_settle) {
+			bank |= 0x10;
+			bt_enable_during_settle = false;
+		}
 		++settled;
 		if (shakes) {
 			--shakes;
@@ -291,8 +296,11 @@ static void check_slot(void)
 	e470s_sdio_unregister(&controller);
 	slot_dev.of_node = &sdcc2;
 	/* Two failed verifications leave no queued insertion or high output. */
+	bank &= ~0x10;
+	bt_enable_during_settle = true;
 	shakes = 2;
 	e470s_sdio_register(&controller);
+	assert(!bt_enable_during_settle && (bank & 0x10));
 	assert(!presence && !(bank & 8) && inserted == initial_inserts+1);
 	/* Persistent failure driving low hides the card even if the pin stays high. */
 	e470s_sdio_pm(NULL, PM_POST_SUSPEND, NULL);
