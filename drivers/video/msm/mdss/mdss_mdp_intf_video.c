@@ -604,7 +604,10 @@ static int mdss_mdp_video_pollwait(struct mdss_mdp_ctl *ctl)
 		pr_debug("vsync poll successful! rc=%d status=0x%x\n",
 				rc, status);
 		ctx->poll_cnt++;
-		if (status) {
+		/* An IRQ completion has already called the handlers. Only
+		 * synthesize a VSYNC for this interface's own status bit.
+		 */
+		if (status & mask) {
 			struct mdss_mdp_vsync_handler *tmp;
 			unsigned long flags;
 			ktime_t vsync_time = ktime_get();

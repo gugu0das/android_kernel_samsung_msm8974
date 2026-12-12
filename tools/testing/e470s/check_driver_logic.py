@@ -1632,3 +1632,78 @@ int main(void) {
     return 0;
 }
 """, arm_display=True)
+
+video_source = "drivers/video/msm/mdss/mdss_mdp_intf_video.c"
+def macro(path, name):
+    text = (ROOT / path).read_text()
+    start = text.index("#define " + name + "(")
+    return text[start:text.index("\n\n", start)] + "\n"
+
+
+check("VSYNC polling with an IRQ completion, unrelated status, own status and timeout",
+      macro("include/linux/iopoll.h", "readl_poll_timeout") +
+      macro(video_source, "MDP_INTR_MASK_INTF_VSYNC") + """
+#ifndef ETIMEDOUT
+#define ETIMEDOUT 110
+#endif
+typedef unsigned u32;
+typedef int ktime_t;
+struct completion { unsigned done; };
+struct mdss_mdp_ctl;
+struct mdss_mdp_vsync_handler { void (*vsync_handler)(struct mdss_mdp_ctl *, ktime_t); };
+struct mdss_mdp_video_ctx {
+    bool polling_en;
+    int poll_cnt;
+    struct mdss_mdp_vsync_handler *vsync_handlers;
+    struct completion vsync_comp;
+};
+struct mdss_mdp_ctl { struct mdss_mdp_video_ctx *intf_ctx[1]; int intf_num,vsync_cnt; };
+static int clocks, callbacks, ticks;
+static u32 bits;
+#define MASTER_CTX 0
+#define MDSS_MDP_INTF0 1
+#define MDSS_MDP_IRQ_INTF_VSYNC 25
+#define MDP_BLOCK_POWER_ON 1
+#define MDP_BLOCK_POWER_OFF 0
+#define mdss_mdp_clk_ctrl(v) (clocks+=(v)?1:-1)
+#define MDSS_XLOG(...) ((void)0)
+#define pr_debug(...) ((void)0)
+#define pr_err(...) ((void)0)
+#define pr_warn(...) ((void)0)
+#define spin_lock(x) ((void)0)
+#define spin_unlock(x) ((void)0)
+#define spin_lock_irqsave(x,f) ((f)=1)
+#define spin_unlock_irqrestore(x,f) assert((f)==1)
+#define list_for_each_entry(t,h,n) for ((t)=*(h);(t);(t)=NULL)
+#define UINT_MAX (~0u)
+#define __wake_up_common(...) ((void)0)
+#define ktime_get() (++ticks)
+#define ktime_compare(a,b) ((a)-(b))
+#define ktime_add_us(a,b) ((a)+(b))
+#define VSYNC_TIMEOUT_US 3
+#define readl(a) (bits)
+#define might_sleep_if(x) ((void)0)
+#define usleep_range(a,b) ((void)0)
+static void count(struct mdss_mdp_ctl *c, ktime_t now) { callbacks++; }
+""", [
+    ("kernel/sched/core.c","complete_all"),
+    ("kernel/sched/core.c","try_wait_for_completion"),
+    (video_source, "mdss_mdp_video_vsync_intr_done"),
+    (video_source, "mdss_mdp_video_pollwait")
+], """
+int main(void) {
+    struct mdss_mdp_vsync_handler handler={count};
+    struct mdss_mdp_video_ctx ctx={.vsync_handlers=&handler};
+    struct mdss_mdp_ctl ctl={.intf_ctx={&ctx},.intf_num=MDSS_MDP_INTF0+1};
+    const u32 own=1u<<27, other=1u<<25;
+    for (int event=0;event<6;event++) {
+        callbacks=ctx.poll_cnt=ctx.vsync_comp.done=0;
+        bits=event==0||event==5?other:event==1?0:event==2?own:event==3?own|other:0;
+        if (event<2) mdss_mdp_video_vsync_intr_done(&ctl);
+        int rc=mdss_mdp_video_pollwait(&ctl);
+        assert(!clocks && rc==(event<4?0:-ETIMEDOUT));
+        assert(callbacks==(event<4) && ctx.poll_cnt==(event<4));
+    }
+    return 0;
+}
+""", arm_display=True)
