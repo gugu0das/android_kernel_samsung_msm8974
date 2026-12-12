@@ -1,4 +1,4 @@
-"""Execute BOOT6 ARM driver paths with synthetic OF and driver-model state.
+"""Execute BOOT6 and BOOT7 ARM driver paths with synthetic OF and driver-model state.
 
 Offsets describe only the linked 3.10.84-e470s-dsi-boot6 image. Model the
 GPIO lookup result and the registered provider list, never PMIC hardware.
@@ -13,7 +13,10 @@ from check_driver_image import cells
 
 class Arm:
     def __init__(self, image, syms):
-        assert sha(image) == 'ce7d54cbc3d2ec387096901a42266a3abba28eaa4cc8cbe8087c469172cd3788'
+        assert sha(image) in {
+            'ce7d54cbc3d2ec387096901a42266a3abba28eaa4cc8cbe8087c469172cd3788',
+            'ba7faee14b7dfea9ad273754f3199586a0d4b924aa6d80c2652c91d8d57958c4',
+        }
         self.s = syms
         self.u = u = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         u.mem_map(0xc0000000, 0x2000000)

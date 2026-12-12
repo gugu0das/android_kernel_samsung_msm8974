@@ -187,6 +187,10 @@ def check(Arm, trees, symbols, word, build, capture, save_table, ring, size,
         assert snapshot(a).endswith(b'PANIC_NOTIFY rc=0\n')
         print('PASS ARM', key, 'initcall pair/interruption, trylock, SMP, platform, board, MDP, DSI, panic callback')
 
+    if 'e470s_proxy_snapshot' in symbols:
+        from check_proxy_release import check_proxy
+        check_proxy(new, trees, prefixes, symbols, word, snapshot, fresh, intercept, rows, base)
+
     # One complete log with real linked iterator bodies and stubbed targets.
     # Keep the original LK text intact. The user-facing reader must map the
     # final slot and a nonzero return, even with a subsequent recovery tail.
