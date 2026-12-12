@@ -7198,6 +7198,9 @@ static int taiko_post_reset_cb(struct wcd9xxx *wcd9xxx)
 	wcd9xxx_resmgr_post_ssr(&taiko->resmgr);
 
 	if (restart_mbhc) {
+		/* Discard pre-reset detection state. */
+		taiko->mbhc.is_cs_enabled = false;
+
 		if (TAIKO_IS_1_0(wcd9xxx->version))
 			rco_clk_rate = TAIKO_MCLK_CLK_12P288MHZ;
 		else
