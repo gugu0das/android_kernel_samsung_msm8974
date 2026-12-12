@@ -197,6 +197,13 @@
 	qcom,platform-regulator-settings = [07 09 03 00 20 00 01];
 };
 
+/* Samsung reserves MPP5 for another use on JACTIVE. The reference
+ * Ethernet regulator can request its GPIO even without a consumer.
+ */
+&spi_eth_vreg {
+	/delete-property/ gpio;
+};
+
 /* As on Samsung r00/r03 and MSM8974 MTP, Linux must not program MPP1. */
 &pm8941_mpps {
 	mpp@a000 {
