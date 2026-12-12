@@ -176,6 +176,36 @@ static void check_unbind_race(void)
 }
 #endif
 
+/* Sweep the real callbacks with every possible initial output-bank byte.
+ * A prior warm boot may leave WLAN high, and BT_EN/BT_WAKE are independent. */
+static void check_shared_bank(void)
+{
+	for (int initial = 0; initial < 256; ++initial) {
+		int peer_bits = initial & ~8;
+		int before = inserted;
+
+		bank = initial;
+		assert(!ice4_probe(&client, NULL));
+		assert(!presence && bank == peer_bits);
+		bound_host = 1;
+		e470s_sdio_register(&controller);
+		assert(presence && inserted == before + 1 && bank == (peer_bits | 8));
+		e470s_sdio_pm(NULL, PM_SUSPEND_PREPARE, NULL);
+		assert(!presence && bank == peer_bits);
+		/* Model a change in BT_EN/BT_WAKE while the host is asleep.
+		 * Resume must preserve the new state, even across a retry. */
+		peer_bits ^= 0x30;
+		bank = peer_bits;
+		shakes = 1;
+		e470s_sdio_pm(NULL, PM_POST_SUSPEND, NULL);
+		assert(presence && inserted == before + 2 && bank == (peer_bits | 8));
+		e470s_sdio_unregister(&controller);
+		bound_host = 0;
+		assert(!presence && bank == peer_bits);
+		assert(!ice4_remove(&client) && !dummy_owned && !refs);
+	}
+}
+
 static void check_slot(void)
 {
 	struct sdhci_host physical = { &mmc, NULL, 0, 0 };
@@ -290,4 +320,5 @@ static void check_slot(void)
 #ifndef ICE4_ARM_TEST
 	check_unbind_race();
 #endif
+	check_shared_bank();
 }

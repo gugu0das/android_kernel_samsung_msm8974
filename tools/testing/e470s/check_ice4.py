@@ -81,8 +81,9 @@ def main():
             # Run the same driver functions with a short stream, keeping the real 200 trailing clocks.
             from arm_display_test import run
             body = before + driver.replace('#include "e470s-ice4-24m.inc"', '0xa5, 0x30') + after
-            run(tmp, '#define ICE4_ARM_TEST\n' + body, instruction_limit=1000000)
+            run(tmp, '#define ICE4_ARM_TEST\n' + body, instruction_limit=8000000)
             print('PASS ARMv7 ICE4 probe/remove, SDHCI get_cd, probe order, failure and retry, power-off and sleep cycles')
+        print('PASS all 256 initial ICE4 bank bytes, BT_EN/BT_WAKE changes during sleep, failed settle and retry')
 
 
 if __name__ == '__main__':

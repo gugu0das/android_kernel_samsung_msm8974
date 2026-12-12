@@ -97,7 +97,7 @@ static int i2c_check_functionality(void *a,int flags) { return 1; }
 static struct i2c_client *i2c_new_dummy(void *a,int addr) { assert(addr==0x6c && !dummy_owned); dummy_owned=1; return &dummy; }
 static void i2c_unregister_device(struct i2c_client *c) { assert(c==&dummy && dummy_owned); dummy_owned=0; }
 static int i2c_smbus_read_byte_data(struct i2c_client *c,int cmd) { assert(c==&dummy && cmd==0xfc && mode==1 && settle && gated && awake); ++reads; if(read_failures) { --read_failures; return -EIO; } if(observed_change && writes) { bank|=0x40; observed_change=0; } return bank; }
-static int i2c_smbus_write_byte_data(struct i2c_client *c,int cmd,int val) { assert(c==&dummy && cmd==0xfc && mode==1 && gated && awake); ++writes; if(write_failures) { --write_failures; if(write_land) bank=val; return -EIO; } if(!corrupt_ack) bank=val; return 0; }
+static int i2c_smbus_write_byte_data(struct i2c_client *c,int cmd,int val) { assert(c==&dummy && cmd==0xfc && mode==1 && gated && awake); assert(((bank ^ val) & ~8) == 0); ++writes; if(write_failures) { --write_failures; if(write_land) bank=val; return -EIO; } if(!corrupt_ack) bank=val; return 0; }
 static void *rdev_get_drvdata(struct regulator_dev *d) { return d->priv; }
 static void *of_get_regulator_init_data(struct device *d,struct device_node *n) { return d; }
 static struct regulator_dev *regulator_register(const struct regulator_desc *r,struct regulator_config *c) { assert(reads && c->ena_gpio<0); if(publish_error) return ERR_PTR(-EIO); reg.priv=c->driver_data; ++registered; return &reg; }
