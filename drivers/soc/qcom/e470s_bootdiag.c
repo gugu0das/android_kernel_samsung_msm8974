@@ -9,12 +9,20 @@
 #include <linux/spinlock.h>
 #include <linux/notifier.h>
 #include <generated/utsrelease.h>
+#include <asm/pgtable.h>
 
 #define LOG_BASE	0x10000000UL
 #define DATA_OFFSET	8
 #define RING_SIZE	0x100000UL
 #define LOG_MAGIC	0x4d474f4c
-#define MAP_SIZE	PAGE_ALIGN(DATA_OFFSET + RING_SIZE)
+/*
+ * With STRICT_MEMORY_RWX, MT_MEMORY_RW has section descriptors only.
+ * Splitting lowmem at 0x10101000 makes create_mapping() reject the
+ * following bank. Both ends must be section aligned. The resulting
+ * 0x10200000 boundary is also the end of the Samsung recovery carveout.
+ * Only the header and ring may be accessed, never sec_dbg or padding.
+ */
+#define RESERVE_SIZE	ALIGN(DATA_OFFSET + RING_SIZE, SECTION_SIZE)
 
 static bool __initdata log_arg, dbg_arg, claimed;
 static bool __initdata bad_args;
@@ -67,13 +75,13 @@ void __init e470s_diag_reserve(void)
 		    (rev != 0 && rev != 3) || ids[i + 2])
 			return;
 	}
-	if (!memblock_is_region_memory(LOG_BASE, MAP_SIZE) ||
-	    memblock_is_region_reserved(LOG_BASE, MAP_SIZE))
+	if (!memblock_is_region_memory(LOG_BASE, RESERVE_SIZE) ||
+	    memblock_is_region_reserved(LOG_BASE, RESERVE_SIZE))
 		return;
-	if (memblock_reserve(LOG_BASE, MAP_SIZE))
+	if (memblock_reserve(LOG_BASE, RESERVE_SIZE))
 		return;
-	if (memblock_remove(LOG_BASE, MAP_SIZE)) {
-		memblock_free(LOG_BASE, MAP_SIZE);
+	if (memblock_remove(LOG_BASE, RESERVE_SIZE)) {
+		memblock_free(LOG_BASE, RESERVE_SIZE);
 		return;
 	}
 	claimed = true;

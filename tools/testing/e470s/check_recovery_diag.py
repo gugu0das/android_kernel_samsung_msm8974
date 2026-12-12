@@ -27,7 +27,8 @@ typedef uint32_t u32, __be32; typedef uint8_t u8;
 #define __init
 #define __initdata
 #define __iomem
-#define PAGE_ALIGN(x) (((x)+4095)&~4095UL)
+#define SECTION_SIZE (1UL << 20)
+#define ALIGN(x,a) (((x)+(a)-1)&~((a)-1))
 #define U32_MAX UINT32_MAX
 #define UTS_RELEASE "3.10.84-e470s-test"
 #define DEFINE_RAW_SPINLOCK(n) int n
@@ -53,7 +54,7 @@ static int panic_notifier_list;
 static int of_get_flat_dt_root(void){return 0;}
 static int of_flat_dt_is_compatible(int r,const char *s){return !r && have_board && !strcmp(s,"samsung,jactivelteskt");}
 static void *of_get_flat_dt_prop(int r,const char *s,int *len){*len=length;return ids;}
-static void check_range(unsigned long b,unsigned long n){assert(b==0x10000000 && n==0x101000);}
+static void check_range(unsigned long b,unsigned long n){assert(b==0x10000000 && n==0x200000);}
 static int memblock_is_region_memory(unsigned long b,unsigned long n){check_range(b,n);return memory;}
 static int memblock_is_region_reserved(unsigned long b,unsigned long n){check_range(b,n);return conflict;}
 static int memblock_reserve(unsigned long b,unsigned long n){check_range(b,n);assert(!allocs);allocs=!resfail;return resfail;}
