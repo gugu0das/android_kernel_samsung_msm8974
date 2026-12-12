@@ -2014,6 +2014,11 @@ static void msm_hs_break_ctl(struct uart_port *uport, int ctl)
 	msm_hs_resource_unvote(msm_uport);
 }
 
+/* The platform probe maps the fixed core, and remove releases the mapping. */
+static void msm_hs_release_port(struct uart_port *uport)
+{
+}
+
 static void msm_hs_config_port(struct uart_port *uport, int cfg_flags)
 {
 	if (cfg_flags & UART_CONFIG_TYPE)
@@ -3299,7 +3304,7 @@ static int msm_hs_probe(struct platform_device *pdev)
 	uport->iotype = UPIO_MEM;
 	uport->fifosize = 64;
 	uport->ops = &msm_hs_ops;
-	uport->flags = UPF_BOOT_AUTOCONF;
+	uport->flags = UPF_BOOT_AUTOCONF | UPF_FIXED_PORT;
 	uport->uartclk = 7372800;
 	msm_uport->imr_reg = 0x0;
 
@@ -3598,6 +3603,7 @@ static struct uart_ops msm_hs_ops = {
 	.set_termios = msm_hs_set_termios,
 	.type = msm_hs_type,
 	.config_port = msm_hs_config_port,
+	.release_port = msm_hs_release_port,
 	.flush_buffer = NULL,
 	.ioctl = msm_hs_ioctl,
 };
