@@ -36,7 +36,7 @@ static const char *const names[E470S_STAGE_COUNT] = {
 	"INIT_EXEC", "MOUNT_SYSTEM", "MOUNT_DATA", "MOUNT_CACHE",
 	"SPLASH_IMPORT", "SPLASH_WAIT", "VIDEO_IOMMU", "PANIC_NOTIFY", "DSI_HOST",
 	"PRE_IRQ", "IRQ_DONE", "TIME_DONE", "PANIC_ENTER",
-	"MDP_TRY", "MDP_DEFER", "MDP_RET", "DSI_TRY", "DSI_DEFER", "DSI_RET"
+	"MDP_TRY", "MDP_DEFER", "MDP_RET", "DSI_TRY", "DSI_DEFER", "DSI_RET", "PID1_MOUNT"
 };
 
 static int __init log_setup(char *s)

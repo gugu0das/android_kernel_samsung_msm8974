@@ -11,9 +11,12 @@ enum e470s_stage {
 	E470S_IMPORT, E470S_SPLASH_WAIT, E470S_IOMMU, E470S_PANIC, E470S_DSI_HOST,
 	E470S_PRE_IRQ, E470S_IRQ_DONE, E470S_TIME_DONE,
 	E470S_PANIC_ENTER, E470S_MDP_TRY, E470S_MDP_DEFER, E470S_MDP_RET,
-	E470S_DSI_TRY, E470S_DSI_DEFER, E470S_DSI_RET, E470S_STAGE_COUNT
+	E470S_DSI_TRY, E470S_DSI_DEFER, E470S_DSI_RET,
+	E470S_PID1_MOUNT, E470S_STAGE_COUNT
 };
+struct regulator;
 #ifdef CONFIG_E470S_BOOTDIAG
+const char *__init e470s_proxy_snapshot(struct regulator *reg, unsigned int *users);
 void __init e470s_diag_step(const char *name, int value);
 bool __init e470s_diag_slot(unsigned int slot, bool done, int rc);
 void __init e470s_diag_reserve(void);
@@ -21,6 +24,12 @@ void __init e470s_diag_pre_irq(void);
 void e470s_diag_mark(enum e470s_stage stage, int result);
 void e470s_diag_mount(const char *path, unsigned long flags, int result);
 #else
+static inline const char *e470s_proxy_snapshot(struct regulator *reg,
+					       unsigned int *users)
+{
+	*users = 0;
+	return NULL;
+}
 static inline void e470s_diag_step(const char *name, int value) {}
 static inline bool e470s_diag_slot(unsigned int slot, bool done, int rc)
 {

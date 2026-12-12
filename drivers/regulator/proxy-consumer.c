@@ -22,6 +22,7 @@
 #include <linux/of.h>
 #include <linux/slab.h>
 #include <linux/regulator/consumer.h>
+#include <linux/e470s_bootdiag.h>
 #include <linux/regulator/proxy-consumer.h>
 
 struct proxy_consumer {
@@ -151,31 +152,70 @@ unlock:
 	return ERR_PTR(rc);
 }
 
-/* proxy_consumer_list_mutex must be held by caller. */
-static int regulator_proxy_consumer_remove(struct proxy_consumer *consumer)
+static void __init proxy_step(const char *rail, const char *operation, int rc)
 {
+	char name[40];
+
+	scnprintf(name, sizeof(name), "P7_%s_%s", rail, operation);
+	e470s_diag_step(name, rc);
+}
+
+/* proxy_consumer_list_mutex must be held by caller. Inline to eliminate
+ * the __init-only trace branch completely from normal unregister.
+ */
+static __always_inline int regulator_proxy_consumer_remove(
+		struct proxy_consumer *consumer, bool late)
+{
+	const char *rail = NULL;
+	unsigned int users;
 	int rc = 0;
 
+	if (late && IS_ENABLED(CONFIG_E470S_BOOTDIAG)) {
+		rail = e470s_proxy_snapshot(consumer->reg, &users);
+		proxy_step(rail, "USERS_PRE", users);
+	}
+
 	if (consumer->enable) {
+		if (rail)
+			proxy_step(rail, "DIS_IN", 0);
 		rc = regulator_disable(consumer->reg);
+		if (rail)
+			proxy_step(rail, "DIS_RET", rc);
+		if (rail) {
+			e470s_proxy_snapshot(consumer->reg, &users);
+			proxy_step(rail, "USERS_POST", users);
+		}
 		if (rc)
 			pr_err("regulator_disable failed, rc=%d\n", rc);
 	}
 
 	if (consumer->current_uA > 0) {
+		if (rail)
+			proxy_step(rail, "MODE_IN", 0);
 		rc = regulator_set_optimum_mode(consumer->reg, 0);
+		if (rail)
+			proxy_step(rail, "MODE_RET", rc);
 		if (rc < 0)
 			pr_err("regulator_set_optimum_mode failed, rc=%d\n",
 				rc);
 	}
 
 	if (consumer->max_uV > 0 && consumer->min_uV <= consumer->max_uV) {
+		if (rail)
+			proxy_step(rail, "VOTE_IN", 0);
 		rc = regulator_set_voltage(consumer->reg, 0, INT_MAX);
+		if (rail)
+			proxy_step(rail, "VOTE_RET", rc);
 		if (rc)
 			pr_err("regulator_set_voltage failed, rc=%d\n", rc);
 	}
 
+	if (rail)
+		proxy_step(rail, "PUT_IN", 0);
 	regulator_put(consumer->reg);
+	/* put is void. Only the static label remains valid here. */
+	if (rail)
+		proxy_step(rail, "PUT_OUT", 0);
 	list_del(&consumer->list);
 	kfree(consumer);
 
@@ -200,7 +240,7 @@ int regulator_proxy_consumer_unregister(struct proxy_consumer *consumer)
 
 	mutex_lock(&proxy_consumer_list_mutex);
 	if (!proxy_consumers_removed)
-		rc = regulator_proxy_consumer_remove(consumer);
+		rc = regulator_proxy_consumer_remove(consumer, false);
 	mutex_unlock(&proxy_consumer_list_mutex);
 
 	return rc;
@@ -215,16 +255,23 @@ static int __init regulator_proxy_consumer_remove_all(void)
 	struct proxy_consumer *consumer;
 	struct proxy_consumer *temp;
 
+	e470s_diag_step("P7_LOCK_IN", 0);
 	mutex_lock(&proxy_consumer_list_mutex);
 	proxy_consumers_removed = true;
+	e470s_diag_step("P7_LOCKED", 0);
 
-	if (!list_empty(&proxy_consumer_list))
+	if (!list_empty(&proxy_consumer_list)) {
+		e470s_diag_step("P7_PRINT_IN", 0);
 		pr_info("removing regulator proxy consumer requests\n");
+		e470s_diag_step("P7_PRINT_OUT", 0);
+	}
 
 	list_for_each_entry_safe(consumer, temp, &proxy_consumer_list, list) {
-		regulator_proxy_consumer_remove(consumer);
+		regulator_proxy_consumer_remove(consumer, true);
 	}
+	e470s_diag_step("P7_UNLOCK_IN", 0);
 	mutex_unlock(&proxy_consumer_list_mutex);
+	e470s_diag_step("P7_DONE", 0);
 
 	return 0;
 }

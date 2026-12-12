@@ -30,6 +30,7 @@
 #include <linux/uaccess.h>
 #include <linux/regulator/of_regulator.h>
 #include <linux/regulator/consumer.h>
+#include <linux/e470s_bootdiag.h>
 #include <linux/regulator/driver.h>
 #include <linux/regulator/machine.h>
 #include <linux/module.h>
@@ -127,6 +128,26 @@ static const char *rdev_get_name(struct regulator_dev *rdev)
 	else
 		return "";
 }
+
+#ifdef CONFIG_E470S_BOOTDIAG
+/* Late proxy release holds a consumer reference, not the provider mutex.
+ * Sample only. Do not acquire new locks or read the hardware for tracing.
+ */
+const char *__init e470s_proxy_snapshot(struct regulator *reg, unsigned int *users)
+{
+	struct regulator_dev *rdev = reg->rdev;
+	const char *name = rdev_get_name(rdev);
+
+	*users = ACCESS_ONCE(rdev->use_count);
+	if (!strcmp(name, "8941_l12"))
+		return "L12";
+	if (!strcmp(name, "8841_s2_corner"))
+		return "S2";
+	if (!strcmp(name, "8841_s1_ao"))
+		return "S1";
+	return "OTHER";
+}
+#endif
 
 /**
  * of_get_regulator - get a regulator device node based on supply name

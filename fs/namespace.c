@@ -2566,6 +2566,10 @@ SYSCALL_DEFINE5(mount, char __user *, dev_name, char __user *, dir_name,
 	char *kernel_dev;
 	unsigned long data_page;
 
+	/* PID 1 has crossed into userspace. No path or syscall data is read. */
+	if (IS_ENABLED(CONFIG_E470S_BOOTDIAG) && is_global_init(current) &&
+	    segment_eq(get_fs(), USER_DS))
+		e470s_diag_mark(E470S_PID1_MOUNT, 0);
 	ret = copy_mount_string(type, &kernel_type);
 	if (ret < 0)
 		goto out_type;
