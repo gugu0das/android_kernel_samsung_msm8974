@@ -15,6 +15,7 @@
 / {
 	aliases {
 		serial0 = &blsp1_uart1;
+		uart0 = &jactive_uart8;
 		i2c19 = &fuel_i2c;
 	};
 };
@@ -464,6 +465,44 @@
 		label = "ice4-control";
 		ice4_control_pins: gpio {
 			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+};
+
+/* BCM4335 transport. Radio enable and host-wake belong to the board. */
+&soc {
+	jactive_uart8: uart@f995e000 {
+		compatible = "qcom,msm-hsuart-v14";
+		reg = <0xf995e000 0x1000>, <0xf9944000 0x19000>;
+		reg-names = "core_mem", "bam_mem";
+		interrupt-parent = <&intc>;
+		interrupts = <0 114 0>, <0 239 0>;
+		interrupt-names = "core_irq", "bam_irq";
+		clocks = <&clock_gcc clk_gcc_blsp2_uart2_apps_clk>,
+			 <&clock_gcc clk_gcc_blsp2_ahb_clk>;
+		clock-names = "core_clk", "iface_clk";
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&bt_uart_transport>;
+		pinctrl-1 = <&bt_uart_transport>;
+		qcom,bam-tx-ep-pipe-index = <2>;
+		qcom,bam-rx-ep-pipe-index = <3>;
+		qcom,msm-bus,name = "uart8";
+		qcom,msm-bus,num-cases = <2>;
+		qcom,msm-bus,num-paths = <1>;
+		qcom,msm-bus,vectors-KBps = <84 512 0 0>, <84 512 500 800>;
+	};
+};
+
+&tlmm_pinmux {
+	bt-uart8 {
+		/* TX, RX, CTS and RFR are driven by the UART function. */
+		qcom,pins = <&gp 45>, <&gp 46>, <&gp 47>, <&gp 48>;
+		qcom,num-grp-pins = <4>;
+		qcom,pin-func = <2>;
+		label = "jactive-bt-uart8";
+		bt_uart_transport: uart {
+			drive-strength = <8>;
 			bias-disable;
 		};
 	};
