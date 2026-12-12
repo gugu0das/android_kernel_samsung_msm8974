@@ -35,6 +35,9 @@
 
 #include <linux/mmc/core.h>
 #include <linux/mmc/card.h>
+#ifdef CONFIG_E470S_BCMDHD
+#include <linux/of.h>
+#endif
 #include <linux/mmc/host.h>
 #include <linux/mmc/sdio_func.h>
 #include <linux/mmc/sdio_ids.h>
@@ -162,11 +165,32 @@ static void sdioh_remove(struct sdio_func *func)
 	osl_detach(osh);
 }
 
+#ifdef CONFIG_E470S_BCMDHD
+/* SDIO_CLASS_NONE is a broad match. An unrelated socket must neither
+ * satisfy the startup semaphore nor bind the real DHD driver. */
+static bool e470s_sdio_function(struct sdio_func *func)
+{
+	struct device_node *np;
+
+	if (!func || !func->card || !func->card->host ||
+	    func->vendor != SDIO_VENDOR_ID_BROADCOM ||
+	    (func->num != 1 && func->num != 2))
+		return false;
+	np = mmc_dev(func->card->host)->of_node;
+	return np && of_alias_get_id(np, "sdhc") == 2 &&
+	       of_property_read_bool(np, "samsung,virtual-card-detect");
+}
+#endif
+
 static int bcmsdh_sdmmc_probe(struct sdio_func *func,
                               const struct sdio_device_id *id)
 {
 	int ret = 0;
 
+#ifdef CONFIG_E470S_BCMDHD
+	if (!e470s_sdio_function(func))
+		return -ENODEV;
+#endif
 	if (func == NULL)
 		return -EINVAL;
 
@@ -287,6 +311,10 @@ static struct semaphore *notify_semaphore;
 static int dummy_probe(struct sdio_func *func,
                               const struct sdio_device_id *id)
 {
+#ifdef CONFIG_E470S_BCMDHD
+	if (!e470s_sdio_function(func))
+		return -ENODEV;
+#endif
 	if (func && (func->num != 2)) {
 		return 0;
 	}
