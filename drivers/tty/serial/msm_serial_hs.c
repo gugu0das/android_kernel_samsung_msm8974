@@ -229,7 +229,7 @@ struct msm_hs_port {
 	unsigned long bam_handle;
 	resource_size_t bam_mem;
 	int bam_irq;
-	unsigned char __iomem *bam_base;
+	resource_size_t bam_size;
 	unsigned int bam_tx_ep_pipe_index;
 	unsigned int bam_rx_ep_pipe_index;
 	/* struct sps_event_notify is an argument passed when triggering a
@@ -655,6 +655,18 @@ static void msm_serial_debugfs_init(struct msm_hs_port *msm_uport,
 							__func__, id);
 }
 
+static void msm_hs_exit_ep_conn(struct msm_hs_port *msm_uport,
+				struct msm_hs_sps_ep_conn_data *ep);
+
+static void msm_hs_free_port(struct msm_hs_port *msm_uport)
+{
+	kthread_stop(msm_uport->tx.task);
+	kthread_stop(msm_uport->rx.task);
+	dma_free_coherent(msm_uport->uport.dev,
+			  UART_DMA_DESC_NR * UARTDM_RX_BUF_SIZE,
+			  msm_uport->rx.buffer, msm_uport->rx.rbuffer);
+}
+
 static int msm_hs_remove(struct platform_device *pdev)
 {
 
@@ -674,21 +686,19 @@ static int msm_hs_remove(struct platform_device *pdev)
 	sysfs_remove_file(&pdev->dev.kobj, &dev_attr_clock.attr);
 	debugfs_remove(msm_uport->loopback_dir);
 
-	dma_free_coherent(msm_uport->uport.dev,
-			UART_DMA_DESC_NR * UARTDM_RX_BUF_SIZE,
-			msm_uport->rx.buffer, msm_uport->rx.rbuffer);
-
-	msm_uport->rx.buffer = NULL;
-	msm_uport->rx.rbuffer = 0;
-
+	uart_remove_one_port(&msm_hs_driver, &msm_uport->uport);
+	pm_runtime_disable(dev);
+	msm_hs_free_port(msm_uport);
+	msm_hs_exit_ep_conn(msm_uport, &msm_uport->tx.cons);
+	msm_hs_exit_ep_conn(msm_uport, &msm_uport->rx.prod);
 	destroy_workqueue(msm_uport->hsuart_wq);
 	mutex_destroy(&msm_uport->mtx);
-
-	uart_remove_one_port(&msm_hs_driver, &msm_uport->uport);
 	clk_put(msm_uport->clk);
 	if (msm_uport->pclk)
 		clk_put(msm_uport->pclk);
 
+	if (msm_uport->bus_perf_client)
+		msm_bus_scale_unregister_client(msm_uport->bus_perf_client);
 	iounmap(msm_uport->uport.membase);
 
 	return 0;
@@ -2118,13 +2128,17 @@ static irqreturn_t msm_hs_isr(int irq, void *dev)
 
 struct uart_port *msm_hs_get_uart_port(int port_index)
 {
-	struct uart_state *state = msm_hs_driver.state + port_index;
+	struct uart_state *state;
+
+	if (!msm_hs_driver.state || port_index < 0 || port_index >= UARTDM_NR)
+		return NULL;
+	state = msm_hs_driver.state + port_index;
 
 	/* The uart_driver structure stores the states in an array.
 	 * Thus the corresponding offset from the drv->state returns
 	 * the state for the uart_port that is requested
 	 */
-	if (port_index == state->uart_port->line)
+	if (state->uart_port && port_index == state->uart_port->line)
 		return state->uart_port;
 
 	return NULL;
@@ -2301,6 +2315,8 @@ static void msm_hs_unconfig_uart_gpios(struct uart_port *uport)
 	const struct msm_serial_hs_platform_data *pdata =
 					pdev->dev.platform_data;
 
+	if (UARTDM_TO_MSM(uport)->use_pinctrl)
+		return;
 	if (pdata) {
 		if (gpio_is_valid(pdata->uart_tx_gpio))
 			gpio_free(pdata->uart_tx_gpio);
@@ -2396,46 +2412,36 @@ exit_uart_config:
 }
 
 
-static void msm_hs_get_pinctrl_configs(struct uart_port *uport)
+static int msm_hs_get_pinctrl_configs(struct uart_port *uport)
 {
-	struct pinctrl_state *set_state;
 	struct msm_hs_port *msm_uport = UARTDM_TO_MSM(uport);
+	int ret;
 
 	msm_uport->pinctrl = devm_pinctrl_get(uport->dev);
 	if (IS_ERR_OR_NULL(msm_uport->pinctrl)) {
-		MSM_HS_DBG("%s(): Pinctrl not defined", __func__);
-	} else {
-		MSM_HS_DBG("%s(): Using Pinctrl", __func__);
-		msm_uport->use_pinctrl = true;
-
-		set_state = pinctrl_lookup_state(msm_uport->pinctrl,
-						PINCTRL_STATE_DEFAULT);
-		if (IS_ERR_OR_NULL(set_state)) {
-			dev_err(uport->dev,
-				"pinctrl lookup failed for default state");
-			goto pinctrl_fail;
-		}
-
-		MSM_HS_DBG("%s(): Pinctrl state active %p\n", __func__,
-			set_state);
-		msm_uport->gpio_state_active = set_state;
-
-		set_state = pinctrl_lookup_state(msm_uport->pinctrl,
-						PINCTRL_STATE_SLEEP);
-		if (IS_ERR_OR_NULL(set_state)) {
-			dev_err(uport->dev,
-				"pinctrl lookup failed for sleep state");
-			goto pinctrl_fail;
-		}
-
-		MSM_HS_DBG("%s(): Pinctrl state sleep %p\n", __func__,
-			set_state);
-		msm_uport->gpio_state_suspend = set_state;
-		return;
+		ret = msm_uport->pinctrl ? PTR_ERR(msm_uport->pinctrl) : -ENODEV;
+		goto missing;
 	}
-pinctrl_fail:
+	msm_uport->gpio_state_active = pinctrl_lookup_state(msm_uport->pinctrl,
+							    PINCTRL_STATE_DEFAULT);
+	if (IS_ERR(msm_uport->gpio_state_active)) {
+		ret = PTR_ERR(msm_uport->gpio_state_active);
+		goto missing;
+	}
+	msm_uport->gpio_state_suspend = pinctrl_lookup_state(msm_uport->pinctrl,
+							     PINCTRL_STATE_SLEEP);
+	if (IS_ERR(msm_uport->gpio_state_suspend)) {
+		ret = PTR_ERR(msm_uport->gpio_state_suspend);
+		goto missing;
+	}
+	msm_uport->use_pinctrl = true;
+	return 0;
+missing:
 	msm_uport->pinctrl = NULL;
-	return;
+	if (ret == -EPROBE_DEFER ||
+	    of_find_property(uport->dev->of_node, "pinctrl-names", NULL))
+		return ret;
+	return 0;
 }
 
 /* Called when port is opened */
@@ -2459,6 +2465,8 @@ static int msm_hs_startup(struct uart_port *uport)
 
 	tx->dma_base = dma_map_single(uport->dev, tx_buf->buf, UART_XMIT_SIZE,
 				      DMA_TO_DEVICE);
+	if (dma_mapping_error(uport->dev, tx->dma_base))
+		return -EIO;
 
 	/* turn on uart clk */
 	msm_hs_resource_vote(msm_uport);
@@ -2481,7 +2489,7 @@ static int msm_hs_startup(struct uart_port *uport)
 		ret = irq_set_irq_wake(msm_uport->wakeup.irq, 1);
 		if (unlikely(ret)) {
 			MSM_HS_ERR("%s():Err setting wakeup irq\n", __func__);
-			goto free_uart_irq;
+			goto free_wakeup_irq;
 		}
 	}
 
@@ -2594,9 +2602,15 @@ unconfig_uart_gpios:
 	msm_hs_unconfig_uart_gpios(uport);
 deinit_ws:
 	wakeup_source_trash(&msm_uport->ws);
-free_uart_irq:
-	free_irq(uport->irq, msm_uport);
+	if (is_use_low_power_wakeup(msm_uport))
+		irq_set_irq_wake(msm_uport->wakeup.irq, 0);
+free_wakeup_irq:
+	if (is_use_low_power_wakeup(msm_uport)) {
+		msm_uport->wakeup.freed = true;
+		free_irq(msm_uport->wakeup.irq, msm_uport);
+	}
 unvote_exit:
+	dma_unmap_single(uport->dev, tx->dma_base, UART_XMIT_SIZE, DMA_TO_DEVICE);
 	msm_hs_resource_unvote(msm_uport);
 	MSM_HS_ERR("%s(): Error return\n", __func__);
 	return ret;
@@ -2620,17 +2634,16 @@ static int uartdm_init_port(struct uart_port *uport)
 	rx->task = kthread_run(kthread_worker_fn,
 			&rx->kworker, "msm_serial_hs_%d_rx_work", uport->line);
 	if (IS_ERR(rx->task)) {
-		MSM_HS_ERR("%s(): error creating task", __func__);
-		goto exit_lh_init;
+		return PTR_ERR(rx->task);
 	}
 	init_kthread_work(&rx->kwork, msm_serial_hs_rx_work);
 
 	init_kthread_worker(&tx->kworker);
 	tx->task = kthread_run(kthread_worker_fn,
 			&tx->kworker, "msm_serial_hs_%d_tx_work", uport->line);
-	if (IS_ERR(rx->task)) {
-		MSM_HS_ERR("%s(): error creating task", __func__);
-		goto exit_lh_init;
+	if (IS_ERR(tx->task)) {
+		ret = PTR_ERR(tx->task);
+		goto stop_rx;
 	}
 
 	init_kthread_work(&tx->kwork, msm_serial_hs_tx_work);
@@ -2641,7 +2654,7 @@ static int uartdm_init_port(struct uart_port *uport)
 	if (!rx->buffer) {
 		MSM_HS_ERR("%s(): cannot allocate rx->buffer", __func__);
 		ret = -ENOMEM;
-		goto exit_lh_init;
+		goto stop_tx;
 	}
 
 	/* Set up Uart Receive */
@@ -2652,11 +2665,10 @@ static int uartdm_init_port(struct uart_port *uport)
 	INIT_DELAYED_WORK(&rx->flip_insert_work, flip_insert_work);
 
 	return ret;
-exit_lh_init:
-	kthread_stop(rx->task);
-	rx->task = NULL;
+stop_tx:
 	kthread_stop(tx->task);
-	tx->task = NULL;
+stop_rx:
+	kthread_stop(rx->task);
 	return ret;
 }
 
@@ -2770,8 +2782,8 @@ static void msm_hs_exit_ep_conn(struct msm_hs_port *msm_uport,
 
 	dma_free_coherent(msm_uport->uport.dev,
 			sps_config->desc.size,
-			&sps_config->desc.phys_base,
-			GFP_KERNEL);
+			sps_config->desc.base,
+			sps_config->desc.phys_base);
 	sps_free_endpoint(sps_pipe_handle);
 }
 
@@ -2893,7 +2905,8 @@ static int msm_hs_sps_init(struct msm_hs_port *msm_uport)
 	rc = sps_phy2h(msm_uport->bam_mem, &bam_handle);
 	if (rc || !bam_handle) {
 		bam.phys_addr = msm_uport->bam_mem;
-		bam.virt_addr = msm_uport->bam_base;
+		/* SPS may share this BAM with another BLSP consumer. */
+		bam.virt_size = msm_uport->bam_size;
 		/*
 		 * This event thresold value is only significant for BAM-to-BAM
 		 * transfer. It's ignored for BAM-to-System mode transfer.
@@ -2915,7 +2928,7 @@ static int msm_hs_sps_init(struct msm_hs_port *msm_uport)
 		if (rc) {
 			MSM_HS_ERR("%s: BAM device register failed\n",
 				  __func__);
-			return rc;
+			return rc == -EAGAIN ? -EPROBE_DEFER : rc;
 		}
 		MSM_HS_DBG("%s:BAM device registered. bam_handle=0x%lx",
 			   __func__, msm_uport->bam_handle);
@@ -2926,7 +2939,7 @@ static int msm_hs_sps_init(struct msm_hs_port *msm_uport)
 				UART_SPS_PROD_PERIPHERAL);
 	if (rc) {
 		MSM_HS_ERR("%s: Failed to Init Producer BAM-pipe", __func__);
-		goto deregister_bam;
+		return rc;
 	}
 
 	rc = msm_hs_sps_init_ep_conn(msm_uport, &msm_uport->tx.cons,
@@ -2939,8 +2952,6 @@ static int msm_hs_sps_init(struct msm_hs_port *msm_uport)
 
 deinit_ep_conn_prod:
 	msm_hs_exit_ep_conn(msm_uport, &msm_uport->rx.prod);
-deregister_bam:
-	sps_deregister_bam_device(msm_uport->bam_handle);
 	return rc;
 }
 
@@ -2970,9 +2981,22 @@ static int device_id_grab_next_free(void)
 	return ret;
 }
 
+static void device_id_release(void *data)
+{
+	struct platform_device *pdev = data;
+
+	mutex_lock(&mutex_next_device_id);
+	deviceid[pdev->id] = false;
+	mutex_unlock(&mutex_next_device_id);
+	pdev->dev.platform_data = NULL;
+}
+
 static int device_id_set_used(int index)
 {
 	int ret = 0;
+
+	if (index < 0 || index >= UARTDM_NR)
+		return -EINVAL;
 	mutex_lock(&mutex_next_device_id);
 	if (deviceid[index])
 		ret = -ENODEV;
@@ -3128,9 +3152,20 @@ static int msm_hs_runtime_resume(struct device *dev) {}
 #endif
 
 
+/* This clkdev returns -ENOENT until the OF supplier has registered. */
+static struct clk *msm_hs_get_clk(struct device *dev, const char *name)
+{
+	struct clk *clk = clk_get(dev, name);
+
+	if (IS_ERR(clk) && PTR_ERR(clk) == -ENOENT &&
+	    of_property_match_string(dev->of_node, "clock-names", name) >= 0)
+		return ERR_PTR(-EPROBE_DEFER);
+	return clk;
+}
+
 static int msm_hs_probe(struct platform_device *pdev)
 {
-	int ret = 0;
+	int ret;
 	struct uart_port *uport;
 	struct msm_hs_port *msm_uport;
 	struct resource *core_resource;
@@ -3160,6 +3195,11 @@ static int msm_hs_probe(struct platform_device *pdev)
 				return ret;
 			}
 		}
+		ret = devm_add_action(&pdev->dev, device_id_release, pdev);
+		if (ret) {
+			device_id_release(pdev);
+			return ret;
+		}
 		pdev->dev.platform_data = pdata;
 	}
 
@@ -3182,7 +3222,9 @@ static int msm_hs_probe(struct platform_device *pdev)
 	if (pdev->dev.of_node)
 		msm_uport->uart_type = BLSP_HSUART;
 
-	msm_hs_get_pinctrl_configs(uport);
+	ret = msm_hs_get_pinctrl_configs(uport);
+	if (ret)
+		return ret;
 	/* Get required resources for BAM HSUART */
 	core_resource = platform_get_resource_byname(pdev,
 				IORESOURCE_MEM, "core_mem");
@@ -3221,13 +3263,7 @@ static int msm_hs_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	}
 	msm_uport->bam_mem = bam_resource->start;
-	msm_uport->bam_base = ioremap(msm_uport->bam_mem,
-				resource_size(bam_resource));
-	if (unlikely(!msm_uport->bam_base)) {
-		MSM_HS_ERR("UART BAM Resource ioremap Failed.\n");
-		iounmap(uport->membase);
-		return -ENOMEM;
-	}
+	msm_uport->bam_size = resource_size(bam_resource);
 
 	uport->irq = core_irqres;
 	msm_uport->bam_irq = bam_irqres;
@@ -3240,10 +3276,10 @@ static int msm_hs_probe(struct platform_device *pdev)
 		msm_uport->bus_perf_client =
 			msm_bus_scale_register_client
 				(msm_uport->bus_scale_table);
-		if (IS_ERR(&msm_uport->bus_perf_client)) {
+		if (!msm_uport->bus_perf_client) {
 			MSM_HS_ERR("%s():Bus client register failed\n",
 				   __func__);
-			ret = -EINVAL;
+			ret = -EPROBE_DEFER;
 			goto unmap_memory;
 		}
 	}
@@ -3258,7 +3294,7 @@ static int msm_hs_probe(struct platform_device *pdev)
 			pdata->bam_tx_ep_pipe_index;
 	msm_uport->bam_rx_ep_pipe_index =
 			pdata->bam_rx_ep_pipe_index;
-	msm_uport->wakeup.enabled = true;
+	msm_uport->wakeup.freed = true;
 
 	uport->iotype = UPIO_MEM;
 	uport->fifosize = 64;
@@ -3267,19 +3303,25 @@ static int msm_hs_probe(struct platform_device *pdev)
 	uport->uartclk = 7372800;
 	msm_uport->imr_reg = 0x0;
 
-	msm_uport->clk = clk_get(&pdev->dev, "core_clk");
+	msm_uport->clk = msm_hs_get_clk(&pdev->dev, "core_clk");
 	if (IS_ERR(msm_uport->clk)) {
 		ret = PTR_ERR(msm_uport->clk);
 		goto deregister_bus_client;
 	}
 
-	msm_uport->pclk = clk_get(&pdev->dev, "iface_clk");
+	msm_uport->pclk = msm_hs_get_clk(&pdev->dev, "iface_clk");
 	/*
 	 * Some configurations do not require explicit pclk control so
 	 * do not flag error on pclk get failure.
 	 */
-	if (IS_ERR(msm_uport->pclk))
+	if (IS_ERR(msm_uport->pclk)) {
+		ret = PTR_ERR(msm_uport->pclk);
 		msm_uport->pclk = NULL;
+		if (ret == -EPROBE_DEFER ||
+		    of_property_match_string(pdev->dev.of_node, "clock-names",
+					     "iface_clk") >= 0)
+			goto put_clk;
+	}
 
 	msm_uport->hsuart_wq = alloc_workqueue("k_hsuart",
 					WQ_UNBOUND | WQ_MEM_RECLAIM, 1);
@@ -3292,21 +3334,23 @@ static int msm_hs_probe(struct platform_device *pdev)
 
 	mutex_init(&msm_uport->mtx);
 
+	ret = clk_set_rate(msm_uport->clk, msm_uport->uport.uartclk);
+	if (ret)
+		goto destroy_mutex;
+	ret = msm_hs_clk_bus_vote(msm_uport);
+	if (ret)
+		goto destroy_mutex;
+
 	/* Initialize SPS HW connected with UART core */
 	ret = msm_hs_sps_init(msm_uport);
-	if (unlikely(ret)) {
-		MSM_HS_ERR("SPS Initialization failed ! err=%d", ret);
-		goto destroy_mutex;
-	}
-
+	if (ret)
+		goto err_clock;
 	msm_uport->tx.flush = FLUSH_SHUTDOWN;
 	msm_uport->rx.flush = FLUSH_SHUTDOWN;
 
-	clk_set_rate(msm_uport->clk, msm_uport->uport.uartclk);
-	msm_hs_clk_bus_vote(msm_uport);
 	ret = uartdm_init_port(uport);
 	if (unlikely(ret))
-		goto err_clock;
+		goto free_endpoints;
 
 	/* configure the CR Protection to Enable */
 	msm_hs_write(uport, UART_DM_CR, CR_PROTECTION_EN);
@@ -3333,13 +3377,13 @@ static int msm_hs_probe(struct platform_device *pdev)
 	ret = sysfs_create_file(&pdev->dev.kobj, &dev_attr_clock.attr);
 	if (unlikely(ret)) {
 		MSM_HS_ERR("Probe Failed as sysfs failed\n");
-		goto err_clock;
+		goto free_port;
 	}
 
 	msm_serial_debugfs_init(msm_uport, pdev->id);
 
 	uport->line = pdev->id;
-	if (pdata->userid && pdata->userid <= UARTDM_NR)
+	if (pdata->userid && pdata->userid < UARTDM_NR)
 		uport->line = pdata->userid;
 	ret = uart_add_one_port(&msm_hs_driver, uport);
 	if (!ret) {
@@ -3348,6 +3392,13 @@ static int msm_hs_probe(struct platform_device *pdev)
 		return ret;
 	}
 
+	debugfs_remove(msm_uport->loopback_dir);
+	sysfs_remove_file(&pdev->dev.kobj, &dev_attr_clock.attr);
+free_port:
+	msm_hs_free_port(msm_uport);
+free_endpoints:
+	msm_hs_exit_ep_conn(msm_uport, &msm_uport->tx.cons);
+	msm_hs_exit_ep_conn(msm_uport, &msm_uport->rx.prod);
 err_clock:
 	msm_hs_clk_bus_unvote(msm_uport);
 
@@ -3363,10 +3414,10 @@ put_clk:
 		clk_put(msm_uport->clk);
 
 deregister_bus_client:
-	msm_bus_scale_unregister_client(msm_uport->bus_perf_client);
+	if (msm_uport->bus_perf_client)
+		msm_bus_scale_unregister_client(msm_uport->bus_perf_client);
 unmap_memory:
 	iounmap(uport->membase);
-	iounmap(msm_uport->bam_base);
 
 	return ret;
 }
