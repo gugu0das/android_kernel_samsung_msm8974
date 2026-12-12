@@ -6,7 +6,7 @@ from read_boot6 import load, MARK, SLOT
 
 
 def decode(data, table, version=7):
-    if version not in (7, 8, 9):
+    if version not in (7, 8, 9, 10):
         raise ValueError('Unsupported marker version')
     build = b'P%d_BUILD' % version
     names = {r.split('\t')[0]: r.split('\t')[2] for r in table.splitlines()[1:]}
@@ -17,7 +17,7 @@ def decode(data, table, version=7):
         mark = MARK.fullmatch(line)
         if session and (b'sbl1_ddr_init' in line or
                         (line.startswith(b'E470D1 ') and
-                         (not mark or mark[1] != session or mark[2] in (b'BEGIN', b'P7_BUILD', b'P8_BUILD', b'P9_BUILD')))):
+                         (not mark or mark[1] != session or mark[2] in (b'BEGIN', b'P7_BUILD', b'P8_BUILD', b'P9_BUILD', b'P10_BUILD')))):
             yield 'Last recorded event  ' + last
             last = session = None
         if mark and mark[2] == build:
@@ -27,7 +27,15 @@ def decode(data, table, version=7):
             continue
         if mark:
             stage, value = mark[2].decode(), mark[3].decode()
-            if stage == 'P8_CORE_LOCKED' or stage.endswith(('_USERS_PRE', '_USERS_POST')):
+            if stage == 'P10_PEERS':
+                v = int(value)
+                detail = ' registered(A,S)=(%d,%d) enable(A,S)=(%d,%d)' % tuple((v >> i) & 1 for i in range(4))
+            elif stage.startswith('P10_') and stage.endswith('_KEYS'):
+                v = int(value)
+                detail = ' mask=%#x swen=%d uv=%d' % (v, v & 1, (v >> 1) & 1)
+            elif stage in ('P10_V_MIN', 'P10_V_RPM_IN', 'P10_V_OLD') or stage.endswith('_UV'):
+                detail = ' request_uV=' + value
+            elif stage in ('P8_CORE_LOCKED', 'P10_V_LOCKED') or stage.endswith(('_USERS_PRE', '_USERS_POST')):
                 detail = ' users=' + value
             elif (stage in ('P8_A_ACK_IN', 'P8_S_ACK_IN') or
                   (stage.startswith('P9_') and stage != 'P9_BUILD')):

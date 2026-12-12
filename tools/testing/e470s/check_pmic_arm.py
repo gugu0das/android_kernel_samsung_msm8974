@@ -18,6 +18,7 @@ class Arm:
             'ba7faee14b7dfea9ad273754f3199586a0d4b924aa6d80c2652c91d8d57958c4',
             'bf18f578163f1b7c9aa7251c7a47ae41c35ca104eef34cf28d1e455ba425e537',
             '18626a12070e05daa2de56341919e4c551f9d3c06d389d665cabab3339d190c1',
+            '4e0eb33d8cf7bafc22677e6ec57e072e024b3c2dc3fb0f7ea0c99da6fae1ac1d',
         }
         self.s = syms
         self.u = u = Uc(UC_ARCH_ARM, UC_MODE_ARM)

@@ -11,6 +11,8 @@ from read_boot7 import decode
 
 def check_s1(new, trees, prefixes, symbols, snapshot, fresh, intercept, rows):
     version = 9 if 'e470s_rpm_watch' in symbols else 8
+    if 'e470s_s1_unvote' in symbols:
+        version = 10
     table = '\n'.join(rows)
     for key, dt in sorted(trees.items()):
         for case in ('last', 'shared', 'error', 'zero', 'cached', 'sleep', 'busy',
@@ -91,8 +93,8 @@ def check_s1(new, trees, prefixes, symbols, snapshot, fresh, intercept, rows):
             def send(p):
                 active = p == rpm+512
                 assert active or p == rpm+768
-                if version == 9:
-                    watched = active and case not in ('unarmed', 'atomic')
+                if version >= 9:
+                    watched = (active or version == 10) and case not in ('unarmed', 'atomic')
                     assert read(symbols['s1_request']) == (p if watched else 0)
                 boundary('P8_A_SEND_IN' if active else 'P8_S_SEND_IN')
                 mid = {'zero': 0, 'cached': 1}.get(case, 137 if active else 138)
@@ -118,7 +120,7 @@ def check_s1(new, trees, prefixes, symbols, snapshot, fresh, intercept, rows):
             rc = {'error': -5, 'zero': -12, 'kvp_error': -22}.get(case, 0)
             assert a.call(fn, reg) == (rc & 0xffffffff), case
             assert not a.call('e470s_s1_tracing', dev)
-            if version == 9:
+            if version >= 9:
                 assert not read(symbols['s1_request']) and not read(symbols['s1_id'])
             assert read(dev+8) == (users if rc else users-1)
             assert read(reg+28) == int(bool(rc))

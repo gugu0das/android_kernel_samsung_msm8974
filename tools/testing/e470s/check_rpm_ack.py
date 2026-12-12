@@ -13,6 +13,8 @@ from read_boot7 import decode
 
 def check_ack(new, trees, prefixes, symbols, snapshot, fresh, intercept, rows):
     version = 9 if 'e470s_rpm_watch' in symbols else 8
+    if 'e470s_s1_unvote' in symbols:
+        version = 10
     table = '\n'.join(rows)
     for key, dt in sorted(trees.items()):
         for case in ('early', 'delayed', 'contended', 'nack', 'noirq_rx',
@@ -139,7 +141,7 @@ def check_ack(new, trees, prefixes, symbols, snapshot, fresh, intercept, rows):
                 p = addr+0x1000*(thread+1)
                 put(p, 0, 0, 0, 0, 0x62706d73, 1, 12, p+128, 1, 1, p+256, 256)
                 put(p+128, 0x6e657773, 4, p+160, 1)
-                if version == 9 and watch:
+                if version >= 9 and watch:
                     invoke(thread, 'e470s_rpm_watch', p)
                 mid = invoke(thread, 'msm_rpm_send_request', p)
                 assert not locks and mid == (0 if case == 'short' else wire[-1])
@@ -185,7 +187,7 @@ def check_ack(new, trees, prefixes, symbols, snapshot, fresh, intercept, rows):
             else:
                 receive(mid, case == 'nack')
                 assert invoke(0, wait, mid) == (0xffffffed if case == 'nack' else 0)
-            if version == 9 and case != 'foreign':
+            if version >= 9 and case != 'foreign':
                 invoke(0, 'e470s_rpm_watch', 0)
             assert sorted(pool) == sorted(freed) and not locks and not parked
             head = symbols['msm_rpm_wait_list']
@@ -217,5 +219,21 @@ def check_ack(new, trees, prefixes, symbols, snapshot, fresh, intercept, rows):
                 left, right = {'delayed': ('LOCKED', 'RX'), 'contended': ('MATCH', 'LOCKED'),
                                'noirq_rx': ('LOCKED', 'RX')}.get(case, ('MATCH', 'LOOKUP'))
                 assert labels.index(left) < labels.index(right)
-                assert any('P9_MATCH msg_id=%d' % mid in l for l in decode(trace, table, 9))
+                assert any('P9_MATCH msg_id=%d' % mid in l for l in decode(trace, table, version))
+            if case == 'early' and version == 10:
+                # Reuse the handle after release, with a distinct issued ID.
+                # Previous/foreign packets cannot consume its RX marker.
+                mid2 = send(0, True)
+                assert mid2 != mid
+                invoke(0, wait, mid2, pause='wait_for_completion')
+                receive(mid)
+                invoke(0, None, pause='wait_for_completion')
+                receive(mid2)
+                assert not invoke(0, None)
+                invoke(0, 'e470s_rpm_watch', 0)
+                assert not parked and not locks and sorted(freed) == sorted(pool)
+                more = snapshot(a)[len(trace):]
+                for tag in (b'QUEUE', b'LOOKUP', b'LOCKED', b'DATA', b'TASK', b'RX', b'MATCH', b'WOKE'):
+                    assert more.count(b' P9_%s rc=%d\n' % (tag, mid2)) == 1
+                assert b'P9_ORPHAN' not in more and b'rc=%d\n' % mid not in more
         print('PASS ARM %#x r%02d' % key, 'BOOT%d RPM send, IRQ callback, tasklet, ACK, interleaving, polling, late reply, errors (12 cases)' % version)

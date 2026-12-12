@@ -196,6 +196,9 @@ def check(Arm, trees, symbols, word, build, capture, save_table, ring, size,
         check_s1(new, trees, prefixes, symbols, snapshot, fresh, intercept, rows)
         from check_rpm_ack import check_ack
         check_ack(new, trees, prefixes, symbols, snapshot, fresh, intercept, rows)
+        if 'e470s_rpm_watch' in symbols:
+            from check_vote import check_vote
+            check_vote(new, trees, prefixes, symbols, snapshot, fresh, intercept, rows)
 
     # One complete log with real linked iterator bodies and stubbed targets.
     # Keep the original LK text intact. The user-facing reader must map the

@@ -13,6 +13,8 @@ def check_proxy(new, trees, prefixes, symbols, word, snapshot, fresh, intercept,
     version = 8 if 'e470s_s1_disable' in symbols else 7
     if 'e470s_rpm_watch' in symbols:
         version = 9
+    if 'e470s_s1_unvote' in symbols:
+        version = 10
     marker = b'P%d_BUILD' % version
 
     def decode(data, table):
