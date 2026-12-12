@@ -179,6 +179,13 @@
 	status = "disabled";
 };
 
+/* MVS1 feeds host VBUS from the same boost as MVS2 on Samsung JACTIVE.
+ * The PM8941 charger OTG child is unavailable on this board.
+ */
+&pm8941_mvs1 {
+	parent-supply = <&pm8941_boost>;
+};
+
 &mdss_fb0 {
 	qcom,memblock-reserve = <0x03200000 0x01f00000>;
 };
