@@ -30,10 +30,12 @@ def receive(path,digest):
 parser = argparse.ArgumentParser(description=__doc__)
 for key in ('build', 'boot', 'rollback', 'recovery', 'logkit', 'previous', 'recent'):
     parser.add_argument(key, type=Path)
+parser.add_argument('--normal-log', type=Path,
+                    help='directory with the checksum-paired 170534-byte capture')
 opt = parser.parse_args()
 out = opt.build
 release = (out/'include/config/kernel.release').read_bytes().strip()
-assert release in (b'3.10.84-e470s-dsi-boot2', b'3.10.84-e470s-dsi-boot3')
+assert release in (b'3.10.84-e470s-dsi-boot2', b'3.10.84-e470s-dsi-boot3', b'3.10.84-e470s-dsi-boot4')
 recent=receive(opt.recent,'a413986e022b6e0456f24d9d89e2ec7dab471b8ccfc3711533f8d54a1f8d8446')
 prior=receive(opt.previous,'2ba67044a4d068573a79e7eb702fd967dc4e9441b9161560d6c451de63054b71')
 assert len(recent)==7586 and len(prior)==524288 and len(recent.splitlines())==193
@@ -271,7 +273,7 @@ first=run('fresh cursor',success=True)
 def readcase(name,raw,want):
     got=recovered(recovery,bytes(raw))
     assert got==want
-    print(name,'bytes',len(got),'marker',b'E470D1' in got,'exact received',got==recent,flush=True)
+    print(name,'bytes',len(got),'marker',b'E470D1' in got,'matches expected',got==want,flush=True)
 def make_ring(data,pos=None,tail=b''):
     return struct.pack('<II',MAGIC,len(data) if pos is None else pos)+(data+tail).ljust(SIZE,b'\0')
 marker=first[8:8+struct.unpack_from('<I',first,4)[0]]
@@ -284,3 +286,35 @@ readcase('prior TWRP snapshot + BEGIN + LK',make_ring(prior+marker+recent),(prio
 readcase('cursor = ring size + 7586',make_ring(recent,pos=SIZE+len(recent)),bytes(524288-len(recent))+recent)
 assert recovered(recovery,b'BAD!'+make_ring(recent)[4:],True)==b''
 print('PASS: invalid magic branches away from copy')
+
+if opt.normal_log:
+    # Replay only the visible prefix. LK truncates the log line and we
+    # cannot recover its actual in-memory FDT from this capture.
+    field = receive(opt.normal_log, 'fb2d0dc61d2438eca31c4b02c89901c8dd8d878b4cffe531933bb2462a6aa151')
+    assert len(field) == 170534 and b'E470D1' not in field and b'3.10.84' not in field
+    lines = field.splitlines(keepends=True)
+    assert len(lines) == 2960 and field.count(b'boot_mode = 0,') == 5
+    prefixes = set()
+    for i in range(1797, 2767, 194):
+        lk = b''.join(lines[i:i+194])
+        assert b'boot_mode = 0,' in lk and b'RUSTPROOF : Disable uart.' in lk
+        assert b'Updating device tree: done' in lk and lk.endswith(b'Booting Linux\n')
+        assert b'Loading boot image (9660416): done' in lk
+        assert b'ramdisk @ 0x2000000 (2275852)' in lk
+        assert b'sbl1_ddr_init' in lines[i+194]
+        assert b'pmic_warmreset_reason :: [0xa0]' in b''.join(lines[i+194:i+349])
+        prefix = lk.split(b'cmdline: ', 1)[1].split(b'Updating device tree:', 1)[0]
+        assert len(prefix) == 246 and prefix.startswith(header + b' ')
+        assert prefix.split().count(TOKEN) == prefix.split().count(DEBUG) == 1
+        prefixes.add(prefix)
+        print('normal LK lines', i+1, i+194, 'UART disabled, DT update, next SBL')
+    assert len(prefixes) == 1
+    pos = len(b''.join(lines[:2767]))
+    for key, dt in trees.items():
+        raw = run(str(key)+' normal LK prefix', prefix, dt=dt, start=pos, success=True)
+        cursor = struct.unpack_from('<I', raw, 4)[0]
+        injected = raw[8+pos:8+cursor]
+        simulated = field[:pos] + injected + field[pos:]
+        readcase(str(key)+' simulated insertion', make_ring(simulated), simulated)
+    readcase('captured data without insertion', make_ring(field), field)
+    print('PASS normal LK visible prefix, simulated BEGIN and recovery snapshot')
