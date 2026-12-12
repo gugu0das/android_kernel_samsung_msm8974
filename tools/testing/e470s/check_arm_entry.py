@@ -216,7 +216,8 @@ def main():
                 execute(z, rd, dt, img, mode)
         elif key == 'candidate':
             assert (rd, tables) == (old_rd, old_tables)
-            assert b'Linux version 3.10.84-e470s-dsi-boot4 ' in img
+            assert any(b'Linux version 3.10.84-e470s-dsi-boot' + suffix + b' ' in img
+                       for suffix in (b'4', b'5'))
             for (chip, rev), blob in sorted(tables.items()):
                 print(f'testing {chip:x}/r{rev:02}')
                 execute(z, rd, blob, img, 'unmapped' if rev == 0 else 'busy')
