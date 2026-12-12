@@ -843,6 +843,19 @@ static void wcd9xxx_insert_detect_setup(struct wcd9xxx_mbhc *mbhc, bool ins)
 	snd_soc_update_bits(mbhc->codec, WCD9XXX_A_MBHC_INSERT_DETECT, 1, 1);
 }
 
+/* The caller holds the codec resource lock. The button worker does not. */
+static void wcd9xxx_release_plug_buttons(struct wcd9xxx_mbhc *mbhc)
+{
+	int reported;
+
+	/* Wait for an in-flight long press before reading the ALSA state. */
+	wcd9xxx_cancel_btn_work(mbhc);
+	reported = mbhc->button_jack.status & WCD9XXX_JACK_BUTTON_MASK;
+	mbhc->buttons_pressed &= ~WCD9XXX_JACK_BUTTON_MASK;
+	if (reported)
+		wcd9xxx_jack_report(mbhc, &mbhc->button_jack, 0, reported);
+}
+
 /* called under codec_resource_lock acquisition */
 static void wcd9xxx_report_plug(struct wcd9xxx_mbhc *mbhc, int insertion,
 				enum snd_jack_types jack_type)
@@ -854,20 +867,7 @@ static void wcd9xxx_report_plug(struct wcd9xxx_mbhc *mbhc, int insertion,
 	if (!insertion) {
 		/* Report removal */
 		mbhc->hph_status &= ~jack_type;
-		/*
-		 * cancel possibly scheduled btn work and
-		 * report release if we reported button press
-		 */
-		if (wcd9xxx_cancel_btn_work(mbhc))
-			pr_debug("%s: button press is canceled\n", __func__);
-		else if (mbhc->buttons_pressed) {
-			pr_debug("%s: release of button press%d\n",
-				 __func__, jack_type);
-			wcd9xxx_jack_report(mbhc, &mbhc->button_jack, 0,
-					    mbhc->buttons_pressed);
-			mbhc->buttons_pressed &=
-				~WCD9XXX_JACK_BUTTON_MASK;
-		}
+		wcd9xxx_release_plug_buttons(mbhc);
 
 		if (mbhc->micbias_enable && mbhc->micbias_enable_cb) {
 			pr_debug("%s: Disabling micbias\n", __func__);
@@ -899,6 +899,8 @@ static void wcd9xxx_report_plug(struct wcd9xxx_mbhc *mbhc, int insertion,
 		    !(mbhc->current_plug == PLUG_TYPE_HEADPHONE &&
 		      jack_type == SND_JACK_HEADSET) &&
 		    (mbhc->hph_status && mbhc->hph_status != jack_type)) {
+			/* The extension cable may remain connected. */
+			wcd9xxx_release_plug_buttons(mbhc);
 			if (mbhc->micbias_enable && mbhc->micbias_enable_cb &&
 			    mbhc->hph_status == SND_JACK_HEADSET) {
 				pr_debug("%s: Disabling micbias\n", __func__);
@@ -3329,9 +3331,9 @@ static void wcd9xxx_swch_irq_handler(struct wcd9xxx_mbhc *mbhc)
 
 	WCD9XXX_BCL_LOCK(mbhc->resmgr);
 
-	/* cancel pending button press */
+	/* A switch bounce may leave the same headset connected. */
 	if (wcd9xxx_cancel_btn_work(mbhc))
-		pr_debug("%s: button press is canceled\n", __func__);
+		mbhc->buttons_pressed &= mbhc->button_jack.status;
 
 	insert = !wcd9xxx_swch_level_remove(mbhc);
 	pr_debug("%s: Current plug type %d, insert %d\n", __func__,
