@@ -9,6 +9,7 @@
  * to indicate a major problem.
  */
 #include <linux/debug_locks.h>
+#include <linux/e470s_bootdiag.h>
 #include <linux/interrupt.h>
 #include <linux/kmsg_dump.h>
 #include <linux/kallsyms.h>
@@ -115,6 +116,7 @@ void panic(const char *fmt, ...)
 	if (!spin_trylock(&panic_lock))
 		panic_smp_self_stop();
 
+	e470s_diag_mark(E470S_PANIC_ENTER, 0);
 	console_verbose();
 #ifdef CONFIG_LGE_HANDLE_PANIC
 	printk(KERN_EMERG "panic in suspend: %d\n",is_console_suspended());

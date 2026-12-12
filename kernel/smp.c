@@ -11,6 +11,7 @@
 #include <linux/init.h>
 #include <linux/gfp.h>
 #include <linux/smp.h>
+#include <linux/e470s_bootdiag.h>
 #include <linux/cpu.h>
 
 #include "smpboot.h"
@@ -576,8 +577,13 @@ void __init smp_init(void)
 	for_each_present_cpu(cpu) {
 		if (num_online_cpus() >= setup_max_cpus)
 			break;
-		if (!cpu_online(cpu) && boot_cpu(cpu))
-			cpu_up(cpu);
+		if (!cpu_online(cpu) && boot_cpu(cpu)) {
+			int rc;
+
+			e470s_diag_step("CPU_UP_ID", cpu);
+			rc = cpu_up(cpu);
+			e470s_diag_step("CPU_UP_RET", rc);
+		}
 	}
 
 	free_boot_cpu_mask();

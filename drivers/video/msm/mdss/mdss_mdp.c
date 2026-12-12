@@ -33,6 +33,7 @@
 #include <linux/regulator/consumer.h>
 #include <linux/regulator/rpm-smd-regulator.h>
 #include <linux/module.h>
+#include <linux/e470s_bootdiag.h>
 #include <linux/mutex.h>
 #include <linux/sched.h>
 #include <linux/time.h>
@@ -1678,7 +1679,20 @@ static int mdss_mdp_register_sysfs(struct mdss_data_type *mdata)
 	return rc;
 }
 
+static int mdss_mdp_probe_core(struct platform_device *pdev);
+
 static int mdss_mdp_probe(struct platform_device *pdev)
+{
+	int rc;
+
+	e470s_diag_mark(E470S_MDP_TRY, 0);
+	rc = mdss_mdp_probe_core(pdev);
+	e470s_diag_mark(rc == -EPROBE_DEFER ? E470S_MDP_DEFER :
+			E470S_MDP_RET, rc);
+	return rc;
+}
+
+static int mdss_mdp_probe_core(struct platform_device *pdev)
 {
 	struct resource *res;
 	int rc;

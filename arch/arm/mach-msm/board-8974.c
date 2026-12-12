@@ -11,6 +11,7 @@
  */
 
 #include <linux/err.h>
+#include <linux/e470s_bootdiag.h>
 #include <linux/kernel.h>
 #include <linux/platform_device.h>
 #include <linux/io.h>
@@ -54,12 +55,26 @@ void __init msm_8974_reserve(void)
  */
 void __init msm8974_add_drivers(void)
 {
-	msm_smd_init();
-	msm_rpm_driver_init();
-	msm_pm_sleep_status_init();
-	rpm_smd_regulator_driver_init();
-	msm_spm_device_init();
-	krait_power_init();
+	int rc;
+
+	e470s_diag_step("SMD_IN", 0);
+	rc = msm_smd_init();
+	e470s_diag_step("SMD_RET", rc);
+	e470s_diag_step("RPM_IN", 0);
+	rc = msm_rpm_driver_init();
+	e470s_diag_step("RPM_RET", rc);
+	e470s_diag_step("SLEEP_IN", 0);
+	rc = msm_pm_sleep_status_init();
+	e470s_diag_step("SLEEP_RET", rc);
+	e470s_diag_step("RPM_REG_IN", 0);
+	rc = rpm_smd_regulator_driver_init();
+	e470s_diag_step("RPM_REG_RET", rc);
+	e470s_diag_step("SPM_IN", 0);
+	rc = msm_spm_device_init();
+	e470s_diag_step("SPM_RET", rc);
+	e470s_diag_step("KRAIT_IN", 0);
+	rc = krait_power_init();
+	e470s_diag_step("KRAIT_RET", rc);
 }
 
 static struct of_dev_auxdata msm_hsic_host_adata[] = {
@@ -108,6 +123,7 @@ static void __init msm8974_map_io(void)
 void __init msm8974_init(void)
 {
 	struct of_dev_auxdata *adata = msm8974_auxdata_lookup;
+	int rc;
 
 	/*
 	 * populate devices from DT first so smem probe will get called as part
@@ -117,13 +133,22 @@ void __init msm8974_init(void)
 	 */
 	board_dt_populate(adata);
 
-	msm_smem_init();
+	e470s_diag_step("SMEM_IN", 0);
+	rc = msm_smem_init();
+	e470s_diag_step("SMEM_RET", rc);
 
-	if (socinfo_init() < 0)
+	e470s_diag_step("SOCINFO_IN", 0);
+	rc = socinfo_init();
+	e470s_diag_step("SOCINFO_RET", rc);
+	if (rc < 0)
 		pr_err("%s: socinfo_init() failed\n", __func__);
 
+	e470s_diag_step("MUX_IN", 0);
 	msm_8974_init_gpiomux();
+	e470s_diag_step("MUX_OUT", 0);
+	e470s_diag_step("CONSTRAINTS_IN", 0);
 	regulator_has_full_constraints();
+	e470s_diag_step("CONSTRAINTS_OUT", 0);
 	msm8974_add_drivers();
 }
 

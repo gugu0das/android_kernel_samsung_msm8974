@@ -1779,7 +1779,20 @@ static int jactive_check_panel_gpios(struct device_node *node)
 	return 0;
 }
 
+static int mdss_dsi_ctrl_probe_core(struct platform_device *pdev);
+
 static int mdss_dsi_ctrl_probe(struct platform_device *pdev)
+{
+	int rc;
+
+	e470s_diag_mark(E470S_DSI_TRY, 0);
+	rc = mdss_dsi_ctrl_probe_core(pdev);
+	e470s_diag_mark(rc == -EPROBE_DEFER ? E470S_DSI_DEFER :
+			E470S_DSI_RET, rc);
+	return rc;
+}
+
+static int mdss_dsi_ctrl_probe_core(struct platform_device *pdev)
 {
 	int rc = 0, i = 0;
 	u32 index;

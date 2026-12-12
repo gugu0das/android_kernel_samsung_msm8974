@@ -2,20 +2,30 @@
 #define _LINUX_E470S_BOOTDIAG_H
 
 #include <linux/init.h>
+#include <linux/types.h>
 
 enum e470s_stage {
 	E470S_BEGIN, E470S_PANEL, E470S_FRAME_WAIT, E470S_PANEL_COMMAND,
 	E470S_USB_PROBE, E470S_USB_SETUP, E470S_USB_CONFIG,
 	E470S_INIT_TRY, E470S_INIT_EXEC, E470S_SYSTEM, E470S_DATA, E470S_CACHE,
 	E470S_IMPORT, E470S_SPLASH_WAIT, E470S_IOMMU, E470S_PANIC, E470S_DSI_HOST,
-	E470S_PRE_IRQ, E470S_IRQ_DONE, E470S_TIME_DONE, E470S_STAGE_COUNT
+	E470S_PRE_IRQ, E470S_IRQ_DONE, E470S_TIME_DONE,
+	E470S_PANIC_ENTER, E470S_MDP_TRY, E470S_MDP_DEFER, E470S_MDP_RET,
+	E470S_DSI_TRY, E470S_DSI_DEFER, E470S_DSI_RET, E470S_STAGE_COUNT
 };
 #ifdef CONFIG_E470S_BOOTDIAG
+void __init e470s_diag_step(const char *name, int value);
+bool __init e470s_diag_slot(unsigned int slot, bool done, int rc);
 void __init e470s_diag_reserve(void);
 void __init e470s_diag_pre_irq(void);
 void e470s_diag_mark(enum e470s_stage stage, int result);
 void e470s_diag_mount(const char *path, unsigned long flags, int result);
 #else
+static inline void e470s_diag_step(const char *name, int value) {}
+static inline bool e470s_diag_slot(unsigned int slot, bool done, int rc)
+{
+	return false;
+}
 static inline void e470s_diag_reserve(void) {}
 static inline void e470s_diag_pre_irq(void) {}
 static inline void e470s_diag_mark(enum e470s_stage stage, int result) {}

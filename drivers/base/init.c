@@ -6,6 +6,7 @@
  */
 
 #include <linux/device.h>
+#include <linux/e470s_bootdiag.h>
 #include <linux/init.h>
 #include <linux/memory.h>
 
@@ -19,6 +20,8 @@
  */
 void __init driver_init(void)
 {
+	int rc;
+
 	/* These are the core pieces */
 	devtmpfs_init();
 	devices_init();
@@ -30,7 +33,9 @@ void __init driver_init(void)
 	/* These are also core pieces, but must come after the
 	 * core core pieces.
 	 */
-	platform_bus_init();
+	e470s_diag_step("PLAT_IN", 0);
+	rc = platform_bus_init();
+	e470s_diag_step("PLAT_RET", rc);
 	cpu_dev_init();
 	memory_dev_init();
 }

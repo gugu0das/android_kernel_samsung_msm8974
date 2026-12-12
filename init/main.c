@@ -77,7 +77,6 @@
 #include <linux/elevator.h>
 #include <linux/sched_clock.h>
 #include <linux/random.h>
-#include <linux/e470s_bootdiag.h>
 
 #include <asm/io.h>
 #include <asm/bugs.h>
@@ -749,6 +748,17 @@ static char *initcall_level_names[] __initdata = {
 	"late",
 };
 
+/* Keep module loading out of the boot trace. No dynamic name lookup. */
+static void __init do_builtin_initcall(initcall_t *fn)
+{
+	unsigned int slot = fn - __initcall_start + 1;
+	bool traced = e470s_diag_slot(slot, false, 0);
+	int rc = do_one_initcall(*fn);
+
+	if (traced)
+		e470s_diag_slot(slot, true, rc);
+}
+
 static void __init do_initcall_level(int level)
 {
 	extern const struct kernel_param __start___param[], __stop___param[];
@@ -762,7 +772,7 @@ static void __init do_initcall_level(int level)
 		   &repair_env_string);
 
 	for (fn = initcall_levels[level]; fn < initcall_levels[level+1]; fn++)
-		do_one_initcall(*fn);
+		do_builtin_initcall(fn);
 }
 
 static void __init do_initcalls(void)
@@ -785,11 +795,15 @@ static void __init do_basic_setup(void)
 	cpuset_init_smp();
 	usermodehelper_init();
 	shmem_init();
+	e470s_diag_step("DRIVER_IN", 0);
 	driver_init();
+	e470s_diag_step("DRIVER_OUT", 0);
 	init_irq_proc();
 	do_ctors();
 	usermodehelper_enable();
+	e470s_diag_step("CALLS_IN", 0);
 	do_initcalls();
+	e470s_diag_step("CALLS_OUT", 0);
 	random_int_secret_init();
 }
 
@@ -798,7 +812,7 @@ static void __init do_pre_smp_initcalls(void)
 	initcall_t *fn;
 
 	for (fn = __initcall_start; fn < __initcall0_start; fn++)
-		do_one_initcall(*fn);
+		do_builtin_initcall(fn);
 }
 
 /*
@@ -895,12 +909,20 @@ static noinline void __init kernel_init_freeable(void)
 	smp_prepare_cpus(setup_max_cpus);
 
 	do_pre_smp_initcalls();
+	e470s_diag_step("LOCKUP_IN", 0);
 	lockup_detector_init();
+	e470s_diag_step("LOCKUP_OUT", 0);
 
+	e470s_diag_step("SMP_IN", 0);
 	smp_init();
+	e470s_diag_step("SMP_OUT", 0);
+	e470s_diag_step("SCHED_IN", 0);
 	sched_init_smp();
+	e470s_diag_step("SCHED_OUT", 0);
 
+	e470s_diag_step("BASIC_IN", 0);
 	do_basic_setup();
+	e470s_diag_step("BASIC_OUT", 0);
 
 	/* Open the /dev/console on the rootfs, this should never fail */
 	if (sys_open((const char __user *) "/dev/console", O_RDWR, 0) < 0)

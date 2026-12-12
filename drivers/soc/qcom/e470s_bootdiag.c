@@ -35,7 +35,8 @@ static const char *const names[E470S_STAGE_COUNT] = {
 	"DWC3_PROBE", "USB_SETUP", "USB_CONFIGURED", "INIT_TRY",
 	"INIT_EXEC", "MOUNT_SYSTEM", "MOUNT_DATA", "MOUNT_CACHE",
 	"SPLASH_IMPORT", "SPLASH_WAIT", "VIDEO_IOMMU", "PANIC_NOTIFY", "DSI_HOST",
-	"PRE_IRQ", "IRQ_DONE", "TIME_DONE"
+	"PRE_IRQ", "IRQ_DONE", "TIME_DONE", "PANIC_ENTER",
+	"MDP_TRY", "MDP_DEFER", "MDP_RET", "DSI_TRY", "DSI_DEFER", "DSI_RET"
 };
 
 static int __init log_setup(char *s)
@@ -89,17 +90,79 @@ void __init e470s_diag_reserve(void)
 
 /* The position is committed only after the complete line is in uncached RAM.
  * Leave magic, pre-existing text and the adjacent sec_dbg allocation alone. */
+static bool append_locked(const char *line, unsigned int len)
+{
+	u32 pos = readl_relaxed(ring + 4);
+	unsigned int i;
+
+	if (pos > U32_MAX - len)
+		return false;
+	for (i = 0; i < len; i++)
+		writeb_relaxed(line[i], ring + DATA_OFFSET + ((pos + i) &
+					(RING_SIZE - 1)));
+	wmb();
+	writel_relaxed(pos + len, ring + 4);
+	mb();
+	return true;
+}
+
+/* Only the synchronous built-in init thread emits these extra records.
+ * Drop a sample on contention. Never wait for a failed CPU or log from
+ * the secondary CPU startup code. No addresses or user strings here.
+ */
+static bool __init boot_append(const char *line, unsigned int len)
+{
+	unsigned long flags;
+	bool ok;
+
+	if (!raw_spin_trylock_irqsave(&ring_lock, flags))
+		return false;
+	ok = append_locked(line, len);
+	raw_spin_unlock_irqrestore(&ring_lock, flags);
+	return ok;
+}
+
+void __init e470s_diag_step(const char *name, int value)
+{
+	char line[96];
+	unsigned int len;
+
+	if (!ring || !test_bit(E470S_BEGIN, &seen[0]))
+		return;
+	len = scnprintf(line, sizeof(line), "\nE470D1 " UTS_RELEASE
+			" id=%08x %s rc=%d\n", session_start, name, value);
+	boot_append(line, len);
+}
+
+/* One-based link order. The paired table travels with this exact image.
+ * Only the two bounded loops in init/main.c call this. At most 25 KiB
+ * per boot even for 1024 slots all returning INT_MIN.
+ */
+bool __init e470s_diag_slot(unsigned int slot, bool done, int rc)
+{
+	char line[24];
+	unsigned int len;
+
+	if (!slot || slot > 1024 || !ring || !test_bit(E470S_BEGIN, &seen[0]))
+		return false;
+	if (done)
+		len = scnprintf(line, sizeof(line), "-%03x=%d\n", slot, rc);
+	else
+		len = scnprintf(line, sizeof(line), "+%03x\n", slot);
+	return boot_append(line, len);
+}
+
 void e470s_diag_mark(enum e470s_stage stage, int result)
 {
 	char line[96];
 	unsigned long flags;
-	u32 pos;
-	unsigned int i, len;
+	unsigned int len;
 	unsigned int failed = result < 0;
 
+	BUILD_BUG_ON(E470S_STAGE_COUNT > BITS_PER_LONG);
 	if (!ring || (unsigned int)stage >= E470S_STAGE_COUNT)
 		return;
-	if (stage == E470S_PANIC) {
+	if (stage == E470S_PANIC || stage >= E470S_PANIC_ENTER) {
 		if (!raw_spin_trylock_irqsave(&ring_lock, flags))
 			return;
 	} else {
@@ -107,19 +170,10 @@ void e470s_diag_mark(enum e470s_stage stage, int result)
 	}
 	if (test_bit(stage, &seen[failed]))
 		goto out;
-	pos = readl_relaxed(ring + 4);
 	len = scnprintf(line, sizeof(line), "\nE470D1 " UTS_RELEASE " id=%08x %s rc=%d\n",
 			session_start, names[stage], result);
-	/* The recovery reader caps its copy using the unsigned position. */
-	if (pos > U32_MAX - len)
-		goto out;
-	for (i = 0; i < len; i++)
-		writeb_relaxed(line[i], ring + DATA_OFFSET + ((pos + i) &
-					(RING_SIZE - 1)));
-	wmb();
-	writel_relaxed(pos + len, ring + 4);
-	mb();
-	__set_bit(stage, &seen[failed]);
+	if (append_locked(line, len))
+		__set_bit(stage, &seen[failed]);
 out:
 	raw_spin_unlock_irqrestore(&ring_lock, flags);
 }
@@ -167,10 +221,13 @@ void __init e470s_diag_pre_irq(void)
 
 static int __init e470s_diag_init(void)
 {
+	int rc;
+
 	if (!e470s_diag_attach())
 		return 0;
 	e470s_diag_mark(E470S_BEGIN, 0);
-	atomic_notifier_chain_register(&panic_notifier_list, &panic_note);
+	rc = atomic_notifier_chain_register(&panic_notifier_list, &panic_note);
+	e470s_diag_step("PANIC_REG", rc);
 	return 0;
 }
 early_initcall(e470s_diag_init);
