@@ -7158,9 +7158,17 @@ static int taiko_post_reset_cb(struct wcd9xxx *wcd9xxx)
 	struct taiko_priv *taiko;
 	int rco_clk_rate;
 	int count;
+	bool restart_mbhc;
 
 	codec = (struct snd_soc_codec *)(wcd9xxx->ssr_priv);
 	taiko = snd_soc_codec_get_drvdata(codec);
+
+	/* Drain jack IRQs and workers before taking codec->mutex. */
+	restart_mbhc = taiko->mbhc_started;
+	if (restart_mbhc) {
+		wcd9xxx_mbhc_deinit(&taiko->mbhc);
+		taiko->mbhc_started = false;
+	}
 
 	snd_soc_card_change_online_state(codec->card, 1);
 
@@ -7189,10 +7197,7 @@ static int taiko_post_reset_cb(struct wcd9xxx *wcd9xxx)
 
 	wcd9xxx_resmgr_post_ssr(&taiko->resmgr);
 
-	if (taiko->mbhc_started) {
-		wcd9xxx_mbhc_deinit(&taiko->mbhc);
-		taiko->mbhc_started = false;
-
+	if (restart_mbhc) {
 		if (TAIKO_IS_1_0(wcd9xxx->version))
 			rco_clk_rate = TAIKO_MCLK_CLK_12P288MHZ;
 		else

@@ -5635,12 +5635,18 @@ void wcd9xxx_mbhc_deinit(struct wcd9xxx_mbhc *mbhc)
 	wcd9xxx_free_irq(core_res, mbhc->intr_ids->hph_right_ocp, mbhc);
 
 	/*
-	 * The button IRQs have drained. Finish any long press and release
-	 * published keys before SSR reuses the jack or remove frees it.
+	 * Taiko drains MBHC outside codec->mutex. Plug correction can
+	 * acquire that mutex for impedance detection under the BCL.
+	 * Probe alone does not initialize the correction work.
 	 */
-	WCD9XXX_BCL_LOCK(mbhc->resmgr);
-	wcd9xxx_release_plug_buttons(mbhc);
-	WCD9XXX_BCL_UNLOCK(mbhc->resmgr);
+	if (mbhc->resmgr->codec_type == WCD9XXX_CDC_TYPE_TAIKO) {
+		WCD9XXX_BCL_LOCK(mbhc->resmgr);
+		if (mbhc->correct_plug_swch.func)
+			wcd9xxx_cancel_hs_detect_plug(mbhc,
+						      &mbhc->correct_plug_swch);
+		wcd9xxx_release_plug_buttons(mbhc);
+		WCD9XXX_BCL_UNLOCK(mbhc->resmgr);
+	}
 
 	mutex_destroy(&mbhc->mbhc_lock);
 	wcd9xxx_resmgr_unregister_notifier(mbhc->resmgr, &mbhc->nblock);
