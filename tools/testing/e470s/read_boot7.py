@@ -5,7 +5,10 @@ from pathlib import Path
 from read_boot6 import load, MARK, SLOT
 
 
-def decode(data, table):
+def decode(data, table, version=7):
+    if version not in (7, 8):
+        raise ValueError('Unsupported marker version')
+    build = b'P%d_BUILD' % version
     names = {r.split('\t')[0]: r.split('\t')[2] for r in table.splitlines()[1:]}
     if names.get('362') != 'regulator_proxy_consumer_remove_all':
         raise ValueError('Wrong slot table')
@@ -14,19 +17,25 @@ def decode(data, table):
         mark = MARK.fullmatch(line)
         if session and (b'sbl1_ddr_init' in line or
                         (line.startswith(b'E470D1 ') and
-                         (not mark or mark[1] != session or mark[2] in (b'BEGIN', b'P7_BUILD')))):
+                         (not mark or mark[1] != session or mark[2] in (b'BEGIN', b'P7_BUILD', b'P8_BUILD')))):
             yield 'Last recorded event  ' + last
             last = session = None
-        if mark and mark[2] == b'P7_BUILD':
+        if mark and mark[2] == build:
             session, seen = mark[1], True
-            yield 'BOOT7 session ' + session.decode()
+            yield 'BOOT%d session ' % version + session.decode()
         if not session:
             continue
         if mark:
             stage, value = mark[2].decode(), mark[3].decode()
-            if stage.endswith(('_USERS_PRE', '_USERS_POST')):
+            if stage == 'P8_CORE_LOCKED' or stage.endswith(('_USERS_PRE', '_USERS_POST')):
                 detail = ' users=' + value
-            elif stage.startswith('P7_') and not stage.endswith('_RET'):
+            elif stage in ('P8_A_ACK_IN', 'P8_S_ACK_IN'):
+                detail = ' msg_id=%d' % (int(value) & 0xffffffff)
+            elif stage in ('P8_ACTIVE_EN', 'P8_SLEEP_EN'):
+                detail = ' enable=' + value
+            elif stage in ('P8_RPM_LOCK_IN', 'P8_A_SEND_IN', 'P8_S_SEND_IN'):
+                detail = ' atomic=' + value
+            elif stage.startswith(('P7_', 'P8_')) and not stage.endswith('_RET'):
                 detail = ''
             else:
                 detail = (' cpu=' if stage == 'CPU_UP_ID' else ' rc=') + value
@@ -43,13 +52,17 @@ def decode(data, table):
     if session:
         yield 'Last recorded event  ' + last
     if not seen:
-        yield 'No P7_BUILD marker. Cannot identify a BOOT7 session.'
+        yield 'No P%d_BUILD marker. Cannot identify a BOOT%d session.' % (version, version)
 
 
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(version):
+    parser = argparse.ArgumentParser(description='Read BOOT%d from a SHA-256 paired LogKit TAR' % version)
     parser.add_argument('capture', type=Path)
     parser.add_argument('--table', type=Path, default=Path(__file__).with_name('initcalls.tsv'))
     args = parser.parse_args()
-    for event in decode(load(args.capture), args.table.read_text(encoding='utf-8')):
+    for event in decode(load(args.capture), args.table.read_text(encoding='utf-8'), version):
         print(event)
+
+
+if __name__ == '__main__':
+    main(7)

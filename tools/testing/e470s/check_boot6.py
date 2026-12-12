@@ -191,6 +191,10 @@ def check(Arm, trees, symbols, word, build, capture, save_table, ring, size,
         from check_proxy_release import check_proxy
         check_proxy(new, trees, prefixes, symbols, word, snapshot, fresh, intercept, rows, base)
 
+    if 'e470s_s1_disable' in symbols:
+        from check_s1 import check_s1
+        check_s1(new, trees, prefixes, symbols, snapshot, fresh, intercept, rows)
+
     # One complete log with real linked iterator bodies and stubbed targets.
     # Keep the original LK text intact. The user-facing reader must map the
     # final slot and a nonzero return, even with a subsequent recovery tail.

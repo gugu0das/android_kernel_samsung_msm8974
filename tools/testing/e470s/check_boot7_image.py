@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Check one BOOT7 boot.img against the distributed BOOT6C, 6A and rollback."""
+"""Check a BOOT7 or BOOT8 boot.img against the distributed BOOT6C, 6A and rollback."""
 import argparse
 import gzip
 from pathlib import Path
 import struct
 from check_arm_entry import parts as geometry, sha, inflate, execute
-from check_driver_image import parts, Tree, release_dtbs
+from check_driver_image import parts, Tree, cells, release_dtbs
 from check_mpp1 import STOCK, RD1, spmi
 from check_pmic_image import BOOT6A, compare, reject_regressions
 from check_pmic_arm import Arm, replay
@@ -47,15 +47,59 @@ def audit(tree, proxy):
         print('3.10' if proxy else '3.4', rail, 'enabled DT references', sorted(links))
 
 
+def audit_s1(tree, proxy):
+    root = '/soc/qcom,rpm-smd/rpm-regulator-smpb1'
+    parent = tree.nodes[root]
+    tree.active(root)
+    assert parent['qcom,resource-name'] == b'smpb\0'
+    assert cells(parent['qcom,resource-id']) == (1,)
+    assert not cells(parent.get('qcom,allow-atomic', bytes(4)))[0]
+    for suffix, mask in (('', 3), ('-ao', 1), ('-so', 2)):
+        node = root + '/regulator-s1' + suffix
+        tree.active(node)
+        v = tree.nodes[node]
+        assert cells(v['qcom,set']) == (mask,)
+        assert cells(v['regulator-min-microvolt']) == (675000,)
+        assert cells(v['regulator-max-microvolt']) == (1050000,)
+        assert not {'regulator-always-on', 'regulator-boot-on'}.intersection(v)
+        links = []
+        for path, props in tree.nodes.items():
+            try:
+                tree.active(path)
+            except AssertionError:
+                continue
+            links += [path+'/'+k for k, val in props.items()
+                      if k.endswith('-supply') and tree.handles.get(val) == node]
+        expected = []
+        if mask == 3:
+            expected.append('/soc/qcom,mss@fc880000/vdd_mx-supply')
+            if not proxy:
+                expected.append('/soc/qcom,wcnss-wlan@fb000000/qcom,pronto-vddmx-supply')
+        elif mask == 2:
+            assert cells(v['qcom,init-voltage']) == (675000,)
+        elif proxy:
+            assert cells(v['qcom,proxy-consumer-voltage']) == (1050000, 1050000)
+            expected.append(node+'/proxy-supply')
+        assert sorted(links) == sorted(expected), links
+        assert ('qcom,proxy-consumer-enable' in v) == (proxy and mask == 1)
+        print('S1', '3.10' if proxy else '3.4', 'set', mask, 'DT links', links)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('boot6a', 'boot6c', 'rollback', 'boot', 'build'):
         parser.add_argument(arg, type=Path)
     parser.add_argument('--entry', action='store_true')
+    parser.add_argument('--boot7', type=Path, help='For BOOT8 supply the original BOOT7 image')
     args = parser.parse_args()
+    version = 8 if args.boot7 else 7
     a, c, stock, new = [p.read_bytes() for p in
                         (args.boot6a, args.boot6c, args.rollback, args.boot)]
     assert (sha(a), sha(c), sha(stock)) == (BOOT6A, BOOT6C, STOCK)
+    if args.boot7:
+        seven = args.boot7.read_bytes()
+        assert sha(seven) == '2525f19f7b1b7fdb2953fc0665883952f4d5e967708c410cad7d4c46adb32d37'
+        assert new == pack(seven, args.build) and parts(seven)[1:] == parts(new)[1:]
     assert new == pack(c, args.build)
     assert c[:8] == new[:8] and c[12:576] == new[12:576] and c[596:2048] == new[596:2048]
     assert parts(c)[1:] == parts(new)[1:]
@@ -67,7 +111,13 @@ def main():
     assert raw == (args.build/'arch/arm/boot/Image').read_bytes()
     slot = syms['__initcall_start'] + (0x362-1)*4
     assert struct.unpack_from('<I', raw, slot-syms['_text'])[0] == syms['regulator_proxy_consumer_remove_all']
-    assert all(s+b'\0' in raw for s in (b'P7_BUILD', b'P7_LOCK_IN', b'P7_DONE', b'PID1_MOUNT'))
+    assert all(s+b'\0' in raw for s in (b'P%d_BUILD' % version, b'P7_LOCK_IN', b'P7_DONE', b'PID1_MOUNT'))
+    if version == 8:
+        assert b'P7_BUILD\0' not in raw and 'e470s_s1_disable' in syms
+        for tag in ('CORE_LOCKED', 'PROVIDER_IN', 'RPM_LOCKED', 'ACTIVE_EN', 'SLEEP_EN',
+                    'A_SEND_IN', 'A_ACK_IN', 'A_ACK_RET', 'S_SEND_IN', 'S_ACK_IN',
+                    'S_ACK_RET', 'AGG_RET', 'PROVIDER_RET', 'CORE_RET', 'CORE_UNLOCKED'):
+            assert ('P8_'+tag+'\0').encode() in raw
     print('PASS header except size and digest, RD1, QCDT byte equality, slot 362', hex(slot))
     arm = Arm(raw, syms)
     controls, stocks = release_dtbs(a), release_dtbs(stock)
@@ -75,6 +125,8 @@ def main():
         before, after, old = Tree(controls[key]), Tree(blob), Tree(stocks[key])
         audit(old, False)
         audit(after, True)
+        audit_s1(old, False)
+        audit_s1(after, True)
         assert compare(before, after, old, True) == 9
         reject_regressions(before, blob, old, True)
         assert spmi(raw, syms, after) == list(range(2, 9))
@@ -83,7 +135,7 @@ def main():
         if args.entry:
             execute(z, rd, blob, raw, 'unmapped' if key[1] == 0 else 'busy')
             print('PASS %#x r%02d' % key, 'ARM zImage to start_kernel')
-    print('PASS BOOT7', sha(new), 'zImage', sha(z), 'RD1', sha(rd))
+    print('PASS BOOT%d' % version, sha(new), 'zImage', sha(z), 'RD1', sha(rd))
 
 
 if __name__ == '__main__':

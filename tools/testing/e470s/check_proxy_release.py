@@ -4,12 +4,18 @@ import struct
 from unicorn import UC_HOOK_CODE
 from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_PC
 from check_driver_image import Tree, cells
-from read_boot7 import decode
+from read_boot7 import decode as decode_log
 
 
 def check_proxy(new, trees, prefixes, symbols, word, snapshot, fresh, intercept, rows, base):
     slot = base + 4*(0x362-1)
     assert word(slot) == symbols['regulator_proxy_consumer_remove_all']
+    version = 8 if 'e470s_s1_disable' in symbols else 7
+    marker = b'P%d_BUILD' % version
+
+    def decode(data, table):
+        return decode_log(data, table, version)
+
     table = '\n'.join(rows)
     names = {'8941_l12': 'L12', '8841_s2_corner': 'S2', '8841_s1_ao': 'S1'}
     for key, dt in sorted(trees.items()):
@@ -111,7 +117,7 @@ def check_proxy(new, trees, prefixes, symbols, word, snapshot, fresh, intercept,
             intercept(a, '_regulator_do_disable', disable)
             intercept(a, 'regulator_set_voltage', vote)
             intercept(a, 'kfree', lambda addr: freed.append(addr) or 0)
-            u.mem_write(0xd0050000, b'P7_BUILD\0')
+            u.mem_write(0xd0050000, marker + b'\0')
             a.call('e470s_diag_step', 0xd0050000, 0)
             initial = fresh(a)
             if case == 'busy':
@@ -130,6 +136,13 @@ def check_proxy(new, trees, prefixes, symbols, word, snapshot, fresh, intercept,
             events = [(n.decode(), int(rc)) for n, rc in
                       re.findall(rb' P7_(\w+) rc=(-?\d+)', trace[len(initial):])]
             assert events == expected, events
+            if version == 8:
+                # _regulator_do_disable is stubbed here. Only S1 may be traced.
+                assert trace.count(b' P8_CORE_LOCK_IN ') == bool(order)
+                assert trace.count(b' P8_PROVIDER_RET ') == bool(order)
+                if order:
+                    assert trace.index(b'P7_S1_DIS_IN') < trace.index(b'P8_CORE_LOCK_IN')
+                    assert trace.index(b'P8_CORE_UNLOCKED') < trace.index(b'P7_S1_DIS_RET')
             if case == 'normal':
                 # Separate ring and reader test. This does not run Android.
                 a.call('e470s_diag_slot', 0x363, 0, 0)
@@ -160,5 +173,5 @@ def check_proxy(new, trees, prefixes, symbols, word, snapshot, fresh, intercept,
                 assert any('P7_L12_USERS_POST users=1' in r for r in out)
                 cut = trace.index(b'P7_L12_DIS_IN rc=0\n') + len(b'P7_L12_DIS_IN rc=0\n')
                 assert list(decode(trace[:cut], table))[-1].endswith('P7_L12_DIS_IN')
-                assert list(decode(trace.replace(b'P7_BUILD', b'LEGACY'), table))[-1].startswith('No P7_BUILD')
+                assert list(decode(trace.replace(marker, b'LEGACY'), table))[-1].startswith('No '+marker.decode())
         print('PASS ARM %#x r%02d' % key, 'slot 362 proxy list, shared/last, -5/-22, empty, busy, /init, PID1 mount guard, recovery and reader')
