@@ -395,3 +395,13 @@
 	pinctrl-0 = <&jactive_disp_en_pin>;
 	pinctrl-1 = <&jactive_disp_en_pin>;
 };
+
+/* The reference SPI MOSI/MISO share ICE4 CDONE and BCM4335 HOST_WAKE. */
+&spi_7 {
+	status = "disabled";
+};
+
+/* GPIO58 is ICE4 RESET_N on both JACTIVE revisions. */
+&mdss_edp {
+	status = "disabled";
+};
