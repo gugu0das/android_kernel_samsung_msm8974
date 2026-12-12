@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check a BOOT7 or BOOT8 boot.img against the distributed BOOT6C, 6A and rollback."""
+"""Check a BOOT7, BOOT8 or BOOT9 boot.img against the distributed BOOT6C, 6A and rollback."""
 import argparse
 import gzip
 from pathlib import Path
@@ -91,6 +91,7 @@ def main():
         parser.add_argument(arg, type=Path)
     parser.add_argument('--entry', action='store_true')
     parser.add_argument('--boot7', type=Path, help='For BOOT8 supply the original BOOT7 image')
+    parser.add_argument('--boot8', type=Path, help='For BOOT9 supply the original BOOT8 and BOOT7 images')
     args = parser.parse_args()
     version = 8 if args.boot7 else 7
     a, c, stock, new = [p.read_bytes() for p in
@@ -100,6 +101,12 @@ def main():
         seven = args.boot7.read_bytes()
         assert sha(seven) == '2525f19f7b1b7fdb2953fc0665883952f4d5e967708c410cad7d4c46adb32d37'
         assert new == pack(seven, args.build) and parts(seven)[1:] == parts(new)[1:]
+    if args.boot8:
+        assert args.boot7
+        version = 9
+        eight = args.boot8.read_bytes()
+        assert sha(eight) == 'abc360a099b6b5d8b52780d44223ea662a7d01aa763daeb1e52190f6b69611d3'
+        assert new == pack(eight, args.build) and parts(eight)[1:] == parts(new)[1:]
     assert new == pack(c, args.build)
     assert c[:8] == new[:8] and c[12:576] == new[12:576] and c[596:2048] == new[596:2048]
     assert parts(c)[1:] == parts(new)[1:]
@@ -112,7 +119,13 @@ def main():
     slot = syms['__initcall_start'] + (0x362-1)*4
     assert struct.unpack_from('<I', raw, slot-syms['_text'])[0] == syms['regulator_proxy_consumer_remove_all']
     assert all(s+b'\0' in raw for s in (b'P%d_BUILD' % version, b'P7_LOCK_IN', b'P7_DONE', b'PID1_MOUNT'))
-    if version == 8:
+    if version == 9:
+        assert b'P8_BUILD\0' not in raw and 'e470s_rpm_watch' in syms
+        assert all(b'rpm-standalone' not in dt for dt in tables.values())
+        for tag in ('QUEUE', 'QUEUE_FAIL', 'DATA', 'TASK', 'RX', 'MATCH', 'ORPHAN',
+                    'LOOKUP', 'NO_ENTRY', 'LOCK_IN', 'LOCKED', 'WOKE'):
+            assert ('P9_'+tag+'\0').encode() in raw
+    if version >= 8:
         assert b'P7_BUILD\0' not in raw and 'e470s_s1_disable' in syms
         for tag in ('CORE_LOCKED', 'PROVIDER_IN', 'RPM_LOCKED', 'ACTIVE_EN', 'SLEEP_EN',
                     'A_SEND_IN', 'A_ACK_IN', 'A_ACK_RET', 'S_SEND_IN', 'S_ACK_IN',

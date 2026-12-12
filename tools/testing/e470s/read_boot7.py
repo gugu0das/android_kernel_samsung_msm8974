@@ -6,7 +6,7 @@ from read_boot6 import load, MARK, SLOT
 
 
 def decode(data, table, version=7):
-    if version not in (7, 8):
+    if version not in (7, 8, 9):
         raise ValueError('Unsupported marker version')
     build = b'P%d_BUILD' % version
     names = {r.split('\t')[0]: r.split('\t')[2] for r in table.splitlines()[1:]}
@@ -17,7 +17,7 @@ def decode(data, table, version=7):
         mark = MARK.fullmatch(line)
         if session and (b'sbl1_ddr_init' in line or
                         (line.startswith(b'E470D1 ') and
-                         (not mark or mark[1] != session or mark[2] in (b'BEGIN', b'P7_BUILD', b'P8_BUILD')))):
+                         (not mark or mark[1] != session or mark[2] in (b'BEGIN', b'P7_BUILD', b'P8_BUILD', b'P9_BUILD')))):
             yield 'Last recorded event  ' + last
             last = session = None
         if mark and mark[2] == build:
@@ -29,7 +29,8 @@ def decode(data, table, version=7):
             stage, value = mark[2].decode(), mark[3].decode()
             if stage == 'P8_CORE_LOCKED' or stage.endswith(('_USERS_PRE', '_USERS_POST')):
                 detail = ' users=' + value
-            elif stage in ('P8_A_ACK_IN', 'P8_S_ACK_IN'):
+            elif (stage in ('P8_A_ACK_IN', 'P8_S_ACK_IN') or
+                  (stage.startswith('P9_') and stage != 'P9_BUILD')):
                 detail = ' msg_id=%d' % (int(value) & 0xffffffff)
             elif stage in ('P8_ACTIVE_EN', 'P8_SLEEP_EN'):
                 detail = ' enable=' + value

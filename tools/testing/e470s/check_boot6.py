@@ -194,6 +194,8 @@ def check(Arm, trees, symbols, word, build, capture, save_table, ring, size,
     if 'e470s_s1_disable' in symbols:
         from check_s1 import check_s1
         check_s1(new, trees, prefixes, symbols, snapshot, fresh, intercept, rows)
+        from check_rpm_ack import check_ack
+        check_ack(new, trees, prefixes, symbols, snapshot, fresh, intercept, rows)
 
     # One complete log with real linked iterator bodies and stubbed targets.
     # Keep the original LK text intact. The user-facing reader must map the

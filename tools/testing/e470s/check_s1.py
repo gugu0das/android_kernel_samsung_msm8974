@@ -10,6 +10,7 @@ from read_boot7 import decode
 
 
 def check_s1(new, trees, prefixes, symbols, snapshot, fresh, intercept, rows):
+    version = 9 if 'e470s_rpm_watch' in symbols else 8
     table = '\n'.join(rows)
     for key, dt in sorted(trees.items()):
         for case in ('last', 'shared', 'error', 'zero', 'cached', 'sleep', 'busy',
@@ -27,10 +28,10 @@ def check_s1(new, trees, prefixes, symbols, snapshot, fresh, intercept, rows):
                 0xd0060000 + 0x1000*n for n in range(10)]
             ti = 0xd00fe000
             put(ti+12, task)
-            u.mem_write(text, b'8841_s1_ao\0smpb\0P8_BUILD\0')
+            u.mem_write(text, b'8841_s1_ao\0smpb\0P%d_BUILD\0' % version)
             a.call('e470s_diag_step', text+16, 0)
             first = fresh(a)
-            assert first.endswith(b'P8_BUILD rc=0\n')
+            assert first.endswith(b'P%d_BUILD rc=0\n' % version)
             put(reg+52, dev)
             put(reg+28, 1)
             put(dev, ao)  # desc is the first member of struct rpm_regulator
@@ -90,6 +91,9 @@ def check_s1(new, trees, prefixes, symbols, snapshot, fresh, intercept, rows):
             def send(p):
                 active = p == rpm+512
                 assert active or p == rpm+768
+                if version == 9:
+                    watched = active and case not in ('unarmed', 'atomic')
+                    assert read(symbols['s1_request']) == (p if watched else 0)
                 boundary('P8_A_SEND_IN' if active else 'P8_S_SEND_IN')
                 mid = {'zero': 0, 'cached': 1}.get(case, 137 if active else 138)
                 calls.append(('send', mid))
@@ -114,6 +118,8 @@ def check_s1(new, trees, prefixes, symbols, snapshot, fresh, intercept, rows):
             rc = {'error': -5, 'zero': -12, 'kvp_error': -22}.get(case, 0)
             assert a.call(fn, reg) == (rc & 0xffffffff), case
             assert not a.call('e470s_s1_tracing', dev)
+            if version == 9:
+                assert not read(symbols['s1_request']) and not read(symbols['s1_id'])
             assert read(dev+8) == (users if rc else users-1)
             assert read(reg+28) == int(bool(rc))
             assert read(ao+120) == int(bool(rc) or users > 1)
@@ -140,10 +146,10 @@ def check_s1(new, trees, prefixes, symbols, snapshot, fresh, intercept, rows):
             expected += [('CORE_RET', rc), ('CORE_UNLOCKED', 0)]
             assert events == expected, (case, events)
             if case == 'last':
-                parsed = list(decode(trace, table, 8))
+                parsed = list(decode(trace, table, version))
                 assert any('P8_A_ACK_IN msg_id=137' in line for line in parsed)
                 assert any('P8_ACTIVE_EN enable=0' in line for line in parsed)
                 for marker in (b'CORE_LOCK_IN', b'RPM_LOCK_IN', b'A_SEND_IN', b'A_ACK_IN'):
                     end = trace.index(b'\n', trace.index(b' P8_'+marker))
-                    assert ('P8_'+marker.decode()) in list(decode(trace[:end], table, 8))[-1]
+                    assert ('P8_'+marker.decode()) in list(decode(trace[:end], table, version))[-1]
         print('PASS ARM %#x r%02d' % key, 'S1 core, provider, aggregation, active/sleep, ACK pairing, errors, unarmed/busy, reader (11 cases)')

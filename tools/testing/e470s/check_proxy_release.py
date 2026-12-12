@@ -11,6 +11,8 @@ def check_proxy(new, trees, prefixes, symbols, word, snapshot, fresh, intercept,
     slot = base + 4*(0x362-1)
     assert word(slot) == symbols['regulator_proxy_consumer_remove_all']
     version = 8 if 'e470s_s1_disable' in symbols else 7
+    if 'e470s_rpm_watch' in symbols:
+        version = 9
     marker = b'P%d_BUILD' % version
 
     def decode(data, table):
@@ -136,7 +138,7 @@ def check_proxy(new, trees, prefixes, symbols, word, snapshot, fresh, intercept,
             events = [(n.decode(), int(rc)) for n, rc in
                       re.findall(rb' P7_(\w+) rc=(-?\d+)', trace[len(initial):])]
             assert events == expected, events
-            if version == 8:
+            if version >= 8:
                 # _regulator_do_disable is stubbed here. Only S1 may be traced.
                 assert trace.count(b' P8_CORE_LOCK_IN ') == bool(order)
                 assert trace.count(b' P8_PROVIDER_RET ') == bool(order)
