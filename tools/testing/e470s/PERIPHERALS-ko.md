@@ -69,3 +69,16 @@ python3 -B tools/testing/e470s/check_sdio_images.py booted-3.4.img previous-18f6
 ~~~
 
 대상 defconfig는 `jactivelteskt_defconfig`이다. BCMDHD 모듈은 분리된 ARM 컴파일 설정에서만 켜서 검증했다. 전원 파형, SDIO 열거, 펌웨어 로딩, 무선 통신, 첫 화면과 재부팅 원인은 기기에서 확인이 필요하다.
+
+### 09:47 회차의 ICE4 전원 공급자
+
+부팅 대조본은 9370bbb0 커널에 334bc2dd의 MagMa PCE RD1 램디스크를 결합한 이미지다. 공급자 시험의 릴리스 이름은 `3.10.84-e470s-ice4-supply1`이다. SDC2와 BCMDHD는 이 시험에서 비활성이다.
+
+* r00과 r03 모두 삼성 원본은 BLSP1 QUP6의 I²C 주소 0x19에 FPGA를 기술한다. 셀 인덱스는 3이다. 확장 출력 뱅크는 별도의 7비트 주소 0x6c, 레지스터 0xfc에 있고 WLAN_EN은 비트 3이다. 2019년 LeeG 배포 커널에서 E470S용 32,216바이트 spiword_24m 원문을 찾았다. SHA-256은 `00c6bf9bcec581196b236cf92b4cc72e177eb45aa9182b4478fd5e29a2931a32`이다.
+* 원본에서 꺼진 참조 SPI는 GPIO53/54를 MOSI/MISO로 기술한다. E470S는 이 두 핀을 CDONE과 WLAN HOST_WAKE로 쓴다. 참조 eDP의 패널 인에이블 핀 GPIO58은 ICE4 RESET_N과 겹친다. 두 노드를 E470S에서 비활성화했다. 프레임버퍼와 DSI 패널은 이전 설정을 사용한다.
+* QUP는 I²C 어댑터 등록 전에만 SDA29/SCL30으로 FPGA를 프로그램한다. MMSS GP0 소스와 게이트를 I²C 자식의 clocks에서 얻는다. 24 MHz 설정과 소스·게이트 주파수 확인에 성공한 뒤에만 리셋·프로그래밍 핀을 구동한다. CDONE이 내려갔다가 전송 뒤 올라와야 완료로 처리한다. 이어서 두 핀을 기능 3으로 복귀시키고 10–12 ms를 기다린다. 이때까지 다른 I²C 클라이언트는 등록될 수 없다.
+* 최종 DT에서 두 GPIO의 공급자는 `qcom,msm-gpio`다. 요청과 해제는 `msm_gpiomux_get/put`을 거치며 저장된 핀 설정 유무에 따라 레지스터 쓰기가 달라진다. 이 버스는 두 핀을 어댑터 수명 동안 소유한다. 기존 QUP 런타임 PM에 다시 요청을 맡기면 중복 요청 실패 후 해제될 수 있다. 다른 QUP 버스는 기존 요청·해제를 유지한다.
+* 공급자는 0x6c에 별도 I²C 클라이언트를 등록하고 뱅크 읽기가 성공해야 regulator를 등록한다. 출력 변경마다 현재 값을 읽어 다른 비트를 보존한다. 쓰기 뒤 값을 확인하며, 실패 시 클럭을 정리한 뒤 현재 값을 다시 읽는다. 실패한 쓰기 값을 캐시하지 않는다. 실제 등록 성공 시 커널 로그는 `ICE4 ready, WLAN_EN bank readable`이다.
+* 다음 Wi-Fi 활성화 시험에는 SDHCI 가상 카드 감지 구현이 필요하다. 이 트리에서 `mmc_start_host()`가 즉시 재검색을 예약하고, MSM SDHCI의 broken-card-detection 설정은 감지 GPIO가 없으면 카드가 있다고 반환한다. SDC2의 status만 바꾸면 FPGA 준비와 WLAN_EN 성공, MMC 등록을 기다릴 수 없다. 실기기의 GP0 파형, CDONE, 출력 뱅크, 카드 열거, Wi-Fi 연결 및 검은 화면의 리셋 원인은 미검증이다.
+
+소스 회귀는 `python3 -B tools/testing/e470s/check_ice4.py --arm`으로 실행한다. ARMv7 모의 실행에는 arm-eabi 크로스 컴파일러와 Python unicorn이 필요하다. 패키징 후 `check_ice4_image.py`에는 LeeG M2.8-1.1 배포 boot.img, 이전 RD1 boot.img, 후보 boot.img와 커널 빌드 디렉터리를 순서대로 전달한다.
