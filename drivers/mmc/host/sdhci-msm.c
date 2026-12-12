@@ -1685,7 +1685,10 @@ struct sdhci_msm_pltfm_data *sdhci_msm_populate_pdata(struct device *dev,
 		goto out;
 	}
 
-	if (sdhci_msm_dt_parse_gpio_info(dev, pdata)) {
+	i = sdhci_msm_dt_parse_gpio_info(dev, pdata);
+	if (i == -EPROBE_DEFER)
+		return ERR_PTR(i);
+	if (i) {
 		dev_err(dev, "failed parsing gpio data\n");
 		goto out;
 	}
@@ -3267,11 +3270,13 @@ static int sdhci_msm_probe(struct platform_device *pdev)
 
 		msm_host->pdata = sdhci_msm_populate_pdata(&pdev->dev,
 							   msm_host);
-		if (!msm_host->pdata) {
+		if (IS_ERR_OR_NULL(msm_host->pdata)) {
+			ret = msm_host->pdata ? PTR_ERR(msm_host->pdata) : -EINVAL;
 			dev_err(&pdev->dev, "DT parsing error\n");
 			goto pltfm_free;
 		}
 	} else {
+		ret = -EINVAL;
 		dev_err(&pdev->dev, "No device tree node\n");
 		goto pltfm_free;
 	}
@@ -3280,7 +3285,8 @@ static int sdhci_msm_probe(struct platform_device *pdev)
 		if (!IS_ENABLED(CONFIG_E470S_SDIO_CD) ||
 		    !of_machine_is_compatible("samsung,jactivelteskt") ||
 		    of_alias_get_id(pdev->dev.of_node, "sdhc") != 2 ||
-		    msm_host->pdata->nonremovable || msm_host->pdata->nonhotplug ||
+		    !msm_host->pdata->pctrl_data || msm_host->pdata->nonremovable ||
+		    msm_host->pdata->nonhotplug ||
 		    of_find_property(pdev->dev.of_node, "cd-gpios", NULL)) {
 			ret = -EINVAL;
 			goto pltfm_free;
@@ -3371,6 +3377,7 @@ static int sdhci_msm_probe(struct platform_device *pdev)
 	core_memres = platform_get_resource_byname(pdev,
 				IORESOURCE_MEM, "core_mem");
 	if (!core_memres) {
+		ret = -ENODEV;
 		dev_err(&pdev->dev, "Failed to get iomem resource\n");
 		goto vreg_deinit;
 	}
@@ -3475,10 +3482,12 @@ static int sdhci_msm_probe(struct platform_device *pdev)
 	/* Setup PWRCTL irq */
 	msm_host->pwr_irq = platform_get_irq_byname(pdev, "pwr_irq");
 	if (msm_host->pwr_irq < 0) {
+		ret = msm_host->pwr_irq;
 		dev_err(&pdev->dev, "Failed to get pwr_irq by name (%d)\n",
 				msm_host->pwr_irq);
 		goto vreg_deinit;
 	}
+	init_completion(&msm_host->pwr_irq_completion);
 	ret = devm_request_threaded_irq(&pdev->dev, msm_host->pwr_irq, NULL,
 					sdhci_msm_pwr_irq, IRQF_ONESHOT,
 					dev_name(&pdev->dev), host);
@@ -3540,8 +3549,6 @@ static int sdhci_msm_probe(struct platform_device *pdev)
 	if (host->pm_qos_req_dma.type == PM_QOS_REQ_AFFINE_CORES)
 		host->cpu_affinity_mask = msm_host->pdata->cpu_affinity_mask;
 
-	init_completion(&msm_host->pwr_irq_completion);
-
 	if (gpio_is_valid(msm_host->pdata->status_gpio)) {
 		/*
 		 * Set up the card detect GPIO in active configuration before
@@ -3560,7 +3567,7 @@ static int sdhci_msm_probe(struct platform_device *pdev)
 		if (ret) {
 			dev_err(&pdev->dev, "%s: Failed to request card detection IRQ %d\n",
 					__func__, ret);
-			goto vreg_deinit;
+			goto free_pwr_irq;
 		}
 	}
 
@@ -3638,7 +3645,7 @@ static int sdhci_msm_probe(struct platform_device *pdev)
 	if (ret) {
 		pr_err("%s: %s: failed creating auto-cmd21 attr: %d\n",
 		       mmc_hostname(host->mmc), __func__, ret);
-		device_remove_file(&pdev->dev, &msm_host->auto_cmd21_attr);
+		/* This optional attribute has no teardown on a failed create. */
 	}
 
 	if (msm_host->pdata->mpm_sdiowakeup_int != -1) {
@@ -3677,6 +3684,8 @@ free_cd_gpio:
 		mmc_gpio_free_cd(msm_host->mmc);
 	if (sdhci_is_valid_gpio_wakeup_int(msm_host))
 		free_irq(msm_host->pdata->sdiowakeup_irq, host);
+free_pwr_irq:
+	devm_free_irq(&pdev->dev, msm_host->pwr_irq, host);
 vreg_deinit:
 	sdhci_msm_vreg_init(&pdev->dev, msm_host->pdata, false);
 bus_unregister:
