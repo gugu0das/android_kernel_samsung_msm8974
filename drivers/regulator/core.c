@@ -22,6 +22,7 @@
 #include <linux/err.h>
 #include <linux/mutex.h>
 #include <linux/suspend.h>
+#include <linux/interrupt.h>
 #include <linux/delay.h>
 #include <linux/gpio.h>
 #include <linux/of.h>
@@ -146,6 +147,33 @@ const char *__init e470s_proxy_snapshot(struct regulator *reg, unsigned int *use
 	if (!strcmp(name, "8841_s1_ao"))
 		return "S1";
 	return "OTHER";
+}
+
+/*
+ * The late proxy loop already serializes this single synchronous call.
+ * Keep both identities scoped to its lifetime. A racing task, an interrupt
+ * or a recursive disable of another supply must not produce S1 markers.
+ * Readers compare identities only and never dereference these pointers.
+ */
+static struct regulator_dev *s1_device;
+static struct task_struct *s1_owner;
+
+bool e470s_s1_tracing(struct regulator_dev *rdev)
+{
+	return rdev && ACCESS_ONCE(s1_device) == rdev &&
+		ACCESS_ONCE(s1_owner) == current && !in_interrupt();
+}
+
+int __init e470s_s1_disable(struct regulator *reg)
+{
+	int ret;
+
+	ACCESS_ONCE(s1_owner) = current;
+	ACCESS_ONCE(s1_device) = reg->rdev;
+	ret = regulator_disable(reg);
+	ACCESS_ONCE(s1_device) = NULL;
+	ACCESS_ONCE(s1_owner) = NULL;
+	return ret;
 }
 #endif
 
@@ -1795,7 +1823,11 @@ static int _regulator_disable(struct regulator_dev *rdev)
 
 		/* we are last user */
 		if (_regulator_can_change_status(rdev)) {
+			if (e470s_s1_tracing(rdev))
+				e470s_diag_step("P8_PROVIDER_IN", 0);
 			ret = _regulator_do_disable(rdev);
+			if (e470s_s1_tracing(rdev))
+				e470s_diag_step("P8_PROVIDER_RET", ret);
 			if (ret < 0) {
 				rdev_err(rdev, "failed to disable\n");
 				return ret;
@@ -1833,16 +1865,25 @@ static int _regulator_disable(struct regulator_dev *rdev)
 int regulator_disable(struct regulator *regulator)
 {
 	struct regulator_dev *rdev = regulator->rdev;
+	bool trace = e470s_s1_tracing(rdev);
 	int ret = 0;
 
 	if (regulator->always_on)
 		return 0;
 
+	if (trace)
+		e470s_diag_step("P8_CORE_LOCK_IN", 0);
 	mutex_lock(&rdev->mutex);
+	if (trace)
+		e470s_diag_step("P8_CORE_LOCKED", rdev->use_count);
 	ret = _regulator_disable(rdev);
+	if (trace)
+		e470s_diag_step("P8_CORE_RET", ret);
 	if (ret == 0)
 		regulator->enabled--;
 	mutex_unlock(&rdev->mutex);
+	if (trace)
+		e470s_diag_step("P8_CORE_UNLOCKED", 0);
 
 	if (ret == 0 && rdev->supply)
 		regulator_disable(rdev->supply);

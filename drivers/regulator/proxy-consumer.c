@@ -178,7 +178,12 @@ static __always_inline int regulator_proxy_consumer_remove(
 	if (consumer->enable) {
 		if (rail)
 			proxy_step(rail, "DIS_IN", 0);
-		rc = regulator_disable(consumer->reg);
+#ifdef CONFIG_E470S_BOOTDIAG
+		if (rail && !strcmp(rail, "S1"))
+			rc = e470s_s1_disable(consumer->reg);
+		else
+#endif
+			rc = regulator_disable(consumer->reg);
 		if (rail)
 			proxy_step(rail, "DIS_RET", rc);
 		if (rail) {

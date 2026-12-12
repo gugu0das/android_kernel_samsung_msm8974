@@ -15,9 +15,12 @@ enum e470s_stage {
 	E470S_PID1_MOUNT, E470S_STAGE_COUNT
 };
 struct regulator;
+struct regulator_dev;
 #ifdef CONFIG_E470S_BOOTDIAG
 const char *__init e470s_proxy_snapshot(struct regulator *reg, unsigned int *users);
-void __init e470s_diag_step(const char *name, int value);
+int __init e470s_s1_disable(struct regulator *reg);
+bool e470s_s1_tracing(struct regulator_dev *rdev);
+void e470s_diag_step(const char *name, int value);
 bool __init e470s_diag_slot(unsigned int slot, bool done, int rc);
 void __init e470s_diag_reserve(void);
 void __init e470s_diag_pre_irq(void);
@@ -29,6 +32,10 @@ static inline const char *e470s_proxy_snapshot(struct regulator *reg,
 {
 	*users = 0;
 	return NULL;
+}
+static inline bool e470s_s1_tracing(struct regulator_dev *rdev)
+{
+	return false;
 }
 static inline void e470s_diag_step(const char *name, int value) {}
 static inline bool e470s_diag_slot(unsigned int slot, bool done, int rc)

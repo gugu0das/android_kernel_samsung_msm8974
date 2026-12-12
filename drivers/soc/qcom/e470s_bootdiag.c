@@ -110,7 +110,7 @@ static bool append_locked(const char *line, unsigned int len)
  * Drop a sample on contention. Never wait for a failed CPU or log from
  * the secondary CPU startup code. No addresses or user strings here.
  */
-static bool __init boot_append(const char *line, unsigned int len)
+static bool boot_append(const char *line, unsigned int len)
 {
 	unsigned long flags;
 	bool ok;
@@ -122,7 +122,7 @@ static bool __init boot_append(const char *line, unsigned int len)
 	return ok;
 }
 
-void __init e470s_diag_step(const char *name, int value)
+void e470s_diag_step(const char *name, int value)
 {
 	char line[96];
 	unsigned int len;

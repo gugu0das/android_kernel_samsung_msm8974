@@ -16,6 +16,7 @@
 #include <linux/err.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
+#include <linux/e470s_bootdiag.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
@@ -423,13 +424,27 @@ static int rpm_vreg_send_request(struct rpm_regulator *regulator, u32 set)
 	struct msm_rpm_request *handle
 		= (set == RPM_SET_ACTIVE ? rpm_vreg->handle_active
 					: rpm_vreg->handle_sleep);
+	bool trace = e470s_s1_tracing(regulator->rdev);
+	bool active = set == RPM_SET_ACTIVE;
 	int rc;
+	u32 id;
 
+	if (trace)
+		e470s_diag_step(active ? "P8_A_SEND_IN" : "P8_S_SEND_IN",
+				rpm_vreg->allow_atomic);
 	if (rpm_vreg->allow_atomic)
-		rc = msm_rpm_wait_for_ack_noirq(msm_rpm_send_request_noirq(
-						  handle));
+		id = msm_rpm_send_request_noirq(handle);
 	else
-		rc = msm_rpm_wait_for_ack(msm_rpm_send_request(handle));
+		id = msm_rpm_send_request(handle);
+	/* Keep the original send/ack pairing even for zero or cached IDs. */
+	if (trace)
+		e470s_diag_step(active ? "P8_A_ACK_IN" : "P8_S_ACK_IN", id);
+	if (rpm_vreg->allow_atomic)
+		rc = msm_rpm_wait_for_ack_noirq(id);
+	else
+		rc = msm_rpm_wait_for_ack(id);
+	if (trace)
+		e470s_diag_step(active ? "P8_A_ACK_RET" : "P8_S_ACK_RET", rc);
 
 	if (rc)
 		vreg_err(regulator,
@@ -536,6 +551,14 @@ static int rpm_vreg_aggregate_requests(struct rpm_regulator *regulator)
 				break;
 			}
 		}
+	}
+
+	/* Aggregated software enables, not physical rail state. */
+	if (e470s_s1_tracing(regulator->rdev)) {
+		e470s_diag_step("P8_ACTIVE_EN",
+				param_active[RPM_REGULATOR_PARAM_ENABLE]);
+		e470s_diag_step("P8_SLEEP_EN",
+				param_sleep[RPM_REGULATOR_PARAM_ENABLE]);
 	}
 
 	/* Add KVPs to the active set RPM request if they have new values. */
@@ -669,8 +692,13 @@ static int rpm_vreg_disable(struct regulator_dev *rdev)
 	struct rpm_regulator *reg = rdev_get_drvdata(rdev);
 	int rc;
 	u32 prev_enable;
+	bool trace = e470s_s1_tracing(rdev);
 
+	if (trace)
+		e470s_diag_step("P8_RPM_LOCK_IN", reg->rpm_vreg->allow_atomic);
 	rpm_vreg_lock(reg->rpm_vreg);
+	if (trace)
+		e470s_diag_step("P8_RPM_LOCKED", 0);
 
 	if (likely(!reg->use_pin_ctrl_for_enable)) {
 		/* Disable using swen KVP. */
@@ -694,6 +722,8 @@ static int rpm_vreg_disable(struct regulator_dev *rdev)
 		}
 	}
 
+	if (trace)
+		e470s_diag_step("P8_AGG_RET", rc);
 	rpm_vreg_unlock(reg->rpm_vreg);
 
 	return rc;
