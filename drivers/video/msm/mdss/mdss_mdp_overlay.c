@@ -1349,6 +1349,7 @@ int mdss_mdp_overlay_start(struct msm_fb_data_type *mfd)
 {
 	int rc;
 	bool pm_held = false;
+	bool deferred;
 	struct mdss_overlay_private *mdp5_data = mfd_to_mdp5_data(mfd);
 	struct mdss_data_type *mdata = mdss_mdp_get_mdata();
 	struct mdss_mdp_ctl *ctl = mdp5_data->ctl;
@@ -1356,7 +1357,21 @@ int mdss_mdp_overlay_start(struct msm_fb_data_type *mfd)
 	if (!ctl)
 		return -ENODEV;
 
+	deferred = ctl->panel_data && ctl->panel_data->defer_splash_kickoff;
 	if (mdss_mdp_ctl_is_power_on(ctl)) {
+		/*
+		 * A failed JACTIVE stop leaves the old scanout reserved and
+		 * clears handoff. Retry only the stop, never the border fill.
+		 * Do not let the caller attach the IOMMU on another failure.
+		 */
+		if (deferred && mfd->panel_info->cont_splash_enabled &&
+		    !mdp5_data->handoff && !mfd->splash_info.iommu_dynamic_attached) {
+			mdss_mdp_clk_ctrl(MDP_BLOCK_POWER_ON);
+			rc = mdss_mdp_splash_cleanup(mfd, false);
+			mdss_mdp_clk_ctrl(MDP_BLOCK_POWER_OFF);
+			if (rc)
+				return rc;
+		}
 		if (!mdp5_data->mdata->batfet)
 			mdss_mdp_batfet_ctrl(mdp5_data->mdata, true);
 		mdss_mdp_release_splash_pipe(mfd);
@@ -1433,7 +1448,12 @@ int mdss_mdp_overlay_start(struct msm_fb_data_type *mfd)
 	}
 
 	rc = mdss_mdp_splash_cleanup(mfd, true);
-	if (!rc)
+	/*
+	 * JACTIVE propagates frame-wait and stop errors. The powered ctl
+	 * still owns the video context, notifier and PM vote. Keep it for
+	 * retry or overlay_off(), and report the original error to kickoff.
+	 */
+	if (!rc || deferred)
 		goto end;
 
 ctl_error:
