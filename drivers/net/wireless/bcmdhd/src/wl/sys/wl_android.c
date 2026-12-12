@@ -1953,6 +1953,13 @@ int wl_android_wifi_off(struct net_device *dev)
 		return -EINVAL;
 	}
 
+#ifdef CONFIG_E470S_BCMDHD
+	/* STOP runs under a live netdev. Removing its SDIO function from
+	 * this stack can wait for that same netdev. This module-only trial
+	 * supports cold teardown after dhd_bus_unregister(), not a live
+	 * off/on cycle without card-detect. */
+	return -EOPNOTSUPP;
+#endif
 	dhd_net_if_lock(dev);
 	if (g_wifi_on) {
 #if defined(BCMSDIO) || defined(BCMPCIE)

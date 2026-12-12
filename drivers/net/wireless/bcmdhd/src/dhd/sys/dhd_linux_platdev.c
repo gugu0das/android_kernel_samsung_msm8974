@@ -36,15 +36,16 @@
 #include <dhd_bus.h>
 #include <dhd_linux.h>
 #include <wl_android.h>
-#if defined(CONFIG_WIFI_CONTROL_FUNC)
+#if defined(CONFIG_WIFI_CONTROL_FUNC) || defined(CONFIG_E470S_BCMDHD)
 #include <linux/wlan_plat.h>
+#include <linux/of.h>
 #endif
 #ifdef CONFIG_DTS
 #include<linux/regulator/consumer.h>
 #include<linux/of_gpio.h>
 #endif /* CONFIG_DTS */
 
-#if !defined(CONFIG_WIFI_CONTROL_FUNC)
+#if !defined(CONFIG_WIFI_CONTROL_FUNC) && !defined(CONFIG_E470S_BCMDHD)
 struct wifi_platform_data {
 	int (*set_power)(int val);
 	int (*set_reset)(int val);
@@ -244,7 +245,11 @@ void *wifi_platform_get_country_code(wifi_adapter_info_t *adapter, char *ccode)
 
 	DHD_TRACE(("%s\n", __FUNCTION__));
 	if (plat_data->get_country_code) {
+#ifdef CONFIG_E470S_BCMDHD
+		return plat_data->get_country_code(ccode, 0);
+#else
 		return plat_data->get_country_code(ccode);
+#endif
 	}
 #endif /* (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 39)) */
 
@@ -255,6 +260,9 @@ static int wifi_plat_dev_drv_probe(struct platform_device *pdev)
 {
 	struct resource *resource;
 	wifi_adapter_info_t *adapter;
+#ifdef CONFIG_E470S_BCMDHD
+	const struct wifi_platform_data *data = pdev->dev.platform_data;
+#endif
 #ifdef CONFIG_DTS
 	int irq, gpio;
 #endif /* CONFIG_DTS */
@@ -301,7 +309,24 @@ static int wifi_plat_dev_drv_probe(struct platform_device *pdev)
 		IORESOURCE_IRQ_SHAREABLE;
 #endif /* CONFIG_DTS */
 
+#ifdef CONFIG_E470S_BCMDHD
+	/* Only the JACTIVE board device owns this IRQ and both callbacks. */
+	if (!pdev->dev.parent || !pdev->dev.parent->of_node ||
+	    !of_device_is_compatible(pdev->dev.parent->of_node,
+				     "samsung,e470s-bcm4335") ||
+	    !resource || !adapter->irq_num ||
+	    adapter->intr_flags != IRQF_TRIGGER_HIGH ||
+	    !data || !data->set_power || !data->set_carddetect) {
+		wifi_plat_dev_probe_ret = -EINVAL;
+		return wifi_plat_dev_probe_ret;
+	}
+#endif
 	wifi_plat_dev_probe_ret = dhd_wifi_platform_load();
+#ifdef CONFIG_E470S_BCMDHD
+	/* This one-shot driver cannot stay on the deferred probe list. */
+	if (wifi_plat_dev_probe_ret == -EPROBE_DEFER)
+		return -EAGAIN;
+#endif
 	return wifi_plat_dev_probe_ret;
 }
 
@@ -530,11 +555,48 @@ static struct platform_driver dhd_wifi_platform_dev_driver = {
 	}
 };
 
+#ifdef CONFIG_E470S_BCMDHD
+/* A missing board must fail before bus registration. The legacy discovery
+ * path can fall back to an adapter-less load and treats driver registration
+ * as successful when no device bound. Use one synchronous probe instead. */
+static int e470s_register_dhd(void)
+{
+	static wifi_adapter_info_t adapter;
+	static bcmdhd_wifi_platdata_t board = {
+		.num_adapters = 1,
+		.adapters = &adapter,
+	};
+	int ret;
+
+	if (!of_machine_is_compatible("samsung,jactivelteskt") || cfg_multichip)
+		return -ENODEV;
+	if (dhd_wifi_platdata)
+		return -EBUSY;
+
+	memset(&adapter, 0, sizeof(adapter));
+	adapter.name = "JACTIVE BCM4335";
+	adapter.bus_type = adapter.bus_num = adapter.slot_num = -1;
+	dhd_wifi_platdata = &board;
+	wifi_plat_dev_probe_ret = 0;
+	is_power_on = FALSE;
+	ret = platform_driver_probe(&wifi_platform_dev_driver, wifi_plat_dev_drv_probe);
+	if (ret) {
+		dhd_wifi_platdata = NULL;
+		if (wifi_plat_dev_probe_ret)
+			return wifi_plat_dev_probe_ret;
+	}
+	return ret;
+}
+#endif
+
 int dhd_wifi_platform_register_drv(void)
 {
 	int err = 0;
 	struct device *dev;
 
+#ifdef CONFIG_E470S_BCMDHD
+	return e470s_register_dhd();
+#endif
 	/* register Broadcom wifi platform data driver if multi-chip is enabled,
 	 * otherwise use Android style wifi platform data (aka wifi control function)
 	 * if it exists
@@ -658,6 +720,13 @@ static int dhd_wifi_platform_load_pcie(void)
 
 void dhd_wifi_platform_unregister_drv(void)
 {
+#ifdef CONFIG_E470S_BCMDHD
+	if (dhd_wifi_platdata) {
+		platform_driver_unregister(&wifi_platform_dev_driver);
+		dhd_wifi_platdata = NULL;
+	}
+	return;
+#endif
 	if (cfg_multichip)
 		platform_driver_unregister(&dhd_wifi_platform_dev_driver);
 	else
