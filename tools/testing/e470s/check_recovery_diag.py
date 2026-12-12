@@ -105,6 +105,7 @@ int main(int argc,char **argv){
     reset();setup();ids[1]=ids[4]=3;
     memcpy(buffer+4096,&marker,4);memcpy(buffer+4100,&pos,4);
     e470s_diag_reserve();e470s_diag_init();assert(ring && claimed);
+    e470s_diag_mark(E470S_DSI_HOST,-12);e470s_diag_mark(E470S_DSI_HOST,0);
     e470s_diag_mark(E470S_PANEL,1); e470s_diag_mark(E470S_PANEL,1);
     e470s_diag_mark(E470S_SPLASH_WAIT,-110);e470s_diag_mark(E470S_SPLASH_WAIT,0);
     e470s_diag_mark(E470S_INIT_TRY,0);e470s_diag_mark(E470S_INIT_EXEC,0);
@@ -194,6 +195,7 @@ def main():
             else:
                 assert snap.count(b'PANEL_REGISTER')==1 and snap.count(b'MOUNT_DATA')==2
                 assert snap.count(b'PANIC_NOTIFY')==1 and snap.count(b'SPLASH_WAIT')==2
+                assert snap.count(b'DSI_HOST')==2 and snap.index(b'DSI_HOST') < snap.index(b'PANEL_REGISTER')
                 assert snap.index(b'BEGIN') < snap.index(b'INIT_EXEC')
         assert recovered(kernel,b'BAD!'+raw[4:],True)==b''
     print('PASS recorder guards, IRQ-safe notification, bounds, per-stage deduplication, wrap and cursor saturation')

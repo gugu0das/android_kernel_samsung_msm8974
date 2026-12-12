@@ -1106,3 +1106,16 @@ sdio_functions = [
 check("BCM SDIO notifier ownership, adapter startup, retries, deferral and rollback",
       sdio_shim, [(bcmdhd + path, fn) for path, names in sdio_functions for fn in names],
       sdio_test, arm_display=True)
+
+# Keep the production queue's static initializers in the executable fixture.
+dsi_host = "drivers/video/msm/mdss/mdss_dsi_host.c"
+source = (ROOT / dsi_host).read_text()
+worker = function(dsi_host, "dsi_event_thread")
+assert "init_waitqueue_head" not in worker and "spin_lock_init" not in worker
+definitions = source[source.index("#define DSI_EVENT_Q_MAX"):source.index("static int dsi_start_event_thread")]
+before, after = Path(__file__).with_name("dsi_host_test.c").read_text().split("/* PRODUCTION FUNCTIONS */")
+check("DSI host: three DMA failures, worker and IRQ registration failure, retry, early IRQ and two controllers",
+      before + definitions + "\nstatic struct task_struct *kthread_run(int (*)(void *), void *, const char *);",
+      [("drivers/video/msm/mdss/mdss_dsi_cmd.c", "mdss_dsi_buf_alloc")] +
+      [(dsi_host, f) for f in ("dsi_start_event_thread", "dsi_free_cmd_buf", "mdss_dsi_ctrl_init", "dsi_send_events")],
+      after, arm_display=True)
