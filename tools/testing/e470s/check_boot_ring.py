@@ -33,6 +33,8 @@ for key in ('build', 'boot', 'rollback', 'recovery', 'logkit', 'previous', 'rece
 parser.add_argument('--normal-log', type=Path,
                     help='directory with the checksum-paired 170534-byte capture')
 parser.add_argument('--boot4-log', type=Path, help='checksum-paired 16408-byte capture')
+parser.add_argument('--boot5-log', type=Path, help='checksum-paired 31274-byte capture')
+parser.add_argument('--slot-table', type=Path, help='output for BOOT6 link-order TSV')
 parser.add_argument('--leeg-build', type=Path, help='matching 5cc10ab0 build for --boot4-log')
 parser.add_argument('--expect-page-gap', action='store_true',
                     help='only for the unaligned local 90885109 control')
@@ -42,8 +44,9 @@ opt = parser.parse_args()
 out = opt.build
 release = (out/'include/config/kernel.release').read_bytes().strip()
 assert release in (b'3.10.84-e470s-dsi-boot2', b'3.10.84-e470s-dsi-boot3', b'3.10.84-e470s-dsi-boot4',
-                   b'3.10.84-e470s-dsi-boot5')
-gap=not release.endswith(b'boot5') or opt.expect_page_gap
+                   b'3.10.84-e470s-dsi-boot5', b'3.10.84-e470s-dsi-boot6')
+slots=release.endswith(b'boot6')
+gap=not release.endswith((b'boot5',b'boot6')) or opt.expect_page_gap
 envelope=0x101000 if gap else 0x200000
 recent=receive(opt.recent,'a413986e022b6e0456f24d9d89e2ec7dab471b8ccfc3711533f8d54a1f8d8446')
 prior=receive(opt.previous,'2ba67044a4d068573a79e7eb702fd967dc4e9441b9161560d6c451de63054b71')
@@ -166,6 +169,8 @@ class Arm:
         for name in ('__arm_ioremap','__arm_iounmap','uncached_logk','_raw_spin_lock_irqsave',
                      '_raw_spin_unlock_irqrestore','atomic_notifier_chain_register','printk','panic','__stack_chk_fail'):
             self.hooks[self.sym[name]]=name
+        if slots and not self.legacy:
+            self.hooks[self.sym['_raw_spin_trylock']]='_raw_spin_trylock'
         if self.legacy:
             for name in ('sec_getlog_supply_kloginfo','__kmalloc'):
                 self.hooks[self.sym[name]]=name
@@ -183,6 +188,8 @@ class Arm:
         name=self.hooks[pc]
         self.calls[name]+=1
         ret=0
+        if name=='_raw_spin_trylock':
+            ret=int(self.fail!='busy')
         if name=='printk':
             addr=u.reg_read(UC_ARM_REG_R0)
             fmt=bytes(u.mem_read(addr,112)).split(b'\0')[0]
@@ -283,6 +290,8 @@ def run(name, args=PASSARGS, dt=ref, start=0, magic=MAGIC, fail=None, conflict=N
     assert bytes(a.arm.mem_read(RING+8+SIZE,len(sentinel)))==sentinel
     cursor=struct.unpack_from('<I',raw,4)[0]
     expected=b'\nE470D1 %s id=%08x BEGIN rc=0\n'%(release,start)
+    if slots:
+        expected+=b'\nE470D1 %s id=%08x PANIC_REG rc=0\n'%(release,start)
     if success:
         assert cursor==start+len(expected)
         assert (raw[8:]*2)[start%SIZE:start%SIZE+len(expected)]==expected
@@ -335,7 +344,7 @@ def readcase(name,raw,want):
 def make_ring(data,pos=None,tail=b''):
     return struct.pack('<II',MAGIC,len(data) if pos is None else pos)+(data+tail).ljust(SIZE,b'\0')
 marker=first[8:8+struct.unpack_from('<I',first,4)[0]]
-assert marker.endswith(b'BEGIN rc=0\n')
+assert marker.endswith(b'PANIC_REG rc=0\n' if slots else b'BEGIN rc=0\n')
 readcase('LK only',make_ring(recent),recent)
 readcase('BEGIN before LK',make_ring(marker+recent),marker+recent)
 readcase('old marker beyond reset cursor',make_ring(recent,tail=marker),recent)
@@ -573,7 +582,7 @@ def linked_checkpoints(a,check):
 
 def check_trace(args,field,cut):
     trace='e470s_diag_pre_irq' in symbols
-    assert trace==release.endswith(b'boot5')
+    assert trace==release.endswith((b'boot5',b'boot6'))
     # Counterfactual, in memory only. No log arguments means no RAM exclusion.
     check_paging(Arm(None,None),ref,header,rd,1024,unclaimed=True)
     for key,dt in trees.items():
@@ -590,6 +599,8 @@ def check_trace(args,field,cut):
         def check(label):
             nonlocal seen
             seen+=b'\nE470D1 %s id=%08x %s rc=0\n'%(release,cut,label)
+            if slots and label==b'BEGIN':
+                seen+=b'\nE470D1 %s id=%08x PANIC_REG rc=0\n'%(release,cut)
             want=field[:cut]+seen
             assert a.arm.mem_read(RING,8+len(want))==struct.pack('<II',MAGIC,len(want))+want
             assert a.arm.mem_read(RING+8+SIZE,len(guard))==guard
@@ -658,3 +669,10 @@ if opt.boot4_log:
     if opt.leeg_build:
         check_leeg(cmd,capture)
     check_trace(cmd,capture,len(b''.join(lines[:193])))
+
+if opt.boot5_log:
+    from check_boot6 import check
+    assert slots
+    capture=receive(opt.boot5_log,'adb50db02156196e433694d6515e1c6a8f612f57a5bfcdd92ea21fc1fc763bb7')
+    check(Arm, trees, symbols, word, out, capture, opt.slot_table, RING, SIZE,
+          make_ring, lambda raw: recovered(recovery, raw))

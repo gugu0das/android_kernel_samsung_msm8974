@@ -30,6 +30,8 @@ typedef uint32_t u32, __be32; typedef uint8_t u8;
 #define SECTION_SIZE (1UL << 20)
 #define ALIGN(x,a) (((x)+(a)-1)&~((a)-1))
 #define U32_MAX UINT32_MAX
+#define BITS_PER_LONG 32
+#define BUILD_BUG_ON(x) _Static_assert(!(x), "stage out of range")
 #define UTS_RELEASE "3.10.84-e470s-test"
 #define DEFINE_RAW_SPINLOCK(n) int n
 #define early_param(n,f)
@@ -50,7 +52,7 @@ static int have_board=1,length=24,memory=1,conflict,resfail,rmfail,nomap,locks,a
 static u32 ids[]={0x7e015201,0,0,0xb8015201,0,0};
 struct notifier_block {int (*notifier_call)(struct notifier_block *,unsigned long,void *);};
 static int panic_notifier_list;
-#define atomic_notifier_chain_register(h,n) ((void)(h),(void)(n))
+#define atomic_notifier_chain_register(h,n) ((void)(h),(void)(n),0)
 static int of_get_flat_dt_root(void){return 0;}
 static int of_flat_dt_is_compatible(int r,const char *s){return !r && have_board && !strcmp(s,"samsung,jactivelteskt");}
 static void *of_get_flat_dt_prop(int r,const char *s,int *len){*len=length;return ids;}
@@ -106,6 +108,25 @@ int main(int argc,char **argv){
     reset();setup();ids[1]=ids[4]=3;
     memcpy(buffer+4096,&marker,4);memcpy(buffer+4100,&pos,4);
     e470s_diag_reserve();e470s_diag_init();assert(ring && claimed);
+    u32 before=readl_relaxed(ring+4);
+    locks=1;
+    e470s_diag_mark(E470S_PANIC_ENTER,0);
+    e470s_diag_step("BUSY",0);
+    assert(!e470s_diag_slot(24,false,0));
+    locks=0;
+    assert(!e470s_diag_slot(0,false,0) && !e470s_diag_slot(1025,false,0));
+    assert(readl_relaxed(ring+4)==before);
+    for(i=1;i<=1024;i++){
+        assert(e470s_diag_slot(i,false,0)==(pos!=UINT32_MAX));
+        assert(e470s_diag_slot(i,true,INT_MIN)==(pos!=UINT32_MAX));
+    }
+    assert(readl_relaxed(ring+4)-before<=25*1024);
+    e470s_diag_step("CPU_UP_RET",-110);
+    e470s_diag_mark(E470S_MDP_TRY,0);
+    e470s_diag_mark(E470S_MDP_DEFER,-517);
+    e470s_diag_mark(E470S_MDP_RET,-22);
+    e470s_diag_mark(E470S_MDP_RET,0);
+    e470s_diag_mark(E470S_PANIC_ENTER,0);
     e470s_diag_mark(E470S_DSI_HOST,-12);e470s_diag_mark(E470S_DSI_HOST,0);
     e470s_diag_mark(E470S_PANEL,1); e470s_diag_mark(E470S_PANEL,1);
     e470s_diag_mark(E470S_SPLASH_WAIT,-110);e470s_diag_mark(E470S_SPLASH_WAIT,0);
@@ -197,7 +218,11 @@ def main():
                 assert snap.count(b'PANEL_REGISTER')==1 and snap.count(b'MOUNT_DATA')==2
                 assert snap.count(b'PANIC_NOTIFY')==1 and snap.count(b'SPLASH_WAIT')==2
                 assert snap.count(b'DSI_HOST')==2 and snap.index(b'DSI_HOST') < snap.index(b'PANEL_REGISTER')
-                assert snap.index(b'BEGIN') < snap.index(b'INIT_EXEC')
+                assert snap.index(b'BEGIN') < snap.index(b'PANIC_REG') < snap.index(b'INIT_EXEC')
+                assert b'+001\n-001=-2147483648\n' in snap and b'+400\n-400=-2147483648\n' in snap
+                assert b'BUSY' not in snap and b'CPU_UP_RET rc=-110' in snap
+                assert snap.count(b'MDP_RET')==2 and snap.count(b'MDP_DEFER')==1
+                assert snap.count(b'PANIC_ENTER')==1
         assert recovered(kernel,b'BAD!'+raw[4:],True)==b''
     print('PASS recorder guards, IRQ-safe notification, bounds, per-stage deduplication, wrap and cursor saturation')
     print('PASS supplied TWRP ARM reader: magic and real 512 KiB cap/copy loop; five position cases, invalid magic')
