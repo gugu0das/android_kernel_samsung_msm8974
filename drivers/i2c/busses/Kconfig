@@ -516,6 +516,13 @@ config I2C_QUP
 	  If you say yes to this option, support will be included for the
 	  built-in I2C interface on the MSM family processors.
 
+config E470S_ICE4
+	bool "JACTIVE ICE4 WLAN enable provider"
+	depends on ARCH_MSM8974 && I2C_QUP=y && OF && REGULATOR && PINCTRL
+	help
+	  Program the E470S board FPGA before QUP registers its I2C adapter.
+	  Expose its WLAN enable output only after reading the output bank.
+
 config I2C_MSM_V2
 	tristate "I2C_MSM_V2"
 	depends on ARCH_MSM

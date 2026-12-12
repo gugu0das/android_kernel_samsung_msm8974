@@ -405,3 +405,67 @@
 &mdss_edp {
 	status = "disabled";
 };
+
+&soc {
+	i2c@f9928000 {
+		pinctrl-names = "ice4-program", "ice4-i2c";
+		pinctrl-0 = <&ice4_serial_gpio &ice4_gp0_pin &ice4_control_pins>;
+		pinctrl-1 = <&ice4_serial_qup &ice4_gp0_pin &ice4_control_pins>;
+
+		ice4@19 {
+			compatible = "samsung,e470s-ice4";
+			reg = <0x19>;
+			clocks = <&clock_mmss clk_mmss_gp0_clk_src>,
+				 <&clock_mmss clk_camss_gp0_clk>;
+			clock-names = "source", "gate";
+			samsung,creset-gpios = <&msmgpio 57 0>;
+			samsung,reset-gpios = <&msmgpio 58 0>;
+			samsung,cdone-gpios = <&msmgpio 53 0>;
+			samsung,irda-wake-gpios = <&pm8941_gpios 4 0>;
+			regulator-name = "e470s-wlan-en";
+		};
+	};
+};
+
+&tlmm_pinmux {
+	ice4-serial-gpio {
+		qcom,pins = <&gp 29>, <&gp 30>;
+		qcom,num-grp-pins = <2>;
+		qcom,pin-func = <0>;
+		label = "ice4-serial-gpio";
+		ice4_serial_gpio: program {
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+	ice4-serial-qup {
+		qcom,pins = <&gp 29>, <&gp 30>;
+		qcom,num-grp-pins = <2>;
+		qcom,pin-func = <3>;
+		label = "ice4-serial-qup";
+		ice4_serial_qup: i2c {
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+	ice4-clock {
+		qcom,pins = <&gp 26>;
+		qcom,num-grp-pins = <1>;
+		qcom,pin-func = <6>;
+		label = "ice4-clock";
+		ice4_gp0_pin: gp0 {
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+	};
+	ice4-control {
+		qcom,pins = <&gp 53>, <&gp 57>, <&gp 58>;
+		qcom,num-grp-pins = <3>;
+		qcom,pin-func = <0>;
+		label = "ice4-control";
+		ice4_control_pins: gpio {
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+};

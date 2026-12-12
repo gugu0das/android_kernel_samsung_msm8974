@@ -23,6 +23,7 @@
 #include <linux/init.h>
 #include <linux/i2c.h>
 #include <linux/i2c/i2c-qup.h>
+#include "i2c-e470s-ice4.h"
 #include <linux/interrupt.h>
 #include <linux/platform_device.h>
 #include <linux/delay.h>
@@ -197,6 +198,7 @@ struct qup_i2c_dev {
 	struct mutex                 mlock;
 	void                         *complete;
 	int                          i2c_gpios[ARRAY_SIZE(i2c_rsrcs)];
+	bool                         bus_pins_owned;
 	struct qup_i2c_clk_path_vote clk_path_vote;
 };
 
@@ -494,6 +496,9 @@ static int i2c_qup_gpio_request(struct qup_i2c_dev *dev)
 	int i;
 	int result = 0;
 
+	if (dev->bus_pins_owned)
+		return 0;
+
 	for (i = 0; i < ARRAY_SIZE(i2c_rsrcs); ++i) {
 		if (dev->i2c_gpios[i] >= 0) {
 			result = gpio_request(dev->i2c_gpios[i], i2c_rsrcs[i]);
@@ -518,6 +523,9 @@ error:
 static void i2c_qup_gpio_free(struct qup_i2c_dev *dev)
 {
 	int i;
+
+	if (dev->bus_pins_owned)
+		return;
 
 	for (i = 0; i < ARRAY_SIZE(i2c_rsrcs); ++i) {
 		if (dev->i2c_gpios[i] >= 0)
@@ -1436,6 +1444,7 @@ qup_i2c_probe(struct platform_device *pdev)
 	int  ret = 0;
 	int  i;
 	int  dt_gpios[I2C_GPIOS_DT_CNT];
+	bool bus_pins_owned = false;
 	bool use_device_tree = pdev->dev.of_node;
 	struct msm_i2c_platform_data *pdata;
 
@@ -1450,6 +1459,12 @@ qup_i2c_probe(struct platform_device *pdev)
 		ret = msm_i2c_rsrcs_dt_to_pdata_map(pdev, pdata, dt_gpios);
 		if (ret)
 			goto get_res_failed;
+
+		/* Before exposing this adapter, the JACTIVE FPGA temporarily
+		 * uses SDA/SCL as programming pins. No transfer can race it. */
+		ret = e470s_ice4_prepare_bus(&pdev->dev, &bus_pins_owned);
+		if (ret)
+			return ret;
 	} else
 		pdata = pdev->dev.platform_data;
 
@@ -1554,6 +1569,7 @@ blsp_core_init:
 		dev->num_irqs = 1;
 	dev->clk = clk;
 	dev->pclk = pclk;
+	dev->bus_pins_owned = bus_pins_owned;
 	dev->base = ioremap(qup_mem->start, resource_size(qup_mem));
 	if (!dev->base) {
 		ret = -ENOMEM;
