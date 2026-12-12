@@ -4279,6 +4279,8 @@ static int wcd9xxx_setup_jack_detect_irq(struct wcd9xxx_mbhc *mbhc)
 		if (ret)
 			pr_err("%s: Failed to request insert detect irq %d\n",
 				__func__, mbhc->intr_ids->hs_jack_switch);
+		else
+			mbhc->jack_switch_irq_requested = true;
 	}
 
 	return ret;
@@ -5623,7 +5625,12 @@ void wcd9xxx_mbhc_deinit(struct wcd9xxx_mbhc *mbhc)
 	wcd9xxx_free_irq(core_res, mbhc->intr_ids->dce_est_complete, mbhc);
 	wcd9xxx_free_irq(core_res, mbhc->intr_ids->poll_plug_rem, mbhc);
 	wcd9xxx_free_irq(core_res, mbhc->intr_ids->insertion, mbhc);
-	wcd9xxx_free_irq(core_res, mbhc->intr_ids->hs_jack_switch, mbhc);
+	/* Codec probe can run without starting the jack detector. */
+	if (mbhc->jack_switch_irq_requested) {
+		wcd9xxx_free_irq(core_res, mbhc->intr_ids->hs_jack_switch,
+				 mbhc);
+		mbhc->jack_switch_irq_requested = false;
+	}
 	wcd9xxx_free_irq(core_res, mbhc->intr_ids->hph_left_ocp, mbhc);
 	wcd9xxx_free_irq(core_res, mbhc->intr_ids->hph_right_ocp, mbhc);
 

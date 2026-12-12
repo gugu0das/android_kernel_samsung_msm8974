@@ -363,6 +363,7 @@ struct wcd9xxx_mbhc {
 
 	bool lpi_enabled; /* low power insertion detection */
 	bool in_swch_irq_handler;
+	bool jack_switch_irq_requested;
 
 	struct wcd9xxx_resmgr *resmgr;
 	struct snd_soc_codec *codec;
