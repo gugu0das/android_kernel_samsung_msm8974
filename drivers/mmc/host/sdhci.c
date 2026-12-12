@@ -271,11 +271,20 @@ static void sdhci_mask_irqs(struct sdhci_host *host, u32 irqs)
 	sdhci_clear_set_irqs(host, irqs, 0);
 }
 
+/* Called under the host spinlock on some paths. Virtual slots only sample
+ * an atomic value here; their board driver owns the sleeping power sequence. */
+static int sdhci_slot_cd(struct sdhci_host *host)
+{
+	if (host->virtual_cd)
+		return atomic_read(host->virtual_cd);
+	return mmc_gpio_get_cd(host->mmc);
+}
+
 static void sdhci_set_card_detection(struct sdhci_host *host, bool enable)
 {
 	u32 present, irqs;
 
-	if ((host->quirks & SDHCI_QUIRK_BROKEN_CARD_DETECTION) ||
+	if (host->virtual_cd || (host->quirks & SDHCI_QUIRK_BROKEN_CARD_DETECTION) ||
 	    (host->mmc->caps & MMC_CAP_NONREMOVABLE))
 		return;
 
@@ -1866,7 +1875,7 @@ static void sdhci_request(struct mmc_host *mmc, struct mmc_request *mrq)
 	 *     zero: cd-gpio is used, and card is removed
 	 *     one: cd-gpio is used, and card is present
 	 */
-	present = mmc_gpio_get_cd(host->mmc);
+	present = sdhci_slot_cd(host);
 	if (present < 0) {
 		/* If polling, assume that the card is always present. */
 		if (host->quirks & SDHCI_QUIRK_BROKEN_CARD_DETECTION)
@@ -2273,7 +2282,7 @@ static void sdhci_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 
 static int sdhci_do_get_cd(struct sdhci_host *host)
 {
-	int gpio_cd = mmc_gpio_get_cd(host->mmc);
+	int gpio_cd = sdhci_slot_cd(host);
 
 	if (host->flags & SDHCI_DEVICE_DEAD)
 		return 0;
@@ -3384,6 +3393,15 @@ again:
 	DBG("*** %s got interrupt: 0x%08x\n",
 		mmc_hostname(host->mmc), intmask);
 
+	/* Only the board can signal mechanical presence on a virtual slot.
+	 * Acknowledge stray native edges without disturbing SDIO function IRQs. */
+	if (host->virtual_cd && (intmask & (SDHCI_INT_CARD_INSERT | SDHCI_INT_CARD_REMOVE))) {
+		u32 edges = intmask & (SDHCI_INT_CARD_INSERT | SDHCI_INT_CARD_REMOVE);
+
+		sdhci_mask_irqs(host, SDHCI_INT_CARD_INSERT | SDHCI_INT_CARD_REMOVE);
+		sdhci_writel(host, edges, SDHCI_INT_STATUS);
+		intmask &= ~edges;
+	}
 	if (intmask & (SDHCI_INT_CARD_INSERT | SDHCI_INT_CARD_REMOVE)) {
 		u32 present = sdhci_readl(host, SDHCI_PRESENT_STATE) &
 			      SDHCI_CARD_PRESENT;
@@ -3742,6 +3760,30 @@ static int sdhci_is_adma2_64bit(struct sdhci_host *host)
 }
 #endif
 
+static void sdhci_release_buffers_and_supplies(struct sdhci_host *host)
+{
+	if (host->vmmc) {
+		if (host->mmc->regulator_enabled)
+			mmc_regulator_set_ocr(host->mmc, host->vmmc, 0);
+		regulator_put(host->vmmc);
+	}
+
+	if (host->vqmmc) {
+		regulator_disable(host->vqmmc);
+		regulator_put(host->vqmmc);
+	}
+
+	if (host->adma_desc)
+		dma_free_coherent(mmc_dev(host->mmc), host->adma_desc_sz,
+				  host->adma_desc, host->adma_addr);
+	if (host->align_buffer)
+		dma_free_coherent(mmc_dev(host->mmc), host->align_buf_sz,
+				  host->align_buffer, host->align_addr);
+
+	host->adma_desc = NULL;
+	host->align_buffer = NULL;
+}
+
 int sdhci_add_host(struct sdhci_host *host)
 {
 	struct mmc_host *mmc;
@@ -4010,7 +4052,7 @@ int sdhci_add_host(struct sdhci_host *host)
 	 */
 	if ((host->quirks & SDHCI_QUIRK_BROKEN_CARD_DETECTION) &&
 	    !(host->mmc->caps & MMC_CAP_NONREMOVABLE) &&
-	    (mmc_gpio_get_cd(host->mmc) < 0) &&
+	    (sdhci_slot_cd(host) < 0) &&
 	    !(host->mmc->caps2 & MMC_CAP2_NONHOTPLUG))
 		mmc->caps |= MMC_CAP_NEEDS_POLL;
 	/* If vqmmc regulator and no 1.8V signalling, then there's no UHS */
@@ -4031,6 +4073,7 @@ int sdhci_add_host(struct sdhci_host *host)
 		if (ret) {
 			pr_warn("%s: Failed to enable vqmmc regulator: %d\n",
 				mmc_hostname(mmc), ret);
+			regulator_put(host->vqmmc);
 			host->vqmmc = NULL;
 		}
 	}
@@ -4332,19 +4375,30 @@ int sdhci_add_host(struct sdhci_host *host)
 
 	sdhci_enable_card_detection(host);
 
-	mmc_add_host(mmc);
-	return 0;
+	ret = mmc_add_host(mmc);
+	if (!ret)
+		return 0;
 
+	sdhci_disable_card_detection(host);
+	if (host->cpu_dma_latency_us) {
+		device_remove_file(mmc_dev(mmc), &host->pm_qos_tout);
+		pm_qos_remove_request(&host->pm_qos_req_dma);
+	}
 #ifdef SDHCI_USE_LEDS_CLASS
+	led_classdev_unregister(&host->led);
 reset:
+#endif
 	sdhci_reset(host, SDHCI_RESET_ALL);
 	sdhci_mask_irqs(host, SDHCI_INT_ALL_MASK);
 	free_irq(host->irq, host);
-#endif
+	del_timer_sync(&host->timer);
 untasklet:
 	tasklet_kill(&host->card_tasklet);
 	tasklet_kill(&host->finish_tasklet);
-
+#ifdef CONFIG_LGE_MMC_CQ_ENABLE
+	tasklet_kill(&host->finish_async_data_tasklet);
+#endif
+	sdhci_release_buffers_and_supplies(host);
 	return ret;
 }
 
@@ -4373,8 +4427,10 @@ void sdhci_remove_host(struct sdhci_host *host, int dead)
 	sdhci_update_power_policy(host, SDHCI_POWER_SAVE_MODE);
 	sdhci_disable_card_detection(host);
 
-	if (host->cpu_dma_latency_us)
+	if (host->cpu_dma_latency_us) {
+		device_remove_file(mmc_dev(host->mmc), &host->pm_qos_tout);
 		pm_qos_remove_request(&host->pm_qos_req_dma);
+	}
 	mmc_remove_host(host->mmc);
 
 #ifdef SDHCI_USE_LEDS_CLASS
@@ -4392,25 +4448,7 @@ void sdhci_remove_host(struct sdhci_host *host, int dead)
 	tasklet_kill(&host->card_tasklet);
 	tasklet_kill(&host->finish_tasklet);
 
-	if (host->vmmc) {
-		regulator_disable(host->vmmc);
-		regulator_put(host->vmmc);
-	}
-
-	if (host->vqmmc) {
-		regulator_disable(host->vqmmc);
-		regulator_put(host->vqmmc);
-	}
-
-	if (host->adma_desc)
-		dma_free_coherent(mmc_dev(host->mmc), host->adma_desc_sz,
-				  host->adma_desc, host->adma_addr);
-	if (host->align_buffer)
-		dma_free_coherent(mmc_dev(host->mmc), host->align_buf_sz,
-				  host->align_buffer, host->align_addr);
-
-	host->adma_desc = NULL;
-	host->align_buffer = NULL;
+	sdhci_release_buffers_and_supplies(host);
 }
 
 EXPORT_SYMBOL_GPL(sdhci_remove_host);

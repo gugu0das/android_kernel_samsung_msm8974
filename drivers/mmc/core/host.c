@@ -923,8 +923,11 @@ int mmc_add_host(struct mmc_host *host)
 		pm_runtime_enable(&host->class_dev);
 
 	err = device_add(&host->class_dev);
-	if (err)
+	if (err) {
+		if (pm_runtime_enabled(&host->class_dev))
+			pm_runtime_disable(&host->class_dev);
 		return err;
+	}
 
 	device_enable_async_suspend(&host->class_dev);
 #if defined(CONFIG_BCMDHD) || defined (CONFIG_BCMDHD_MODULE)
