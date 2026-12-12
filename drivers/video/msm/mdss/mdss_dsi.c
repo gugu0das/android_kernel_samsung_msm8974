@@ -2221,7 +2221,13 @@ int dsi_panel_device_register(struct device_node *pan_node,
 	if (ctrl_pdata->bklt_ctrl == BL_PWM)
 		mdss_dsi_panel_pwm_cfg(ctrl_pdata);
 
-	mdss_dsi_ctrl_init(&ctrl_pdev->dev, ctrl_pdata);
+	rc = mdss_dsi_ctrl_init(&ctrl_pdev->dev, ctrl_pdata);
+	if (ctrl_pdata->jactive_pwm)
+		e470s_diag_mark(E470S_DSI_HOST, rc);
+	if (rc) {
+		dev_err(&ctrl_pdev->dev, "DSI host initialization failed: %d\n", rc);
+		return rc;
+	}
 
 	ctrl_pdata->dsi_irq_line = of_property_read_bool(
 				ctrl_pdev->dev.of_node, "qcom,dsi-irq-line");

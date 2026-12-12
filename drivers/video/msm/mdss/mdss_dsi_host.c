@@ -52,7 +52,7 @@ struct mdss_hw mdss_dsi1_hw = {
 #define DSI_BTA_EVENT_TIMEOUT (HZ / 10)
 
 /* Mutex common for both the controllers */
-static struct mutex dsi_mtx;
+static DEFINE_MUTEX(dsi_mtx);
 
 /* event */
 struct dsi_event_q {
@@ -62,7 +62,7 @@ struct dsi_event_q {
 };
 
 struct mdss_dsi_event {
-	int inited;
+	bool started;
 	wait_queue_head_t event_q;
 	u32 event_pndx;
 	u32 event_gndx;
@@ -70,34 +70,42 @@ struct mdss_dsi_event {
 	spinlock_t event_lock;
 };
 
-static struct mdss_dsi_event dsi_event;
+static struct mdss_dsi_event dsi_event = {
+	.event_q = __WAIT_QUEUE_HEAD_INITIALIZER(dsi_event.event_q),
+	.event_lock = __SPIN_LOCK_UNLOCKED(dsi_event.event_lock),
+};
 
 static int dsi_event_thread(void *data);
 
-void mdss_dsi_ctrl_init(struct device *ctrl_dev,
+static int dsi_start_event_thread(void)
+{
+	struct task_struct *task;
+	int rc = 0;
+
+	mutex_lock(&dsi_mtx);
+	if (!dsi_event.started) {
+		task = kthread_run(dsi_event_thread, &dsi_event, "mdss_dsi_event");
+		if (IS_ERR(task))
+			rc = PTR_ERR(task);
+		else
+			dsi_event.started = true;
+	}
+	mutex_unlock(&dsi_mtx);
+	return rc;
+}
+
+static void dsi_free_cmd_buf(struct device *dev, struct dsi_buf *buf)
+{
+	dma_free_writecombine(dev, buf->size, buf->start, buf->dmap);
+	memset(buf, 0, sizeof(*buf));
+}
+
+int mdss_dsi_ctrl_init(struct device *ctrl_dev,
 			struct mdss_dsi_ctrl_pdata *ctrl)
 {
-	if (ctrl->panel_data.panel_info.pdest == DISPLAY_1) {
-		mdss_dsi0_hw.ptr = (void *)(ctrl);
-		ctrl->dsi_hw = &mdss_dsi0_hw;
-		ctrl->ndx = DSI_CTRL_0;
-	} else {
-		mdss_dsi1_hw.ptr = (void *)(ctrl);
-		ctrl->dsi_hw = &mdss_dsi1_hw;
-		ctrl->ndx = DSI_CTRL_1;
-	}
-
-	if (!(ctrl->dsi_irq_line))
-		ctrl->dsi_hw->irq_info = mdss_intr_line();
-
-	ctrl->panel_mode = ctrl->panel_data.panel_info.mipi.mode;
-
-	ctrl_list[ctrl->ndx] = ctrl;	/* keep it */
-
-	if (ctrl->mdss_util->register_irq(ctrl->dsi_hw))
-		pr_err("%s: mdss_register_irq failed.\n", __func__);
-
-	pr_debug("%s: ndx=%d base=%p\n", __func__, ctrl->ndx, ctrl->ctrl_base);
+	struct mdss_hw *hw;
+	void *previous;
+	int rc;
 
 	init_completion(&ctrl->dma_comp);
 	init_completion(&ctrl->mdp_comp);
@@ -109,18 +117,51 @@ void mdss_dsi_ctrl_init(struct device *ctrl_dev,
 	mutex_init(&ctrl->mutex);
 	mutex_init(&ctrl->cmd_mutex);
 	mutex_init(&ctrl->clk_lane_mutex);
-	mdss_dsi_buf_alloc(ctrl_dev, &ctrl->tx_buf, SZ_4K);
-	mdss_dsi_buf_alloc(ctrl_dev, &ctrl->rx_buf, SZ_4K);
-	mdss_dsi_buf_alloc(ctrl_dev, &ctrl->status_buf, SZ_4K);
-	ctrl->cmdlist_commit = mdss_dsi_cmdlist_commit;
 
+	rc = mdss_dsi_buf_alloc(ctrl_dev, &ctrl->tx_buf, SZ_4K);
+	if (rc < 0)
+		return rc;
+	rc = mdss_dsi_buf_alloc(ctrl_dev, &ctrl->rx_buf, SZ_4K);
+	if (rc < 0)
+		goto free_tx;
+	rc = mdss_dsi_buf_alloc(ctrl_dev, &ctrl->status_buf, SZ_4K);
+	if (rc < 0)
+		goto free_rx;
+	rc = dsi_start_event_thread();
+	if (rc)
+		goto free_status;
 
-	if (dsi_event.inited == 0) {
-		kthread_run(dsi_event_thread, (void *)&dsi_event,
-						"mdss_dsi_event");
-		mutex_init(&dsi_mtx);
-		dsi_event.inited  = 1;
+	/* The IRQ handler can run as soon as the controller is published. */
+	if (ctrl->panel_data.panel_info.pdest == DISPLAY_1) {
+		hw = &mdss_dsi0_hw;
+		ctrl->ndx = DSI_CTRL_0;
+	} else {
+		hw = &mdss_dsi1_hw;
+		ctrl->ndx = DSI_CTRL_1;
 	}
+
+	ctrl->dsi_hw = hw;
+	if (!ctrl->dsi_irq_line)
+		hw->irq_info = mdss_intr_line();
+	ctrl->panel_mode = ctrl->panel_data.panel_info.mipi.mode;
+	ctrl->cmdlist_commit = mdss_dsi_cmdlist_commit;
+	previous = hw->ptr;
+	hw->ptr = ctrl;
+	rc = ctrl->mdss_util->register_irq(hw);
+	if (rc) {
+		hw->ptr = previous;
+		goto free_status;
+	}
+	ctrl_list[ctrl->ndx] = ctrl;
+	return 0;
+
+free_status:
+	dsi_free_cmd_buf(ctrl_dev, &ctrl->status_buf);
+free_rx:
+	dsi_free_cmd_buf(ctrl_dev, &ctrl->rx_buf);
+free_tx:
+	dsi_free_cmd_buf(ctrl_dev, &ctrl->tx_buf);
+	return rc;
 }
 
 static void mdss_dsi_set_reg(struct mdss_dsi_ctrl_pdata *ctrl, int off,
@@ -2307,8 +2348,6 @@ static void dsi_send_events(struct mdss_dsi_ctrl_pdata *ctrl,
 {
 	struct dsi_event_q *evq;
 
-	if (!dsi_event.inited)
-		return;
 
 	pr_debug("%s: ev=%x\n", __func__, events);
 
@@ -2339,9 +2378,6 @@ static int dsi_event_thread(void *data)
 		pr_err("%s: set priority failed\n", __func__);
 
 	ev = (struct mdss_dsi_event *)data;
-	/* event */
-	init_waitqueue_head(&ev->event_q);
-	spin_lock_init(&ev->event_lock);
 
 	while (1) {
 		wait_event(ev->event_q, (ev->event_pndx != ev->event_gndx));
