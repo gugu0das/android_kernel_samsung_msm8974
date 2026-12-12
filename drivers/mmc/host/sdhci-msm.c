@@ -17,6 +17,7 @@
 
 #include <linux/module.h>
 #include <linux/mmc/host.h>
+#include <linux/mmc/e470s-sdio.h>
 #include <linux/mmc/card.h>
 #include <linux/mmc/sdio_func.h>
 #include <linux/gfp.h>
@@ -342,6 +343,7 @@ struct sdhci_msm_bus_vote {
 };
 
 struct sdhci_msm_host {
+	atomic_t virtual_cd;
 	struct platform_device	*pdev;
 	void __iomem *core_mem;    /* MSM SDCC mapped address */
 	int	pwr_irq;	/* power irq */
@@ -3274,6 +3276,20 @@ static int sdhci_msm_probe(struct platform_device *pdev)
 		goto pltfm_free;
 	}
 
+	if (of_property_read_bool(pdev->dev.of_node, "samsung,virtual-card-detect")) {
+		if (!IS_ENABLED(CONFIG_E470S_SDIO_CD) ||
+		    !of_machine_is_compatible("samsung,jactivelteskt") ||
+		    of_alias_get_id(pdev->dev.of_node, "sdhc") != 2 ||
+		    msm_host->pdata->nonremovable || msm_host->pdata->nonhotplug ||
+		    of_find_property(pdev->dev.of_node, "cd-gpios", NULL)) {
+			ret = -EINVAL;
+			goto pltfm_free;
+		}
+		atomic_set(&msm_host->virtual_cd, 0);
+		host->virtual_cd = &msm_host->virtual_cd;
+		host->mmc->caps2 |= MMC_CAP2_NO_PRESCAN_POWERUP;
+	}
+
 	/* Setup Clocks */
 
 	/* Setup SDCC bus voter clock. */
@@ -3596,7 +3612,7 @@ static int sdhci_msm_probe(struct platform_device *pdev)
 	if (ret)
 		goto remove_host;
 
-	if (!gpio_is_valid(msm_host->pdata->status_gpio)) {
+	if (!host->virtual_cd && !gpio_is_valid(msm_host->pdata->status_gpio)) {
 		msm_host->polling.show = show_polling;
 		msm_host->polling.store = store_polling;
 		sysfs_attr_init(&msm_host->polling.attr);
@@ -3642,6 +3658,12 @@ static int sdhci_msm_probe(struct platform_device *pdev)
 	    pr_err("%s: %s: device_disable_async_suspend\n", mmc_hostname(host->mmc),__func__);
 	}
 #endif
+	/* mmc_add_host has already queued the first scan with presence zero. */
+	if (host->virtual_cd)
+		e470s_sdio_register(host);
+	/* Optional debug attributes above must not turn a live host into a
+	 * failed probe without going through teardown. */
+	ret = 0;
 	/* Successful initialization */
 	goto out;
 
@@ -3693,12 +3715,14 @@ static int sdhci_msm_remove(struct platform_device *pdev)
 			0xffffffff);
 
 	pr_debug("%s: %s\n", dev_name(&pdev->dev), __func__);
-	if (!gpio_is_valid(msm_host->pdata->status_gpio))
+	if (host->virtual_cd)
+		e470s_sdio_unregister(host);
+	device_remove_file(&pdev->dev, &msm_host->auto_cmd21_attr);
+	if (!host->virtual_cd && !gpio_is_valid(msm_host->pdata->status_gpio))
 		device_remove_file(&pdev->dev, &msm_host->polling);
 	device_remove_file(&pdev->dev, &msm_host->msm_bus_vote.max_bus_bw);
 	sdhci_remove_host(host, dead);
 	pm_runtime_disable(&pdev->dev);
-	sdhci_pltfm_free(pdev);
 
 	if (sdhci_is_valid_mpm_wakeup_int(msm_host))
 		sdhci_msm_cfg_mpm_pin_wakeup(host, SDC_DAT1_DISABLE);
@@ -3718,6 +3742,8 @@ static int sdhci_msm_remove(struct platform_device *pdev)
 		sdhci_msm_bus_cancel_work_and_set_vote(host, 0);
 		sdhci_msm_bus_unregister(msm_host);
 	}
+	devm_free_irq(&pdev->dev, msm_host->pwr_irq, host);
+	sdhci_pltfm_free(pdev);
 	return 0;
 }
 

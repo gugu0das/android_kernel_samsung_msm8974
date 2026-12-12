@@ -117,6 +117,13 @@ config MMC_SDHCI_MSM
 
 	  If unsure, say N.
 
+config E470S_SDIO_CD
+	bool "JACTIVE BCM4335 powered SDIO enumeration"
+	depends on MMC_SDHCI_MSM=y && E470S_ICE4 && PM_SLEEP
+	help
+	  Link the JACTIVE SDCC2 virtual card detect to verified ICE4 WLAN_EN.
+	  This permits MMC enumeration without a Broadcom networking driver.
+
 config MMC_SDHCI_OF_ESDHC
 	tristate "SDHCI OF support for the Freescale eSDHC controller"
 	depends on MMC_SDHCI_PLTFM

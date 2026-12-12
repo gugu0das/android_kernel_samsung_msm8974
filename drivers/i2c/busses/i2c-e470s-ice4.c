@@ -4,6 +4,7 @@
 #include <linux/delay.h>
 #include <linux/gpio.h>
 #include <linux/i2c.h>
+#include <linux/mmc/e470s-sdio.h>
 #include <linux/module.h>
 #include <linux/of_gpio.h>
 #include <linux/pinctrl/consumer.h>
@@ -23,6 +24,7 @@ static const u8 ice4_24m[] = {
 };
 
 struct ice4 {
+	struct e470s_wlan_power power;
 	struct clk *source;
 	struct clk *gate;
 	int reset;
@@ -291,6 +293,11 @@ static int ice4_bank(struct ice4 *ice, int requested)
 	return ret;
 }
 
+static int ice4_sdio_bank(struct e470s_wlan_power *power, int requested)
+{
+	return ice4_bank(container_of(power, struct ice4, power), requested);
+}
+
 static int ice4_wlan_enable(struct regulator_dev *rdev)
 {
 	return ice4_bank(rdev_get_drvdata(rdev), 1);
@@ -352,6 +359,27 @@ static int ice4_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	ret = ice4_bank(ice, -1);
 	if (ret < 0)
 		goto release;
+	/* In the enumeration profile SDCC2 owns this output exclusively.
+	 * Keep the regulator interface for the original supplier-only DT. */
+	if (of_find_property(dev->of_node, "samsung,sdio-host", NULL)) {
+		ice->power.host_node = of_parse_phandle(dev->of_node, "samsung,sdio-host", 0);
+		if (!ice->power.host_node ||
+		    !of_device_is_available(ice->power.host_node) ||
+		    of_alias_get_id(ice->power.host_node, "sdhc") != 2 ||
+		    !of_device_is_compatible(ice->power.host_node, "qcom,sdhci-msm") ||
+		    !of_property_read_bool(ice->power.host_node, "samsung,virtual-card-detect")) {
+			ret = -EINVAL;
+			goto put_node;
+		}
+		ice->power.bank = ice4_sdio_bank;
+		ret = e470s_wlan_register(&ice->power);
+		if (ret)
+			goto put_node;
+		i2c_set_clientdata(client, ice);
+		dev_info(dev, "ICE4 ready for SDCC2 virtual card detection\n");
+		return 0;
+	}
+
 	config.dev = dev;
 	config.of_node = dev->of_node;
 	config.driver_data = ice;
@@ -368,6 +396,8 @@ static int ice4_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	i2c_set_clientdata(client, ice);
 	dev_info(dev, "ICE4 ready, WLAN_EN bank readable\n");
 	return 0;
+put_node:
+	of_node_put(ice->power.host_node);
 release:
 	i2c_unregister_device(ice->output);
 put:
@@ -379,7 +409,12 @@ static int ice4_remove(struct i2c_client *client)
 {
 	struct ice4 *ice = i2c_get_clientdata(client);
 
-	regulator_unregister(ice->wlan);
+	if (ice->power.host_node) {
+		e470s_wlan_unregister(&ice->power);
+		of_node_put(ice->power.host_node);
+	} else {
+		regulator_unregister(ice->wlan);
+	}
 	i2c_unregister_device(ice->output);
 	ice4_put_clocks(ice);
 	return 0;

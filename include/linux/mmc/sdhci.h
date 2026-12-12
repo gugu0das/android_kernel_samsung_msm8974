@@ -37,7 +37,7 @@ enum sdhci_cluster_info {
 
 struct sdhci_host {
 	/* Data set by hardware interface driver */
-	const atomic_t *virtual_cd; /* Optional slot presence, valid through remove */
+	atomic_t *virtual_cd; /* Optional slot presence, valid through remove */
 	const char *hw_name;	/* Hardware bus name */
 
 	unsigned int quirks;	/* Deviations from spec. */

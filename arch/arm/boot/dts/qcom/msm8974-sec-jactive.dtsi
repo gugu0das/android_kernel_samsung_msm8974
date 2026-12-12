@@ -151,9 +151,7 @@
 	status = "ok";
 };
 
-/* BCM4335 is on the SDC2 pads. Its virtual card detect and ICE4 power
- * provider must be available before this SDHCI interface can be enabled.
- */
+/* ICE4 verifies WLAN_EN before the virtual slot reports a card. */
 &sdhc_2 {
 	vdd-supply = <&pm8941_s3>;
 	vdd-io-supply = <&pm8941_s3>;
@@ -167,7 +165,8 @@
 	pinctrl-names = "active", "sleep";
 	pinctrl-0 = <&sdc2_clk_on_16 &sdc2_cmd_on &sdc2_data_on>;
 	pinctrl-1 = <&sdc2_clk_off &sdc2_cmd_off &sdc2_data_off>;
-	status = "disabled";
+	samsung,virtual-card-detect;
+	status = "okay";
 };
 
 /* JACTIVE uses an external MAX77803 charger and MAX17048 gauge. */
@@ -422,7 +421,7 @@
 			samsung,reset-gpios = <&msmgpio 58 0>;
 			samsung,cdone-gpios = <&msmgpio 53 0>;
 			samsung,irda-wake-gpios = <&pm8941_gpios 4 0>;
-			regulator-name = "e470s-wlan-en";
+			samsung,sdio-host = <&sdhc_2>;
 		};
 	};
 };
