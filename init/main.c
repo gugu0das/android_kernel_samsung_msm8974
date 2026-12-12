@@ -77,6 +77,7 @@
 #include <linux/elevator.h>
 #include <linux/sched_clock.h>
 #include <linux/random.h>
+#include <linux/e470s_bootdiag.h>
 
 #include <asm/io.h>
 #include <asm/bugs.h>
@@ -552,13 +553,16 @@ asmlinkage void __init start_kernel(void)
 	radix_tree_init();
 	/* init some links before init_ISA_irqs() */
 	early_irq_init();
+	e470s_diag_pre_irq();
 	init_IRQ();
+	e470s_diag_mark(E470S_IRQ_DONE, 0);
 	tick_init();
 	init_timers();
 	hrtimers_init();
 	softirq_init();
 	timekeeping_init();
 	time_init();
+	e470s_diag_mark(E470S_TIME_DONE, 0);
 	sched_clock_postinit();
 	profile_init();
 	call_function_init();

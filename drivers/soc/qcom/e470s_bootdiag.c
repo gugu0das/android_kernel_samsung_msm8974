@@ -26,7 +26,8 @@ static const char *const names[E470S_STAGE_COUNT] = {
 	"BEGIN", "PANEL_REGISTER", "FRAME_WAIT", "PANEL_COMMAND",
 	"DWC3_PROBE", "USB_SETUP", "USB_CONFIGURED", "INIT_TRY",
 	"INIT_EXEC", "MOUNT_SYSTEM", "MOUNT_DATA", "MOUNT_CACHE",
-	"SPLASH_IMPORT", "SPLASH_WAIT", "VIDEO_IOMMU", "PANIC_NOTIFY", "DSI_HOST"
+	"SPLASH_IMPORT", "SPLASH_WAIT", "VIDEO_IOMMU", "PANIC_NOTIFY", "DSI_HOST",
+	"PRE_IRQ", "IRQ_DONE", "TIME_DONE"
 };
 
 static int __init log_setup(char *s)
@@ -126,21 +127,40 @@ static struct notifier_block panic_note = {
 	.notifier_call = e470s_diag_panic,
 };
 
-static int __init e470s_diag_init(void)
+/* Both calls run on the boot CPU before smp_init(). Never map the ring
+ * before the reservation, lowmem exclusion and vmalloc_init() have run.
+ * A failed early attempt leaves the original initcall free to retry.
+ */
+static bool __init e470s_diag_attach(void)
 {
 	u8 __iomem *map;
+	if (ring)
+		return true;
 	if (!claimed)
-		return 0;
+		return false;
 	map = ioremap_nocache(LOG_BASE, DATA_OFFSET + RING_SIZE);
 	if (!map)
-		return 0;
+		return false;
 	/* A previously initialized manufacturer log is required. */
 	if (readl_relaxed(map) != LOG_MAGIC) {
 		iounmap(map);
-		return 0;
+		return false;
 	}
 	session_start = readl_relaxed(map + 4);
 	ring = map;
+	return true;
+}
+
+void __init e470s_diag_pre_irq(void)
+{
+	if (e470s_diag_attach())
+		e470s_diag_mark(E470S_PRE_IRQ, 0);
+}
+
+static int __init e470s_diag_init(void)
+{
+	if (!e470s_diag_attach())
+		return 0;
 	e470s_diag_mark(E470S_BEGIN, 0);
 	atomic_notifier_chain_register(&panic_notifier_list, &panic_note);
 	return 0;
