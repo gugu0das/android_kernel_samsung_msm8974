@@ -160,6 +160,7 @@ EXPORT_SYMBOL_GPL(platform_add_devices);
 
 struct platform_object {
 	struct platform_device pdev;
+	void *borrowed_data;
 	char name[1];
 };
 
@@ -183,7 +184,8 @@ static void platform_device_release(struct device *dev)
 						  pdev.dev);
 
 	of_device_node_put(&pa->pdev.dev);
-	kfree(pa->pdev.dev.platform_data);
+	if (dev->platform_data != pa->borrowed_data)
+		kfree(dev->platform_data);
 	kfree(pa->pdev.mfd_cell);
 	kfree(pa->pdev.resource);
 	kfree(pa);
@@ -214,6 +216,15 @@ struct platform_device *platform_device_alloc(const char *name, int id)
 	return pa ? &pa->pdev : NULL;
 }
 EXPORT_SYMBOL_GPL(platform_device_alloc);
+
+/* OF may attach board-owned data to a newly allocated, unregistered device. */
+void platform_device_init_borrowed_data(struct platform_device *pdev, void *data)
+{
+	struct platform_object *pa = container_of(pdev, struct platform_object, pdev);
+
+	pa->borrowed_data = data;
+	pdev->dev.platform_data = data;
+}
 
 /**
  * platform_device_add_resources - add resources to a platform device
@@ -264,7 +275,15 @@ int platform_device_add_data(struct platform_device *pdev, const void *data,
 			return -ENOMEM;
 	}
 
-	kfree(pdev->dev.platform_data);
+	if (pdev->dev.release == platform_device_release) {
+		struct platform_object *pa = container_of(pdev, struct platform_object, pdev);
+
+		if (pdev->dev.platform_data != pa->borrowed_data)
+			kfree(pdev->dev.platform_data);
+		pa->borrowed_data = NULL;
+	} else {
+		kfree(pdev->dev.platform_data);
+	}
 	pdev->dev.platform_data = d;
 	return 0;
 }

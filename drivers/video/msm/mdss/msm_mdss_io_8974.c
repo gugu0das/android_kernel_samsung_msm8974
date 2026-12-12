@@ -1215,6 +1215,7 @@ static int mdss_dsi_core_power_ctrl(struct mdss_dsi_ctrl_pdata *ctrl,
 	int enable)
 {
 	int rc = 0;
+	bool enabled_core = false;
 	struct mdss_panel_data *pdata = NULL;
 
 	if (!ctrl) {
@@ -1242,6 +1243,7 @@ static int mdss_dsi_core_power_ctrl(struct mdss_dsi_ctrl_pdata *ctrl,
 				goto error;
 			}
 			ctrl->core_power = true;
+			enabled_core = true;
 		}
 
 		rc = mdss_dsi_bus_clk_start(ctrl);
@@ -1298,33 +1300,19 @@ static int mdss_dsi_core_power_ctrl(struct mdss_dsi_ctrl_pdata *ctrl,
 		if ((pdata->panel_info.blank_state != MDSS_PANEL_BLANK_BLANK) ||
 			pdata->panel_info.ulps_suspend_enabled) {
 			rc = mdss_dsi_clamp_ctrl(ctrl, 1);
-			if (rc)
-				pr_err("%s: Failed to enable dsi clamps. rc=%d\n",
-					__func__, rc);
-		}
-
-		/*
-		 * disable bus clocks irrespective of whether dsi phy was
-		 * successfully clamped or not
-		 */
-		mdss_dsi_bus_clk_stop(ctrl);
-
-		/* disable mdss gdsc only if dsi phy was successfully clamped*/
-		if (rc) {
-			pr_debug("%s: leaving mdss gdsc on\n", __func__);
-		} else {
-			pr_debug("%s: Disable MDP FS\n", __func__);
-			rc = msm_dss_enable_vreg(
-				ctrl->power_data[DSI_CORE_PM].vreg_config,
-				ctrl->power_data[DSI_CORE_PM].num_vreg, 0);
 			if (rc) {
-				pr_warn("%s: failed to disable vregs for %s\n",
-					__func__,
-					__mdss_dsi_pm_name(DSI_CORE_PM));
-				rc = 0;
-			} else {
-				ctrl->core_power = false;
+				pr_err("%s: failed to clamp DSI: %d\n", __func__, rc);
+				return rc;
 			}
+		}
+		mdss_dsi_bus_clk_stop(ctrl);
+		rc = msm_dss_enable_vreg(ctrl->power_data[DSI_CORE_PM].vreg_config,
+					ctrl->power_data[DSI_CORE_PM].num_vreg, 0);
+		if (rc) {
+			pr_warn("%s: leaving core regulator on: %d\n", __func__, rc);
+			rc = 0;
+		} else {
+			ctrl->core_power = false;
 		}
 	}
 	return rc;
@@ -1332,6 +1320,8 @@ static int mdss_dsi_core_power_ctrl(struct mdss_dsi_ctrl_pdata *ctrl,
 error_ulps:
 	mdss_dsi_bus_clk_stop(ctrl);
 error_bus_clk_start:
+	if (!enabled_core)
+		return rc;
 	if (msm_dss_enable_vreg(ctrl->power_data[DSI_CORE_PM].vreg_config,
 		ctrl->power_data[DSI_CORE_PM].num_vreg, 0))
 		pr_warn("%s: failed to disable vregs for %s\n",
@@ -1466,6 +1456,7 @@ int mdss_dsi_clk_ctrl(struct mdss_dsi_ctrl_pdata *ctrl,
 	u8 clk_type, int enable)
 {
 	int rc = 0;
+	u32 old_bus, old_link, peer_bus = 0, peer_link = 0;
 	int link_changed = 0, bus_changed = 0;
 	int m_link_changed = 0, m_bus_changed = 0;
 	struct mdss_dsi_ctrl_pdata *mctrl = NULL;
@@ -1506,6 +1497,12 @@ int mdss_dsi_clk_ctrl(struct mdss_dsi_ctrl_pdata *ctrl,
 		mctrl ? mctrl->link_clk_cnt : -1, enable);
 
 	mutex_lock(&dsi_clk_lock);
+	old_bus = ctrl->bus_clk_cnt;
+	old_link = ctrl->link_clk_cnt;
+	if (mctrl) {
+		peer_bus = mctrl->bus_clk_cnt;
+		peer_link = mctrl->link_clk_cnt;
+	}
 
 	if (clk_type & DSI_BUS_CLKS) {
 		bus_changed = __mdss_dsi_update_clk_cnt(&ctrl->bus_clk_cnt,
@@ -1523,6 +1520,13 @@ int mdss_dsi_clk_ctrl(struct mdss_dsi_ctrl_pdata *ctrl,
 				&mctrl->link_clk_cnt, enable);
 	}
 
+	/* A remaining link owner still needs its register bus. */
+	if (!enable && ((bus_changed && !ctrl->bus_clk_cnt && ctrl->link_clk_cnt) ||
+	    (m_bus_changed && !mctrl->bus_clk_cnt && mctrl->link_clk_cnt))) {
+		rc = -EBUSY;
+		goto error_mctrl_bus_start;
+	}
+
 	if (!link_changed && !bus_changed)
 		goto no_error; /* clk cnts updated, nothing else needed */
 
@@ -1533,12 +1537,14 @@ int mdss_dsi_clk_ctrl(struct mdss_dsi_ctrl_pdata *ctrl,
 	if (link_changed && (!bus_changed && !ctrl->bus_clk_cnt)) {
 		pr_err("%s: Trying to enable link clks w/o enabling bus clks for ctrl%d",
 			__func__, ctrl->ndx);
+		rc = -EINVAL;
 		goto error_mctrl_bus_start;
 	}
 
 	if (m_link_changed && (!m_bus_changed && !mctrl->bus_clk_cnt)) {
 		pr_err("%s: Trying to enable link clks w/o enabling bus clks for ctrl%d",
 			__func__, ctrl->ndx);
+		rc = -EINVAL;
 		goto error_mctrl_bus_start;
 	}
 
@@ -1607,17 +1613,11 @@ error_ctrl_bus_start:
 	if (m_bus_changed && enable)
 		mdss_dsi_clk_ctrl_sub(mctrl, DSI_BUS_CLKS, 0);
 error_mctrl_bus_start:
-	if (clk_type & DSI_BUS_CLKS) {
-		if (mctrl)
-			__mdss_dsi_update_clk_cnt(&mctrl->bus_clk_cnt,
-				enable ? 0 : 1);
-		__mdss_dsi_update_clk_cnt(&ctrl->bus_clk_cnt, enable ? 0 : 1);
-	}
-	if (clk_type & DSI_LINK_CLKS) {
-		if (mctrl)
-			__mdss_dsi_update_clk_cnt(&mctrl->link_clk_cnt,
-				enable ? 0 : 1);
-		__mdss_dsi_update_clk_cnt(&ctrl->link_clk_cnt, enable ? 0 : 1);
+	ctrl->bus_clk_cnt = old_bus;
+	ctrl->link_clk_cnt = old_link;
+	if (mctrl) {
+		mctrl->bus_clk_cnt = peer_bus;
+		mctrl->link_clk_cnt = peer_link;
 	}
 
 no_error:

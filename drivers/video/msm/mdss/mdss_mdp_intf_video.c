@@ -62,6 +62,8 @@ struct mdss_mdp_video_ctx {
 	u8 ref_cnt;
 
 	u8 timegen_en;
+	bool panel_on_pending;
+	bool panel_off_pending;
 	bool first_frame_pending;
 	bool polling_en;
 	u32 poll_cnt;
@@ -418,6 +420,7 @@ void mdss_mdp_turn_off_time_engine(struct mdss_mdp_ctl *ctl,
 	mdss_iommu_ctrl(0);
 	mdss_mdp_clk_ctrl(MDP_BLOCK_POWER_OFF);
 	ctx->timegen_en = false;
+	ctx->panel_on_pending = false;
 	ctx->first_frame_pending = false;
 
 	mdss_mdp_irq_disable(MDSS_MDP_IRQ_INTF_UNDER_RUN, ctl->intf_num);
@@ -436,12 +439,11 @@ static int mdss_mdp_video_ctx_stop(struct mdss_mdp_ctl *ctl,
 
 	if (ctx->timegen_en) {
 		rc = mdss_mdp_ctl_intf_event(ctl, MDSS_EVENT_BLANK, NULL);
-		if (rc == -EBUSY) {
+		if (rc) {
 			pr_debug("intf #%d busy don't turn off\n",
 				 ctl->intf_num);
 			goto end;
 		}
-		WARN(rc, "intf %d blank error (%d)\n", ctl->intf_num, rc);
 
 		frame_rate = mdss_panel_get_framerate(pinfo);
 		if (!(frame_rate >= 24 && frame_rate <= 240))
@@ -450,10 +452,15 @@ static int mdss_mdp_video_ctx_stop(struct mdss_mdp_ctl *ctl,
 		frame_rate = (1000/frame_rate) + 1;
 		mdss_mdp_turn_off_time_engine(ctl, ctx, frame_rate);
 
-		rc = mdss_mdp_ctl_intf_event(ctl, MDSS_EVENT_PANEL_OFF, NULL);
-		WARN(rc, "intf %d timegen off error (%d)\n", ctl->intf_num, rc);
-
+		ctx->panel_off_pending = true;
 		mdss_bus_bandwidth_ctrl(false);
+	}
+
+	if (ctx->panel_off_pending) {
+		rc = mdss_mdp_ctl_intf_event(ctl, MDSS_EVENT_PANEL_OFF, NULL);
+		if (rc)
+			return rc;
+		ctx->panel_off_pending = false;
 	}
 
 	mdss_mdp_set_intr_callback(MDSS_MDP_IRQ_INTF_VSYNC,
@@ -478,11 +485,14 @@ static int mdss_mdp_video_intfs_stop(struct mdss_mdp_ctl *ctl,
 	if (pdata == NULL)
 		return 0;
 
+	if (is_pingpong_split(ctl->mfd) && !pdata->next)
+		return -ENODEV;
+
 	mdata = ctl->mdata;
 	pinfo = &pdata->panel_info;
 
 	ctx = (struct mdss_mdp_video_ctx *) ctl->intf_ctx[MASTER_CTX];
-	if (!ctx->ref_cnt) {
+	if (!ctx || !ctx->ref_cnt) {
 		pr_err("Intf %d not in use\n", (inum + MDSS_MDP_INTF0));
 		return -ENODEV;
 	}
@@ -493,14 +503,14 @@ static int mdss_mdp_video_intfs_stop(struct mdss_mdp_ctl *ctl,
 	if (ret) {
 		pr_err("mdss_mdp_video_ctx_stop failed for intf: %d",
 				ctx->intf_num);
-		return -EPERM;
+		return ret;
 	}
 
 	if (is_pingpong_split(ctl->mfd)) {
 		pinfo = &pdata->next->panel_info;
 
 		ctx = (struct mdss_mdp_video_ctx *) ctl->intf_ctx[SLAVE_CTX];
-		if (!ctx->ref_cnt) {
+		if (!ctx || !ctx->ref_cnt) {
 			pr_err("Intf %d not in use\n", (inum + MDSS_MDP_INTF0));
 			return -ENODEV;
 		}
@@ -511,7 +521,7 @@ static int mdss_mdp_video_intfs_stop(struct mdss_mdp_ctl *ctl,
 		if (ret) {
 			pr_err("mdss_mdp_video_ctx_stop failed for intf: %d",
 					ctx->intf_num);
-			return -EPERM;
+			return ret;
 		}
 	}
 
@@ -531,16 +541,17 @@ static int mdss_mdp_video_stop(struct mdss_mdp_ctl *ctl, int panel_power_state)
 	ret = mdss_mdp_video_intfs_stop(ctl, ctl->panel_data, intfs_num);
 	if (IS_ERR_VALUE(ret)) {
 		pr_err("unable to stop video interface: %d\n", ret);
-		return ret;
+		goto unlock;
 	}
 
 	MDSS_XLOG(ctl->num, ctl->vsync_cnt);
 
 	mdss_mdp_ctl_reset(ctl);
 	ctl->intf_ctx[MASTER_CTX] = NULL;
+unlock:
 	mutex_unlock(&ctl->offlock);
 
-	return 0;
+	return ret;
 }
 
 static void mdss_mdp_video_vsync_intr_done(void *arg)
@@ -1042,6 +1053,9 @@ static int mdss_mdp_video_display(struct mdss_mdp_ctl *ctl, void *arg)
 		return -ENODEV;
 	}
 
+	if (ctx->panel_off_pending)
+		return -EBUSY;
+
 	if (!ctx->wait_pending) {
 		ctx->wait_pending++;
 		video_vsync_irq_enable(ctl, true);
@@ -1115,8 +1129,18 @@ static int mdss_mdp_video_display(struct mdss_mdp_ctl *ctl, void *arg)
 				rc, ctl->num);
 
 		ctx->timegen_en = true;
+		ctx->panel_on_pending = true;
+	}
+
+	if (ctx->panel_on_pending) {
 		rc = mdss_mdp_ctl_intf_event(ctl, MDSS_EVENT_PANEL_ON, NULL);
 		WARN(rc, "intf %d panel on error (%d)\n", ctl->intf_num, rc);
+		if (rc && pdata->defer_splash_kickoff) {
+			video_vsync_irq_disable(ctl);
+			ctx->wait_pending = 0;
+			return rc;
+		}
+		ctx->panel_on_pending = false;
 		ctx->first_frame_pending = !rc && pdata->first_video_frame;
 	}
 

@@ -160,6 +160,7 @@ static inline struct platform_device *platform_device_register_data(
 			NULL, 0, data, size);
 }
 
+void platform_device_init_borrowed_data(struct platform_device *pdev, void *data);
 extern struct platform_device *platform_device_alloc(const char *name, int id);
 extern int platform_device_add_resources(struct platform_device *pdev,
 					 const struct resource *res,

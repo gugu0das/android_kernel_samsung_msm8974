@@ -216,7 +216,7 @@ struct platform_device *of_platform_device_create_pdata(
 #endif
 	dev->dev.coherent_dma_mask = DMA_BIT_MASK(sizeof(dma_addr_t) * 8);
 	dev->dev.bus = &platform_bus_type;
-	dev->dev.platform_data = platform_data;
+	platform_device_init_borrowed_data(dev, platform_data);
 
 	/* We do not fill the DMA ops for platform devices by default.
 	 * This is currently the responsibility of the platform code
@@ -230,6 +230,8 @@ struct platform_device *of_platform_device_create_pdata(
 
 	return dev;
 }
+
+EXPORT_SYMBOL_GPL(of_platform_device_create_pdata);
 
 /**
  * of_platform_device_create - Alloc, initialize and register an of_device

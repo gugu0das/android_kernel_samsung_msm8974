@@ -37,6 +37,7 @@ check("panel cold start, handoff, power-down and every GPIO failure", """
 #define CTRL_STATE_PANEL_INIT 1
 struct mdss_dsi_ctrl_pdata {
     int disp_en_gpio, bklt_en_gpio, rst_gpio, mode_gpio, ctrl_state;
+    bool jactive_gpios_owned;
     struct { struct { bool cont_splash_enabled; } panel_info; } panel_data;
 };
 static int fail, events[20], n;
@@ -54,11 +55,14 @@ int main(void) {
     n=0; assert(jactive_panel_reset(&c,0)==0 && n==7 && !memcmp(events,off,sizeof(off)));
     n=0; c.panel_data.panel_info.cont_splash_enabled=true;
     assert(jactive_panel_reset(&c,1)==0 && n==1 && events[0]==90);
+    assert(!jactive_panel_reset(&c,1) && n==1);
+    assert(!jactive_panel_reset(&c,0));
     c.panel_data.panel_info.cont_splash_enabled=false;
     for (fail=1;fail<=3;fail++) {
         n=0; assert(jactive_panel_reset(&c,1)==-5);
         assert(events[n-3]==103 && events[n-2]==102 && events[n-1]==101);
         if(fail==3) assert(events[n-5]==-2 && events[n-4]==-1);
+        n=0; assert(!jactive_panel_reset(&c,0) && !n);
     }
     n=0; fail=90; assert(jactive_panel_reset(&c,1)==-5 && n==1);
     return 0;
@@ -284,21 +288,27 @@ struct mdss_dsi_ctrl_pdata {
     struct {struct mdss_panel_info panel_info;} panel_data;
     struct util *mdss_util;
 };
-static int fail, refs, bw, quota, starts, transfers;
+static int fail, refs, bw, quota, starts, transfers, clock_refs;
+static int clocks(int en) {
+    if (en && fail == 3) return -EIO;
+    clock_refs += en ? 1 : -1;
+    assert(clock_refs == en);
+    return 0;
+}
 static struct dcs_cmd_req queued_req;
 static void bandwidth(int en) { bw += en ? 1 : -1; }
 static void vote(int client, int ab, int ib) { quota = ib; }
-static int mdss_iommu_ctrl(int en) { refs += en ? 1 : -1; return en && fail ? -EIO : refs; }
+static int mdss_iommu_ctrl(int en) { refs += en ? 1 : -1; return en && fail == 1 ? -EIO : refs; }
 static void mutex_lock(int *lock) {assert(!*lock); *lock=1;}
 static void mutex_unlock(int *lock) {assert(*lock); *lock=0;}
 #define mdss_get_sd_client_cnt() 0
 #define mdss_dsi_cmdlist_get(c) (&queued_req)
-#define mdss_dsi_cmd_mdp_busy(c) ((void)0)
-#define mdss_dsi_get_hw_revision(c) ((void)0)
+#define mdss_dsi_cmd_mdp_busy(c) (fail == 4 ? -EIO : 0)
+#define mdss_dsi_get_hw_revision(c) (fail == 2 ? -EIO : 0)
 #define mdss_dsi_start_hs_clk_lane(c) ((void)0)
 #define mdss_dsi_cmd_start_hs_clk_lane(c) ((void)0)
 #define mdss_dsi_cmd_stop_hs_clk_lane(c) ((void)0)
-#define mdss_dsi_clk_ctrl(c,which,on) ((void)0)
+#define mdss_dsi_clk_ctrl(c,which,on) clocks(on)
 #define mdss_dsi_set_tx_power_mode(mode,p) ((void)0)
 #define mdss_dsi_cmdlist_rx(c,r) (++transfers)
 #define mdss_dsi_cmdlist_tx(c,r) (++transfers)
@@ -312,10 +322,11 @@ int main(void)
     for (int mdp_caller = 0; mdp_caller <= 1; mdp_caller++) {
         ctrl.cmd_mutex = !mdp_caller;
         transfers = starts = 0;
-        fail = 1;
-        assert(mdss_dsi_cmdlist_commit(&ctrl, mdp_caller) == -EIO);
-        assert(ctrl.cmd_mutex == !mdp_caller && !refs && !bw && !quota);
-        assert(!starts && !transfers);
+        for (fail = 1; fail <= 4; fail++) {
+            assert(mdss_dsi_cmdlist_commit(&ctrl, mdp_caller) == -EIO);
+            assert(ctrl.cmd_mutex == !mdp_caller && !refs && !bw && !quota && !clock_refs);
+            assert(!starts && !transfers);
+        }
         fail = 0;
         assert(mdss_dsi_cmdlist_commit(&ctrl, mdp_caller) == 1);
         assert(ctrl.cmd_mutex == !mdp_caller && !refs && !bw && !quota);
@@ -701,7 +712,7 @@ check("JACTIVE inherited scanout, first normal kickoff, failed map and retry, ot
 #define VSYNC_TIMEOUT_US 1
 #define usecs_to_jiffies(v) (v)
 struct mdss_panel_data {bool defer_splash_kickoff;struct {bool cont_splash_enabled;} panel_info;int first_video_frame;};
-struct mdss_mdp_video_ctx {int vsync_comp,wait_pending,timegen_en,first_frame_pending;};
+struct mdss_mdp_video_ctx {int vsync_comp,wait_pending,timegen_en,first_frame_pending,panel_on_pending,panel_off_pending;};
 struct mdss_overlay_private {int handoff;};
 struct fb {struct mdss_overlay_private *overlay;struct {bool splash_logo_enabled;} splash_info;};
 #define mfd_to_mdp5_data(m) ((m)->overlay)
@@ -749,8 +760,12 @@ int main(void){
     }
     failed_event=0; link=0; unblank=0; map_rc=-EIO;
     assert(mdss_mdp_video_display(&c,NULL)==-EIO && !ctx.wait_pending && !ctx.timegen_en && !irq && !writes && !votes);
-    map_rc=0;assert(!mdss_mdp_video_display(&c,NULL));
-    assert(maps==2 && link==2 && unblank==2 && writes==1 && panel_on==1 && ctx.first_frame_pending && votes==1);
+    map_rc=0; failed_event=3;
+    assert(mdss_mdp_video_display(&c,NULL)==-EIO);
+    assert(ctx.timegen_en && ctx.panel_on_pending && !ctx.first_frame_pending && !irq && !ctx.wait_pending);
+    assert(votes==1 && writes==1 && panel_on==1);
+    failed_event=0; assert(!mdss_mdp_video_display(&c,NULL) && !ctx.panel_on_pending);
+    assert(maps==2 && link==2 && unblank==2 && writes==1 && panel_on==2 && ctx.first_frame_pending && votes==1);
     return 0;
 }
 """, arm_display=True)
@@ -877,10 +892,16 @@ struct mdss_panel_data {
     struct { struct { int mode; } mipi; } panel_info;
 };
 struct mdss_dsi_ctrl_pdata { struct mdss_panel_data panel_data; bool refresh_clk_rate; };
-static int clock_result, power_result, clocks, power, registers;
+static int clock_result, power_result, clocks, power, registers, bus_fail, bus_votes;
+#define DSI_BUS_CLKS 1
+static int mdss_dsi_clk_ctrl(struct mdss_dsi_ctrl_pdata *c, int type, int en) {
+    if (bus_fail && en) return -EIO;
+    bus_votes += en ? 1 : -1;
+    return 0;
+}
 static int mdss_dsi_clk_refresh(struct mdss_panel_data *p) { clocks++; return clock_result; }
 static int mdss_dsi_on(struct mdss_panel_data *p) { power++; return power_result; }
-static void mdss_dsi_op_mode_config(int mode, struct mdss_panel_data *p) { registers++; }
+static void mdss_dsi_op_mode_config(int mode, struct mdss_panel_data *p) { assert(bus_votes == 1); registers++; }
 """, [("drivers/video/msm/mdss/mdss_dsi.c", "mdss_dsi_link_ready")], """
 int main(void)
 {
@@ -892,7 +913,9 @@ int main(void)
     ctrl.refresh_clk_rate=false; power_result=0;
     assert(!mdss_dsi_link_ready(&ctrl) && clocks==2 && power==2 && registers==1);
     ctrl.panel_data.defer_splash_kickoff=false; power_result=-EIO;
-    assert(mdss_dsi_link_ready(&ctrl)==-EIO && registers==2);
+    assert(mdss_dsi_link_ready(&ctrl)==-EIO && registers==1);
+    power_result=0; bus_fail=1;
+    assert(mdss_dsi_link_ready(&ctrl)==-EIO && registers==1 && !bus_votes);
     return 0;
 }
 """, arm_display=True)
@@ -1117,5 +1140,304 @@ before, after = Path(__file__).with_name("dsi_host_test.c").read_text().split("/
 check("DSI host: three DMA failures, worker and IRQ registration failure, retry, early IRQ and two controllers",
       before + definitions + "\nstatic struct task_struct *kthread_run(int (*)(void *), void *, const char *);",
       [("drivers/video/msm/mdss/mdss_dsi_cmd.c", "mdss_dsi_buf_alloc")] +
-      [(dsi_host, f) for f in ("dsi_start_event_thread", "dsi_free_cmd_buf", "mdss_dsi_ctrl_init", "dsi_send_events")],
+      [(dsi_host, f) for f in ("dsi_start_event_thread", "dsi_free_cmd_buf", "mdss_dsi_ctrl_init", "dsi_send_events", "dsi_pop_event", "dsi_cancel_events", "mdss_dsi_ctrl_deinit")],
       after, arm_display=True)
+
+clock = "drivers/video/msm/mdss/msm_mdss_io_8974.c"
+check("DSI clock provider preserves both clients' votes on bus/link failure", """
+typedef unsigned u32;
+typedef unsigned char u8;
+#define DSI_BUS_CLKS 1
+#define DSI_LINK_CLKS 2
+#define pr_debug(...) ((void)0)
+#define pr_warn(...) ((void)0)
+#define pr_err(...) ((void)0)
+struct mdss_dsi_ctrl_pdata { u32 bus_clk_cnt, link_clk_cnt; int ndx; };
+static struct mdss_dsi_ctrl_pdata a, b;
+static int dsi_clk_lock, peer, fault, bus[2], link[2];
+static void mutex_lock(int *p) { assert(!*p); *p=1; }
+static void mutex_unlock(int *p) { assert(*p); *p=0; }
+#define mdss_dsi_sync_wait_trigger(c) peer
+#define mdss_dsi_get_other_ctrl(c) (&b)
+#define mdss_dsi_is_ctrl_clk_slave(c) 0
+#define mdss_dsi_get_ctrl_clk_master() (&b)
+static int mdss_dsi_clk_ctrl_sub(struct mdss_dsi_ctrl_pdata *c,int type,int en) {
+    int *state = type==DSI_BUS_CLKS ? bus : link;
+    assert(dsi_clk_lock);
+    if (fault == 1 + 4*en + 2*c->ndx + (type==DSI_LINK_CLKS)) return -EIO;
+    state[c->ndx] += en ? 1 : -1;
+    assert(state[c->ndx]==en);
+    return 0;
+}
+""", [(clock,"__mdss_dsi_update_clk_cnt"),(clock,"mdss_dsi_clk_ctrl")], """
+int main(void) {
+    a.ndx=0; b.ndx=1; peer=1;
+    assert(mdss_dsi_clk_ctrl(&a,2,1)==-EINVAL && !a.link_clk_cnt && !b.link_clk_cnt);
+    for (fault=5; fault<=8; fault++) {
+        assert(mdss_dsi_clk_ctrl(&a,3,1)==-EIO && !a.bus_clk_cnt && !a.link_clk_cnt);
+        assert(!b.bus_clk_cnt && !b.link_clk_cnt && !bus[0] && !bus[1] && !link[0] && !link[1]);
+    }
+    fault=0; assert(!mdss_dsi_clk_ctrl(&a,3,1));
+    assert(mdss_dsi_clk_ctrl(&a,1,0)==-EBUSY && a.bus_clk_cnt==1 && b.bus_clk_cnt==1);
+    for (fault=1; fault<=4; fault++) {
+        assert(mdss_dsi_clk_ctrl(&a,3,0)==-EIO);
+        assert(a.bus_clk_cnt==1 && a.link_clk_cnt==1 && b.bus_clk_cnt==1 && b.link_clk_cnt==1);
+        assert(bus[0] && bus[1] && link[0] && link[1]);
+    }
+    fault=0; assert(!mdss_dsi_clk_ctrl(&a,3,0));
+    assert(!mdss_dsi_clk_ctrl(&a,1,1));
+    fault=6; assert(mdss_dsi_clk_ctrl(&a,3,1)==-EIO);
+    assert(a.bus_clk_cnt==1 && b.bus_clk_cnt==1 && !a.link_clk_cnt && !b.link_clk_cnt);
+    fault=0; assert(!mdss_dsi_clk_ctrl(&a,1,0));
+    assert(!bus[0] && !bus[1] && !link[0] && !link[1] && !dsi_clk_lock);
+    return 0;
+}
+""", arm_display=True)
+
+check("DSI cached revision, clock failure, cold start rollback and splash mask", """
+typedef unsigned u32;
+struct mipi_panel_info {int lp11_init,init_delay,force_clk_lane_hs;};
+struct mdss_panel_info {int panel_power_state,ulps_suspend_enabled,type;struct mipi_panel_info mipi;};
+struct mdss_panel_data {struct mdss_panel_info panel_info;};
+struct mdss_dsi_ctrl_pdata {int hw_rev,ndx,ulps,off_clocks_released;char *ctrl_base;struct mdss_panel_data panel_data;};
+#define container_of(p,t,m) ((t*)((char*)(p)-offsetof(t,m)))
+#define DSI_BUS_CLKS 1
+#define DSI_LINK_CLKS 2
+#define DSI_ALL_CLKS 3
+#define MIPI_CMD_PANEL 4
+#define MDSS_PANEL_POWER_ON 1
+#define MDSS_PANEL_POWER_OFF 0
+#define pr_debug(...) ((void)0)
+#define pr_err(...) ((void)0)
+#define wmb() ((void)0)
+static int bus, link, fault, reads, phy, reset, masks;
+static int mdss_dsi_clk_ctrl(struct mdss_dsi_ctrl_pdata *c,int t,int en) {
+    if (en && fault==t) return -EIO;
+    if (t&1) bus+=en?1:-1;
+    if (t&2) link+=en?1:-1;
+    assert(bus>=0 && link>=0);
+    return 0;
+}
+static int read_hw(void) { assert(bus>0); reads++; return 0x103; }
+#define MIPI_INP(addr) read_hw()
+#define MIPI_OUTP(addr,v) do {assert(bus && link && (v));} while (0)
+#define mdss_dsi_is_panel_on_interactive(p) ((p)->panel_info.panel_power_state==1)
+static void mdss_dsi_restore_intr_mask(void *p){assert(bus);masks++;}
+static int mdss_dsi_panel_power_ctrl(struct mdss_panel_data *p,int state){p->panel_info.panel_power_state=state;return 0;}
+#define mdss_dsi_phy_sw_reset(c) do {assert(bus);phy++;} while(0)
+#define mdss_dsi_phy_init(c) assert(bus)
+#define mdss_dsi_ctrl_setup(c) assert(bus)
+#define mdss_dsi_sw_reset(c,v) do {assert(bus && link);reset++;} while(0)
+#define mdss_dsi_pinctrl_set_state(c,v) 0
+#define mdss_dsi_panel_reset(c,v) (fault==7?-EIO:0)
+#define usleep(t) ((void)0)
+""", [(host,"mdss_dsi_get_hw_revision"),("drivers/video/msm/mdss/mdss_dsi.c","mdss_dsi_on")], """
+int main(void) {
+    struct mdss_dsi_ctrl_pdata c={0};
+    fault=1; assert(mdss_dsi_get_hw_revision(&c)==-EIO && !c.hw_rev && !reads);
+    fault=0; assert(!mdss_dsi_get_hw_revision(&c) && reads==1 && !bus && c.hw_rev==0x103);
+    fault=1; assert(!mdss_dsi_get_hw_revision(&c) && reads==1);
+    assert(mdss_dsi_on(&c.panel_data)==-EIO && !phy && !reset && !bus && !c.panel_data.panel_info.panel_power_state);
+    fault=2; assert(mdss_dsi_on(&c.panel_data)==-EIO && phy==1 && !reset && !bus && !link && !c.panel_data.panel_info.panel_power_state);
+    c.panel_data.panel_info.mipi.lp11_init=1;
+    fault=7; assert(mdss_dsi_on(&c.panel_data)==-EIO && !bus && !link && !c.panel_data.panel_info.panel_power_state);
+    fault=0; assert(!mdss_dsi_on(&c.panel_data) && bus==1 && link==1);
+    fault=1; assert(mdss_dsi_on(&c.panel_data)==-EIO && !masks && bus==1 && link==1);
+    fault=0; assert(!mdss_dsi_on(&c.panel_data) && masks==1 && bus==1 && link==1);
+    return 0;
+}
+""", arm_display=True)
+
+check("video stop unlocks on busy/error and only clears context on success", """
+#define MDSS_MDP_INTF0 1
+#define MASTER_CTX 0
+#define pr_err(...) ((void)0)
+#define IS_ERR_VALUE(x) ((x)<0)
+#define MDSS_XLOG(...) ((void)0)
+struct mdss_mdp_ctl { int offlock,intf_num;void *intf_ctx[1], *panel_data; };
+static int stop_rc, resets;
+static void mutex_lock(int *l){assert(!*l);*l=1;}
+static void mutex_unlock(int *l){assert(*l);*l=0;}
+static int mdss_mdp_video_intfs_stop(struct mdss_mdp_ctl *c,void *p,int n){assert(c->offlock && n==0);return stop_rc;}
+static void mdss_mdp_ctl_reset(struct mdss_mdp_ctl *c){assert(c->offlock);resets++;}
+""", [(video,"mdss_mdp_video_stop")], """
+int main(void) {
+    struct mdss_mdp_ctl c={.intf_num=1,.intf_ctx={(void*)1}};
+    stop_rc=-EBUSY; assert(mdss_mdp_video_stop(&c,0)==-EBUSY && !c.offlock && c.intf_ctx[0]);
+    stop_rc=-EIO; assert(mdss_mdp_video_stop(&c,0)==-EIO && !c.offlock && !resets);
+    stop_rc=0; assert(!mdss_mdp_video_stop(&c,0) && !c.offlock && !c.intf_ctx[0] && resets==1);
+    return 0;
+}
+""", arm_display=True)
+
+cache = "arch/arm/mach-msm/cache_erp.c"
+cache_src = (ROOT/cache).read_text()
+cache_defs = "\n".join(line for line in cache_src.splitlines() if line.startswith("#define L2ESR_"))
+check("L2 exceptions accept only isolated corrected tag/data status for every CPU mask", """
+typedef unsigned u32;
+#define BIT(n) (1U<<(n))
+""" + cache_defs, [(cache,"l2_isolated_corrected_error")], """
+int main(void) {
+    for (unsigned cpu=0; cpu<16; cpu++) {
+        unsigned m=cpu<<16;
+        assert(!l2_isolated_corrected_error(m));
+        assert(l2_isolated_corrected_error(m|4) && l2_isolated_corrected_error(m|16));
+        assert(l2_isolated_corrected_error(m|20));
+        for (unsigned bit=0; bit<32; bit++) {
+            if (bit==2 || bit==4 || (bit>=16 && bit<20)) continue;
+            assert(!l2_isolated_corrected_error(m|4|BIT(bit)));
+        }
+    }
+    return 0;
+}
+""", arm_display=True)
+
+
+check("panel power-down retry retains context and shuts down timing and bandwidth once", """
+typedef unsigned u32;
+#define MDSS_EVENT_BLANK 1
+#define MDSS_EVENT_PANEL_OFF 2
+#define MDSS_MDP_IRQ_INTF_VSYNC 3
+#define MDSS_MDP_IRQ_INTF_UNDER_RUN 4
+#define pr_debug(...) ((void)0)
+struct mdss_mdp_ctl {int intf_num;};
+struct mdss_panel_info {int fps;};
+struct mdss_mdp_video_ctx {int intf_num,ref_cnt;bool timegen_en,panel_off_pending;};
+static int fault, blanks, offs, stops, bandwidth, callbacks;
+static int mdss_mdp_ctl_intf_event(void *c,int ev,void *p){
+    if(ev==1)blanks++;else offs++;
+    return ev==fault?-EIO:0;
+}
+#define mdss_panel_get_framerate(p) ((p)->fps)
+static void mdss_mdp_turn_off_time_engine(void *c,struct mdss_mdp_video_ctx *ctx,int t){
+    assert(ctx->timegen_en && t==17);ctx->timegen_en=false;stops++;
+}
+static void mdss_bus_bandwidth_ctrl(bool en){assert(!en);bandwidth++;}
+#define mdss_mdp_set_intr_callback(a,b,c,d) ((void)callbacks++)
+""", [(video,"mdss_mdp_video_ctx_stop")], """
+int main(void){
+    struct mdss_mdp_ctl c={0};struct mdss_panel_info p={60};
+    struct mdss_mdp_video_ctx ctx={.timegen_en=true,.ref_cnt=1};
+    fault=1;assert(mdss_mdp_video_ctx_stop(&c,&p,&ctx)==-EIO && ctx.timegen_en && !stops);
+    fault=2;assert(mdss_mdp_video_ctx_stop(&c,&p,&ctx)==-EIO && !ctx.timegen_en);
+    assert(ctx.panel_off_pending && ctx.ref_cnt==1 && bandwidth==1 && !callbacks);
+    fault=0;assert(!mdss_mdp_video_ctx_stop(&c,&p,&ctx) && !ctx.panel_off_pending && !ctx.ref_cnt);
+    assert(blanks==2 && offs==2 && stops==1 && callbacks==2 && bandwidth==1);
+    return 0;
+}
+""",arm_display=True)
+
+check("framebuffer gets panel data at probe; failure balances parent and skips completion", """
+#define ENOENT 2
+#define EPROBE_DEFER 517
+#define pr_err(...) ((void)0)
+#define pr_info(...) ((void)0)
+struct device_node {struct device_node *parent;};
+struct device {struct device_node *of_node;};
+struct platform_device {struct device dev;};
+struct mdss_panel_data {bool active;};
+struct ops {void (*panel_register_done)(struct mdss_panel_data*);};
+static struct ops *mdp_instance;
+static struct device_node root,node={&root};
+static struct platform_device master,fb;
+static int fault, existing, put_calls, nodes, ready, probes;
+static struct device_node *of_parse_phandle(void *n,const char *name,int arg){return fault==1?NULL:&node;}
+static struct platform_device *of_find_device_by_node(struct device_node *n){
+    if(n==&root) return fault==2?NULL:&master;
+    return existing?&fb:NULL;
+}
+static void put_device(void *d){put_calls++;}
+static void of_node_put(void *n){nodes++;}
+static int mdss_fb_register_extra_panel(struct platform_device *d,void *p){return fault==4?-EINVAL:0;}
+static struct platform_device *of_platform_device_create_pdata(void *n,void *id,struct mdss_panel_data *p,void *parent){
+    assert(parent==&master.dev && p && p->active);probes++;return fault==3?NULL:&fb;
+}
+static void done(struct mdss_panel_data *p){assert(p->active);ready++;}
+""", [("drivers/video/msm/mdss/mdss_fb.c","mdss_register_panel")], """
+int main(void){
+    struct ops ops={done};struct platform_device dev={{&node}};struct mdss_panel_data p={0};
+    assert(mdss_register_panel(&dev,&p)==-EPROBE_DEFER);
+    mdp_instance=&ops;
+    for(fault=1;fault<=3;fault++)assert(mdss_register_panel(&dev,&p)==-ENODEV && !ready);
+    assert(put_calls==1 && nodes==2 && probes==1);
+    fault=0;assert(!mdss_register_panel(&dev,&p) && ready==1 && probes==2);
+    existing=1;fault=4;assert(mdss_register_panel(&dev,&p)==-EINVAL && ready==1);
+    fault=0;assert(!mdss_register_panel(&dev,&p) && ready==1 && put_calls==6 && nodes==5);
+    return 0;
+}
+""", arm_display=True)
+
+platform = "drivers/base/platform.c"
+check("OF board-owned panel survives failed registration, replacement and normal release", """
+#define GFP_KERNEL 0
+#define container_of(p,t,m) ((t*)((char*)(p)-offsetof(t,m)))
+struct device {void *platform_data;void (*release)(struct device *);};
+struct platform_device {struct device dev;void *mfd_cell,*resource;};
+struct platform_object {struct platform_device pdev;void *borrowed_data;};
+static int board, owned, replacement, frees, node_puts, objects, fail_copy;
+static struct platform_object a;
+static void kfree(void *p) {
+    assert(p!=&board);
+    if (p==&owned || p==&replacement) frees++;
+    if (p==&a) objects++;
+}
+static void *kmemdup(const void *p,size_t n,int gfp){return fail_copy?NULL:&replacement;}
+static void of_device_node_put(void *p){node_puts++;}
+""", [(platform,f) for f in ("platform_device_release",
+      "platform_device_init_borrowed_data","platform_device_add_data")], """
+int main(void) {
+    a.pdev.dev.release=platform_device_release;
+    platform_device_init_borrowed_data(&a.pdev,&board);
+    platform_device_release(&a.pdev.dev);
+    assert(!frees && node_puts==1 && objects==1);
+    fail_copy=1;
+    assert(platform_device_add_data(&a.pdev,&owned,4)==-ENOMEM && a.pdev.dev.platform_data==&board);
+    fail_copy=0;
+    assert(!platform_device_add_data(&a.pdev,&owned,4) && !a.borrowed_data && !frees);
+    platform_device_release(&a.pdev.dev);
+    assert(frees==1 && node_puts==2 && objects==2);
+    a.pdev.dev.platform_data=&owned;
+    assert(!platform_device_add_data(&a.pdev,NULL,0) && !a.pdev.dev.platform_data && frees==2);
+    a.pdev.dev.release=NULL; a.pdev.dev.platform_data=&owned;
+    assert(!platform_device_add_data(&a.pdev,NULL,0) && frees==3);
+    return 0;
+}
+""", arm_display=True)
+
+check("S6D6FA0 command results control panel state across ON and OFF retries", """
+typedef unsigned u32;
+#define DSI_CTRL_LEFT 0
+#define DSI_LP_MODE 1
+#define DSI_HS_MODE 2
+#define CMD_REQ_COMMIT 1
+#define CMD_REQ_HS_MODE 8
+#define CMD_REQ_LP_MODE 4
+#define DYNAMIC_MODE_SWITCH_IMMEDIATE 5
+#define MDSS_PANEL_BLANK_UNBLANK 0
+#define MDSS_PANEL_BLANK_BLANK 1
+#define pr_err(...) ((void)0)
+#define pr_debug(...) ((void)0)
+#define container_of(p,t,m) ((t*)((char*)(p)-offsetof(t,m)))
+struct dsi_panel_cmds {int cmd_cnt,link_state; void *cmds;};
+struct mdss_panel_info {int dcs_cmd_by_left,blank_state;struct {int mode,boot_mode,dms_mode;} mipi;};
+struct mdss_panel_data {struct mdss_panel_info panel_info;};
+struct dcs_cmd_req {void *cmds,*cb;int cmds_cnt,flags,rlen;};
+struct mdss_dsi_ctrl_pdata {int ndx,jactive_pwm;struct mdss_panel_data panel_data;
+    struct dsi_panel_cmds on_cmds,post_dms_on_cmds,off_cmds;};
+static int result, calls, flags;
+static int mdss_dsi_cmdlist_put(void *c,struct dcs_cmd_req *r){calls++; flags=r->flags;return result;}
+""", [(panel,fn) for fn in ("mdss_dsi_panel_cmds_send","mdss_dsi_panel_on","mdss_dsi_panel_off")],"""
+int main(void){
+    struct mdss_dsi_ctrl_pdata c={.jactive_pwm=1,.on_cmds={2,1},.off_cmds={1,2}};
+    struct mdss_panel_data *p=&c.panel_data;
+    p->panel_info.blank_state=1;
+    result=0;assert(mdss_dsi_panel_on(p)==-EIO && p->panel_info.blank_state==1);
+    result=-EBUSY;assert(mdss_dsi_panel_on(p)==-EBUSY && p->panel_info.blank_state==1);
+    result=32;assert(!mdss_dsi_panel_on(p) && !p->panel_info.blank_state && flags==5);
+    result=-EIO;assert(mdss_dsi_panel_off(p)==-EIO && !p->panel_info.blank_state);
+    result=4;assert(!mdss_dsi_panel_off(p) && p->panel_info.blank_state && flags==9);
+    c.ndx=1;p->panel_info.dcs_cmd_by_left=1;result=-EIO;
+    assert(!mdss_dsi_panel_on(p) && calls==5);
+    return 0;
+}
+""", arm_display=True)

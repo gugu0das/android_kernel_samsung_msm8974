@@ -40,6 +40,16 @@ int mdss_register_irq(struct mdss_hw *hw)
 	return 0;
 }
 
+void mdss_unregister_irq(struct mdss_hw *hw)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&mdss_lock, flags);
+	if (mdss_irq_handlers[hw->hw_ndx] == hw)
+		mdss_irq_handlers[hw->hw_ndx] = NULL;
+	spin_unlock_irqrestore(&mdss_lock, flags);
+}
+
 void mdss_enable_irq(struct mdss_hw *hw)
 {
 	unsigned long irq_flags;

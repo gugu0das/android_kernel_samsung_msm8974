@@ -67,6 +67,9 @@ struct mdss_dsi_event {
 	u32 event_pndx;
 	u32 event_gndx;
 	struct dsi_event_q todo_list[DSI_EVENT_Q_MAX];
+	struct dsi_event_q overflow[2];
+	u32 next_overflow;
+	struct mdss_dsi_ctrl_pdata *active;
 	spinlock_t event_lock;
 };
 
@@ -147,7 +150,7 @@ int mdss_dsi_ctrl_init(struct device *ctrl_dev,
 	ctrl->cmdlist_commit = mdss_dsi_cmdlist_commit;
 	previous = hw->ptr;
 	hw->ptr = ctrl;
-	rc = ctrl->mdss_util->register_irq(hw);
+	rc = ctrl->dsi_irq_line ? 0 : ctrl->mdss_util->register_irq(hw);
 	if (rc) {
 		hw->ptr = previous;
 		goto free_status;
@@ -162,6 +165,41 @@ free_rx:
 free_tx:
 	dsi_free_cmd_buf(ctrl_dev, &ctrl->tx_buf);
 	return rc;
+}
+
+static void dsi_cancel_events(struct mdss_dsi_event *ev,
+			      struct mdss_dsi_ctrl_pdata *ctrl)
+{
+	unsigned long flags;
+	u32 i;
+
+	spin_lock_irqsave(&ev->event_lock, flags);
+	for (i = ev->event_gndx; i != ev->event_pndx; i++) {
+		struct dsi_event_q *slot = &ev->todo_list[i % DSI_EVENT_Q_MAX];
+
+		if (slot->ctrl == ctrl)
+			slot->ctrl = NULL;
+	}
+	ev->overflow[ctrl->ndx].todo = 0;
+	spin_unlock_irqrestore(&ev->event_lock, flags);
+	wait_event(ev->event_q, ACCESS_ONCE(ev->active) != ctrl);
+}
+
+void mdss_dsi_ctrl_deinit(struct device *dev, struct mdss_dsi_ctrl_pdata *ctrl)
+{
+	struct mdss_hw *hw = ctrl->dsi_hw;
+	struct irq_info *shared = mdss_intr_line();
+
+	mdss_unregister_irq(hw);
+	if (shared)
+		synchronize_irq(shared->irq);
+	dsi_cancel_events(&dsi_event, ctrl);
+	ctrl_list[ctrl->ndx] = NULL;
+	hw->ptr = NULL;
+	hw->irq_info = NULL;
+	dsi_free_cmd_buf(dev, &ctrl->status_buf);
+	dsi_free_cmd_buf(dev, &ctrl->rx_buf);
+	dsi_free_cmd_buf(dev, &ctrl->tx_buf);
 }
 
 static void mdss_dsi_set_reg(struct mdss_dsi_ctrl_pdata *ctrl, int off,
@@ -179,23 +217,27 @@ static void mdss_dsi_set_reg(struct mdss_dsi_ctrl_pdata *ctrl, int off,
 	MIPI_OUTP(ctrl->ctrl_base + off, data);
 }
 
-void mdss_dsi_clk_req(struct mdss_dsi_ctrl_pdata *ctrl, int enable)
+int mdss_dsi_clk_req(struct mdss_dsi_ctrl_pdata *ctrl, int enable)
 {
+	int rc;
+
 	MDSS_XLOG(ctrl->ndx, enable, ctrl->mdp_busy, current->pid);
 	if (enable == 0) {
 		/* need wait before disable */
 		mutex_lock(&ctrl->cmd_mutex);
-		mdss_dsi_cmd_mdp_busy(ctrl);
+		rc = mdss_dsi_cmd_mdp_busy(ctrl);
 		mutex_unlock(&ctrl->cmd_mutex);
+		if (rc)
+			return rc;
 	}
 
 	MDSS_XLOG(ctrl->ndx, enable, ctrl->mdp_busy, current->pid);
-	mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, enable);
+	return mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, enable);
 }
 
 void mdss_dsi_pll_relock(struct mdss_dsi_ctrl_pdata *ctrl)
 {
-	int i, cnt;
+	int cnt, released = 0;
 
 	/*
 	 * todo: this code does not work very well with dual
@@ -204,12 +246,19 @@ void mdss_dsi_pll_relock(struct mdss_dsi_ctrl_pdata *ctrl)
 	cnt = ctrl->link_clk_cnt;
 
 	/* disable dsi clk */
-	for (i = 0; i < cnt; i++)
-		mdss_dsi_clk_ctrl(ctrl, DSI_LINK_CLKS, 0);
+	while (released < cnt) {
+		if (mdss_dsi_clk_ctrl(ctrl, DSI_LINK_CLKS, 0))
+			break;
+		released++;
+	}
 
 	/* enable dsi clk */
-	for (i = 0; i < cnt; i++)
-		mdss_dsi_clk_ctrl(ctrl, DSI_LINK_CLKS, 1);
+	while (released--) {
+		if (mdss_dsi_clk_ctrl(ctrl, DSI_LINK_CLKS, 1)) {
+			pr_err("%s: could not restore link clock\n", __func__);
+			break;
+		}
+	}
 }
 
 void mdss_dsi_enable_irq(struct mdss_dsi_ctrl_pdata *ctrl, u32 term)
@@ -301,17 +350,22 @@ void mdss_dsi_cmd_test_pattern(struct mdss_dsi_ctrl_pdata *ctrl)
 	MIPI_OUTP((ctrl->ctrl_base) + 0x015c, 0x0);
 }
 
-void mdss_dsi_get_hw_revision(struct mdss_dsi_ctrl_pdata *ctrl)
+int mdss_dsi_get_hw_revision(struct mdss_dsi_ctrl_pdata *ctrl)
 {
-	if (ctrl->hw_rev)
-		return;
+	int rc;
 
-	mdss_dsi_clk_ctrl(ctrl, DSI_BUS_CLKS, 1);
+	if (ctrl->hw_rev)
+		return 0;
+
+	rc = mdss_dsi_clk_ctrl(ctrl, DSI_BUS_CLKS, 1);
+	if (rc)
+		return rc;
 	ctrl->hw_rev = MIPI_INP(ctrl->ctrl_base);
-	mdss_dsi_clk_ctrl(ctrl, DSI_BUS_CLKS, 0);
+	rc = mdss_dsi_clk_ctrl(ctrl, DSI_BUS_CLKS, 0);
 
 	pr_debug("%s: ndx=%d hw_rev=%x\n", __func__,
 				ctrl->ndx, ctrl->hw_rev);
+	return rc;
 }
 
 void mdss_dsi_host_init(struct mdss_panel_data *pdata)
@@ -577,7 +631,10 @@ static void mdss_dsi_start_hs_clk_lane(struct mdss_dsi_ctrl_pdata *ctrl)
 	mutex_lock(&ctrl->clk_lane_mutex);
 	MDSS_XLOG(ctrl->ndx, ctrl->clk_lane_cnt, current->pid,
 			XLOG_FUNC_ENTRY);
-	mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 1);
+	if (mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 1)) {
+		mutex_unlock(&ctrl->clk_lane_mutex);
+		return;
+	}
 	if (ctrl->clk_lane_cnt) {
 		pr_err("%s: ndx=%d do-wait, cnt=%d\n",
 				__func__, ctrl->ndx, ctrl->clk_lane_cnt);
@@ -615,7 +672,10 @@ static void mdss_dsi_stop_hs_clk_lane(struct mdss_dsi_ctrl_pdata *ctrl)
 	if (ctrl->clk_lane_cnt == 0)	/* stopped already */
 		goto release;
 
-	mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 1);
+	if (mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 1)) {
+		mutex_unlock(&ctrl->clk_lane_mutex);
+		return;
+	}
 	/* fifo */
 	if (readl_poll_timeout(((ctrl->ctrl_base) + 0x000c),
 			   fifo,
@@ -1064,7 +1124,9 @@ int mdss_dsi_reg_status_check(struct mdss_dsi_ctrl_pdata *ctrl_pdata)
 
 	pr_debug("%s: Checking Register status\n", __func__);
 
-	mdss_dsi_clk_ctrl(ctrl_pdata, DSI_ALL_CLKS, 1);
+	ret = mdss_dsi_clk_ctrl(ctrl_pdata, DSI_ALL_CLKS, 1);
+	if (ret)
+		return ret;
 
 	ret = mdss_dsi_read_status(ctrl_pdata);
 
@@ -1221,7 +1283,9 @@ int mdss_dsi_bta_status_check(struct mdss_dsi_ctrl_pdata *ctrl_pdata)
 
 	pr_debug("%s: Checking BTA status\n", __func__);
 
-	mdss_dsi_clk_ctrl(ctrl_pdata, DSI_ALL_CLKS, 1);
+	ret = mdss_dsi_clk_ctrl(ctrl_pdata, DSI_ALL_CLKS, 1);
+	if (ret)
+		goto unlock;
 	spin_lock_irqsave(&ctrl_pdata->mdp_lock, flag);
 	INIT_COMPLETION(ctrl_pdata->bta_comp);
 	mdss_dsi_enable_irq(ctrl_pdata, DSI_BTA_TERM);
@@ -1239,6 +1303,7 @@ int mdss_dsi_bta_status_check(struct mdss_dsi_ctrl_pdata *ctrl_pdata)
 	mdss_dsi_clk_ctrl(ctrl_pdata, DSI_ALL_CLKS, 0);
 	pr_debug("%s: BTA done with ret: %d\n", __func__, ret);
 
+unlock:
 	mutex_unlock(&ctrl_pdata->cmd_mutex);
 
 	return ret;
@@ -1292,7 +1357,9 @@ static int mdss_dsi_cmd_dma_tpg_tx(struct mdss_dsi_ctrl_pdata *ctrl,
 		return -EINVAL;
 	}
 
-	mdss_dsi_get_hw_revision(ctrl);
+	ret = mdss_dsi_get_hw_revision(ctrl);
+	if (ret)
+		return ret;
 
 	if (ctrl->hw_rev < MDSS_DSI_HW_REV_103) {
 		pr_err("CMD DMA TPG not supported for this DSI version\n");
@@ -2083,7 +2150,7 @@ static int mdss_dsi_mdp_busy_tout_check(struct mdss_dsi_ctrl_pdata *ctrl)
 	unsigned long flag;
 	u32 isr;
 	bool stop_hs_clk = false;
-	int tout = 1;
+	int tout = 1, rc;
 
 	/*
 	 * two possible scenario:
@@ -2091,7 +2158,9 @@ static int mdss_dsi_mdp_busy_tout_check(struct mdss_dsi_ctrl_pdata *ctrl)
 	 * 2) DSI_INTR_CMD_MDP_DONE set and cleared (isr fired)
 	 * but event_thread not wakeup
 	 */
-	mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 1);
+	rc = mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 1);
+	if (rc)
+		return rc;
 	spin_lock_irqsave(&ctrl->mdp_lock, flag);
 
 	isr = MIPI_INP(ctrl->ctrl_base + 0x0110);
@@ -2115,14 +2184,15 @@ static int mdss_dsi_mdp_busy_tout_check(struct mdss_dsi_ctrl_pdata *ctrl)
 	if (stop_hs_clk)
 		mdss_dsi_stop_hs_clk_lane(ctrl);
 
-	complete_all(&ctrl->mdp_comp);
+	if (!tout)
+		complete_all(&ctrl->mdp_comp);
 
 	mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 0);
 
 	return tout;
 }
 
-void mdss_dsi_cmd_mdp_busy(struct mdss_dsi_ctrl_pdata *ctrl)
+int mdss_dsi_cmd_mdp_busy(struct mdss_dsi_ctrl_pdata *ctrl)
 {
 	unsigned long flags;
 	int need_wait = 0;
@@ -2146,16 +2216,21 @@ void mdss_dsi_cmd_mdp_busy(struct mdss_dsi_ctrl_pdata *ctrl)
 			rc = 1;
 		spin_unlock_irqrestore(&ctrl->mdp_lock, flags);
 		if (!rc) {
-			if (mdss_dsi_mdp_busy_tout_check(ctrl)) {
+			rc = mdss_dsi_mdp_busy_tout_check(ctrl);
+			if (rc < 0)
+				return rc;
+			if (rc) {
 				pr_err("%s: timeout error\n", __func__);
 				MDSS_XLOG_TOUT_HANDLER("mdp", "dsi0_ctrl",
 				"dsi0_phy", "dsi1_ctrl", "dsi1_phy", "panic");
+				return -ETIMEDOUT;
 			}
 		}
 	}
 
 	pr_debug("%s: %d done pid=%d\n", __func__, ctrl->ndx, current->pid);
 	MDSS_XLOG(ctrl->ndx, ctrl->mdp_busy, current->pid, XLOG_FUNC_EXIT);
+	return 0;
 }
 
 int mdss_dsi_cmdlist_tx(struct mdss_dsi_ctrl_pdata *ctrl,
@@ -2238,9 +2313,12 @@ int mdss_dsi_cmdlist_commit(struct mdss_dsi_ctrl_pdata *ctrl, int from_mdp)
 		hs_req = true;
 
 	/* make sure dsi_cmd_mdp is idle */
-	mdss_dsi_cmd_mdp_busy(ctrl);
-
-	mdss_dsi_get_hw_revision(ctrl);
+	rc = mdss_dsi_cmd_mdp_busy(ctrl);
+	if (rc)
+		goto fail;
+	rc = mdss_dsi_get_hw_revision(ctrl);
+	if (rc)
+		goto fail;
 
 	/* For DSI versions less than 1.3.0, CMD DMA TPG is not supported */
 	if (req && (ctrl->hw_rev < MDSS_DSI_HW_REV_103))
@@ -2262,12 +2340,16 @@ int mdss_dsi_cmdlist_commit(struct mdss_dsi_ctrl_pdata *ctrl, int from_mdp)
 			if (IS_ERR_VALUE(rc)) {
 				pr_err("IOMMU attach failed\n");
 				mdss_dsi_release_bus_vote(ctrl);
-				if (from_mdp)
-					mutex_unlock(&ctrl->cmd_mutex);
-				return rc;
+				goto fail;
 			}
 			use_iommu = true;
 		}
+	}
+
+	if (req) {
+		rc = mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 1);
+		if (rc)
+			goto release_votes;
 	}
 
 	if (from_mdp) { /* from mdp kickoff */
@@ -2295,7 +2377,6 @@ int mdss_dsi_cmdlist_commit(struct mdss_dsi_ctrl_pdata *ctrl, int from_mdp)
 
 	pr_debug("%s:  from_mdp=%d pid=%d\n", __func__, from_mdp, current->pid);
 
-	mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 1);
 
 	if (req->flags & CMD_REQ_HS_MODE)
 		mdss_dsi_set_tx_power_mode(0, &ctrl->panel_data);
@@ -2308,6 +2389,8 @@ int mdss_dsi_cmdlist_commit(struct mdss_dsi_ctrl_pdata *ctrl, int from_mdp)
 	if (req->flags & CMD_REQ_HS_MODE)
 		mdss_dsi_set_tx_power_mode(1, &ctrl->panel_data);
 
+	mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 0);
+release_votes:
 	if (!(req->flags & CMD_REQ_DMA_TPG)) {
 		if (use_iommu)
 			ctrl->mdss_util->iommu_ctrl(0);
@@ -2315,7 +2398,8 @@ int mdss_dsi_cmdlist_commit(struct mdss_dsi_ctrl_pdata *ctrl, int from_mdp)
 		mdss_dsi_release_bus_vote(ctrl);
 	}
 
-	mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 0);
+	if (rc)
+		goto fail;
 need_lock:
 
 	MDSS_XLOG(ctrl->ndx, from_mdp, ctrl->mdp_busy, current->pid,
@@ -2341,35 +2425,62 @@ need_lock:
 	}
 
 	return ret;
+
+fail:
+	if (from_mdp)
+		mutex_unlock(&ctrl->cmd_mutex);
+	return rc;
 }
 
 static void dsi_send_events(struct mdss_dsi_ctrl_pdata *ctrl,
 					u32 events, u32 arg)
 {
-	struct dsi_event_q *evq;
-
-
-	pr_debug("%s: ev=%x\n", __func__, events);
+	struct dsi_event_q *slot;
 
 	spin_lock(&dsi_event.event_lock);
-	evq = &dsi_event.todo_list[dsi_event.event_pndx++];
-	evq->todo = events;
-	evq->arg = arg;
-	evq->ctrl = ctrl;
-	dsi_event.event_pndx %= DSI_EVENT_Q_MAX;
+	if (dsi_event.event_pndx - dsi_event.event_gndx == DSI_EVENT_Q_MAX) {
+		/* The worker consumes recovery flags; arg is diagnostic only. */
+		slot = &dsi_event.overflow[ctrl->ndx];
+		slot->todo |= events;
+	} else {
+		slot = &dsi_event.todo_list[dsi_event.event_pndx++ % DSI_EVENT_Q_MAX];
+		slot->todo = events;
+	}
+	slot->ctrl = ctrl;
+	slot->arg = arg;
 	wake_up(&dsi_event.event_q);
 	spin_unlock(&dsi_event.event_lock);
+}
+
+static struct dsi_event_q dsi_pop_event(struct mdss_dsi_event *ev)
+{
+	struct dsi_event_q *slot = &ev->todo_list[ev->event_gndx++ % DSI_EVENT_Q_MAX];
+	struct dsi_event_q work = *slot;
+	unsigned int i;
+
+	/* Refill this slot at the tail, alternating controllers under load. */
+	for (i = 0; i < 2; i++) {
+		unsigned int index = (ev->next_overflow + i) % 2;
+		struct dsi_event_q *pending = &ev->overflow[index];
+
+		if (pending->todo) {
+			ev->todo_list[ev->event_pndx++ % DSI_EVENT_Q_MAX] = *pending;
+			pending->todo = 0;
+			ev->next_overflow = index ^ 1;
+			break;
+		}
+	}
+	return work;
 }
 
 static int dsi_event_thread(void *data)
 {
 	struct mdss_dsi_event *ev;
-	struct dsi_event_q *evq;
+	struct dsi_event_q work;
 	struct mdss_dsi_ctrl_pdata *ctrl;
 	unsigned long flag;
 	struct sched_param param;
 	u32 todo = 0, ln_status;
-	u32 arg;
 	int ret;
 
 	param.sched_priority = 16;
@@ -2382,13 +2493,14 @@ static int dsi_event_thread(void *data)
 	while (1) {
 		wait_event(ev->event_q, (ev->event_pndx != ev->event_gndx));
 		spin_lock_irqsave(&ev->event_lock, flag);
-		evq = &ev->todo_list[ev->event_gndx++];
-		todo = evq->todo;
-		ctrl = evq->ctrl;
-		arg = evq->arg;
-		evq->todo = 0;
-		ev->event_gndx %= DSI_EVENT_Q_MAX;
+		work = dsi_pop_event(ev);
+		todo = work.todo;
+		ctrl = work.ctrl;
+		ev->active = ctrl;
 		spin_unlock_irqrestore(&ev->event_lock, flag);
+
+		if (!ctrl)
+			continue;
 
 		pr_debug("%s: ev=%x\n", __func__, todo);
 
@@ -2397,10 +2509,10 @@ static int dsi_event_thread(void *data)
 
 		if (todo & DSI_EV_MDP_FIFO_UNDERFLOW) {
 			mutex_lock(&ctrl->mutex);
-			if (ctrl->recovery) {
+			if (ctrl->recovery &&
+			    !mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 1)) {
 				pr_debug("%s: Handling underflow event\n",
 							__func__);
-				mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 1);
 				mdss_dsi_sw_reset(ctrl, true);
 				ctrl->recovery->fxn(ctrl->recovery->data,
 					MDP_INTF_DSI_CMD_FIFO_UNDERFLOW);
@@ -2411,48 +2523,26 @@ static int dsi_event_thread(void *data)
 				"dsi1_ctrl", "dsi1_phy", "panic");
 		}
 
-		if (todo & DSI_EV_DSI_FIFO_EMPTY)
+		if ((todo & DSI_EV_DSI_FIFO_EMPTY) &&
+		    !mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 1)) {
 			mdss_dsi_sw_reset(ctrl, true);
+			mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 0);
+		}
 
-		if (todo & DSI_EV_DLNx_FIFO_OVERFLOW) {
-			mdss_dsi_get_hw_revision(ctrl);
+		if ((todo & DSI_EV_DLNx_FIFO_OVERFLOW) &&
+		    !mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 1)) {
 			mutex_lock(&dsi_mtx);
-			/*
-			 * For targets other than msm8994,
-			 * run the overflow recovery sequence only when
-			 * data lanes are in stop state and
-			 * clock lane is not in Stop State.
-			 */
+			if (!ctrl->hw_rev)
+				ctrl->hw_rev = MIPI_INP(ctrl->ctrl_base);
 			ln_status = MIPI_INP(ctrl->ctrl_base + 0x00a8);
-			pr_debug("%s: lane_status: 0x%x\n",
-				       __func__, ln_status);
-			if (ctrl->recovery
-					&& (ctrl->hw_rev != MDSS_DSI_HW_REV_103)
-					&& (ln_status
-						& DSI_DATA_LANES_STOP_STATE)
-					&& !(ln_status
-						& DSI_CLK_LANE_STOP_STATE)) {
-				pr_debug("%s: Handling overflow event.\n",
-								__func__);
-				mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 1);
-				mdss_dsi_ctl_phy_reset(ctrl,
-						DSI_EV_DLNx_FIFO_OVERFLOW);
-				mdss_dsi_err_intr_ctrl(ctrl,
-						DSI_INTR_ERROR_MASK, 1);
-				mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 0);
-			} else if (ctrl->recovery
-					&& (ctrl->hw_rev
-					    == MDSS_DSI_HW_REV_103)) {
-				pr_debug("%s: Handle overflow->Rev_103\n",
-								__func__);
-				mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 1);
-				mdss_dsi_ctl_phy_reset(ctrl,
-						DSI_EV_DLNx_FIFO_OVERFLOW);
-				mdss_dsi_err_intr_ctrl(ctrl,
-						DSI_INTR_ERROR_MASK, 1);
-				mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 0);
+			if (ctrl->recovery && (ctrl->hw_rev == MDSS_DSI_HW_REV_103 ||
+			    ((ln_status & DSI_DATA_LANES_STOP_STATE) &&
+			     !(ln_status & DSI_CLK_LANE_STOP_STATE)))) {
+				mdss_dsi_ctl_phy_reset(ctrl, DSI_EV_DLNx_FIFO_OVERFLOW);
+				mdss_dsi_err_intr_ctrl(ctrl, DSI_INTR_ERROR_MASK, 1);
 			}
 			mutex_unlock(&dsi_mtx);
+			mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 0);
 		}
 
 		if (todo & DSI_EV_MDP_BUSY_RELEASE) {
@@ -2465,19 +2555,24 @@ static int dsi_event_thread(void *data)
 			spin_unlock_irqrestore(&ctrl->mdp_lock, flag);
 
 			/* enable dsi error interrupt */
-			mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 1);
-			mdss_dsi_err_intr_ctrl(ctrl, DSI_INTR_ERROR_MASK, 1);
-			mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 0);
+			if (!mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 1)) {
+				mdss_dsi_err_intr_ctrl(ctrl, DSI_INTR_ERROR_MASK, 1);
+				mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 0);
+			}
 		}
 
 		if (todo & DSI_EV_STOP_HS_CLK_LANE)
 			mdss_dsi_stop_hs_clk_lane(ctrl);
 
-		if (todo & DSI_EV_LP_RX_TIMEOUT) {
-			mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 1);
+		if ((todo & DSI_EV_LP_RX_TIMEOUT) &&
+		    !mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 1)) {
 			mdss_dsi_ctl_phy_reset(ctrl, DSI_EV_LP_RX_TIMEOUT);
 			mdss_dsi_clk_ctrl(ctrl, DSI_ALL_CLKS, 0);
 		}
+		spin_lock_irqsave(&ev->event_lock, flag);
+		ev->active = NULL;
+		spin_unlock_irqrestore(&ev->event_lock, flag);
+		wake_up(&ev->event_q);
 	}
 
 	return 0;

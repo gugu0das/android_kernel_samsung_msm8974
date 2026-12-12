@@ -35,6 +35,10 @@ static void spin_lock_init(int *p) { *p = 1; }
 static void mutex_init(int *p) { *p = 1; }
 static void mutex_lock(int *p) { assert((*p)++ == 1); }
 static void mutex_unlock(int *p) { assert((*p)-- == 2); }
+#define spin_lock_irqsave(l,f) do { (f)=0; mutex_lock(l); } while (0)
+#define spin_unlock_irqrestore(l,f) do { (void)(f); mutex_unlock(l); } while (0)
+#define wait_event(q,cond) assert(cond)
+#define ACCESS_ONCE(v) (v)
 #define spin_lock mutex_lock
 #define spin_unlock mutex_unlock
 static int irqs, wakes, starts, fail_dma, fail_thread, fail_irq, requests;
@@ -71,7 +75,12 @@ static void dma_free_writecombine(struct device *dev, int size, char *start, uns
 	count_free++;
 }
 static int mdss_dsi_cmdlist_commit(void) { return 0; }
-static void *mdss_intr_line(void) { return &irqs; }
+struct irq_info {int irq;};
+static struct irq_info shared_line = {23};
+static int removals, synchronized;
+static struct irq_info *mdss_intr_line(void) { return &shared_line; }
+static void mdss_unregister_irq(struct mdss_hw *hw) { assert(hw->ptr); removals++; }
+static void synchronize_irq(int n) { assert(n==23); synchronized++; }
 static void wake_up(int *queue) { assert(*queue == 1); wakes++; }
 
 /* PRODUCTION FUNCTIONS */
@@ -135,5 +144,43 @@ int main(void)
 	}
 	assert(starts == 2 && irqs == 3 && wakes == 2 && count_alloc - count_free == 6);
 	assert(dsi_event.event_pndx == 2 && dsi_event.event_gndx == 0);
+	assert(dsi_pop_event(&dsi_event).ctrl == &c[0]);
+	assert(dsi_pop_event(&dsi_event).ctrl == &c[1]);
+	dsi_event.event_pndx = dsi_event.event_gndx = ~0u - 1;
+	for (i = 0; i < 4; i++)
+		dsi_send_events(&c[0], 1U << i, i);
+	assert(dsi_event.event_pndx != dsi_event.event_gndx);
+	dsi_send_events(&c[0], 16, 0);
+	dsi_send_events(&c[1], 32, 0);
+	dsi_send_events(&c[0], 64, 0);
+	for (i = 0; i < 4; i++) {
+		struct dsi_event_q item = dsi_pop_event(&dsi_event);
+		assert(item.ctrl == &c[0] && item.todo == (1U << i));
+	}
+	{
+		struct dsi_event_q a = dsi_pop_event(&dsi_event);
+		struct dsi_event_q b = dsi_pop_event(&dsi_event);
+		assert(a.ctrl == &c[0] && a.todo == (16|64));
+		assert(b.ctrl == &c[1] && b.todo == 32);
+	}
+	assert(dsi_event.event_pndx == dsi_event.event_gndx);
+	for (i=0; i<4; i++)
+		dsi_send_events(&c[i%2], 1, 0);
+	dsi_send_events(&c[0], 32, 0);
+	dsi_send_events(&c[1], 64, 0);
+	dsi_cancel_events(&dsi_event, &c[0]);
+	for (i=0; i<4; i++) {
+		struct dsi_event_q e = dsi_pop_event(&dsi_event);
+		assert(e.ctrl == (i%2 ? &c[1] : NULL));
+	}
+	assert(dsi_pop_event(&dsi_event).todo == 64);
+	assert(dsi_event.event_pndx == dsi_event.event_gndx);
+	for (i=0; i<2; i++)
+		mdss_dsi_ctrl_deinit(&device,&c[i]);
+	assert(removals==2 && synchronized==2 && count_alloc==count_free);
+	assert(!ctrl_list[0] && !ctrl_list[1] && !mdss_dsi0_hw.ptr && !mdss_dsi1_hw.ptr);
+	assert(!mdss_dsi_ctrl_init(&device,&c[0]));
+	mdss_dsi_ctrl_deinit(&device,&c[0]);
+	assert(count_alloc==count_free && !ctrl_list[0]);
 	return 0;
 }

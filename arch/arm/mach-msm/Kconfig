@@ -994,6 +994,14 @@ config MSM_L2_ERP_1BIT_PANIC
 
 	  For production builds, you should definitely say 'N' here.
 
+config MSM_L2_ERP_LOG_CORRECTED
+	bool "Only log isolated single-bit L2 tag or data errors"
+	depends on MSM_L2_ERP_1BIT_PANIC
+	help
+	  If only the single-bit tag/data status bits and the reporting CPU
+	  bits are present, log and acknowledge the corrected error. Keep the
+	  existing policy for modified lines, port errors and mixed syndromes.
+
 config MSM_L2_ERP_2BIT_PANIC
 	bool "Panic on unrecoverable L2 soft errors"
 	depends on MSM_CACHE_ERP

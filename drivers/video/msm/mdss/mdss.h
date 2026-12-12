@@ -344,6 +344,7 @@ struct mdss_util_intf {
 	struct mdss_panel_cfg* (*panel_intf_type)(int intf_val);
 };
 
+void mdss_unregister_irq(struct mdss_hw *hw);
 struct mdss_util_intf *mdss_get_util_intf(void);
 
 static inline struct ion_client *mdss_get_ionclient(void)

@@ -38,7 +38,7 @@ void *memset(void *dst, int c, size_t n)
 """ + body)
     subprocess.run([prefix+"gcc", "-O0", "-std=gnu99", "-marm", "-march=armv7-a",
                     "-ffreestanding", "-fno-builtin", "-nostdlib", "-Wl,-Ttext=0x10000,-e,main",
-                    str(src), "-o", str(elf)], check=True)
+                    str(src), "-lgcc", "-o", str(elf)], check=True)
     symbols = subprocess.check_output([prefix+"nm", str(elf)], text=True)
     entry = int(re.search(r"^([a-fA-F0-9]+) T main$", symbols, re.M)[1], 16)
     subprocess.run([prefix+"objcopy", "-O", "binary", str(elf), str(raw)], check=True)

@@ -368,6 +368,14 @@ static irqreturn_t msm_l1_erp_irq(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
+static bool l2_isolated_corrected_error(u32 status)
+{
+	u32 corrected = L2ESR_TSESB | L2ESR_DSESB;
+	u32 cpu = L2ESR_CPU_MASK << L2ESR_CPU_SHIFT;
+
+	return (status & corrected) && !(status & ~(corrected | cpu));
+}
+
 static irqreturn_t msm_l2_erp_irq(int irq, void *dev_id)
 {
 	unsigned int l2esr;
@@ -457,7 +465,9 @@ static irqreturn_t msm_l2_erp_irq(int irq, void *dev_id)
 	if (soft_error && print_alert)
 		msm_erp_dump_regions();
 
-	if (soft_error && !unrecoverable)
+	if (soft_error && !unrecoverable &&
+	    !(IS_ENABLED(CONFIG_MSM_L2_ERP_LOG_CORRECTED) &&
+	      l2_isolated_corrected_error(l2esr)))
 		ERP_1BIT_ERR("L2 single-bit error detected");
 
 	if (unrecoverable)

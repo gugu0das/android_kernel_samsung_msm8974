@@ -4114,19 +4114,25 @@ int mdss_register_panel(struct platform_device *pdev,
 	fb_pdev = of_find_device_by_node(node);
 	if (fb_pdev) {
 		rc = mdss_fb_register_extra_panel(fb_pdev, pdata);
-		if (rc == 0)
-			master_panel = false;
+		put_device(&fb_pdev->dev);
+		if (rc)
+			goto put_mdss;
+		master_panel = false;
 	} else {
 		pr_info("adding framebuffer device %s\n", dev_name(&pdev->dev));
-		fb_pdev = of_platform_device_create(node, NULL,
+		fb_pdev = of_platform_device_create_pdata(node, NULL, pdata,
 				&mdss_pdev->dev);
-		if (fb_pdev)
-			fb_pdev->dev.platform_data = pdata;
+		if (!fb_pdev) {
+			rc = -ENODEV;
+			goto put_mdss;
+		}
 	}
 
 	if (master_panel && mdp_instance->panel_register_done)
 		mdp_instance->panel_register_done(pdata);
 
+put_mdss:
+	put_device(&mdss_pdev->dev);
 mdss_notfound:
 	of_node_put(node);
 	return rc;

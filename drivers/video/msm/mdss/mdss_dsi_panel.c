@@ -141,16 +141,17 @@ u32 mdss_dsi_panel_cmd_read(struct mdss_dsi_ctrl_pdata *ctrl, char cmd0,
 	return 0;
 }
 
-static void mdss_dsi_panel_cmds_send(struct mdss_dsi_ctrl_pdata *ctrl,
+static int mdss_dsi_panel_cmds_send(struct mdss_dsi_ctrl_pdata *ctrl,
 			struct dsi_panel_cmds *pcmds, u32 flags)
 {
 	struct dcs_cmd_req cmdreq;
+	int rc;
 	struct mdss_panel_info *pinfo;
 
 	pinfo = &(ctrl->panel_data.panel_info);
 	if (pinfo->dcs_cmd_by_left) {
 		if (ctrl->ndx != DSI_CTRL_LEFT)
-			return;
+			return 0;
 	}
 
 	memset(&cmdreq, 0, sizeof(cmdreq));
@@ -167,7 +168,10 @@ static void mdss_dsi_panel_cmds_send(struct mdss_dsi_ctrl_pdata *ctrl,
 	cmdreq.rlen = 0;
 	cmdreq.cb = NULL;
 
-	mdss_dsi_cmdlist_put(ctrl, &cmdreq);
+	rc = mdss_dsi_cmdlist_put(ctrl, &cmdreq);
+	if (ctrl->jactive_pwm && (flags & CMD_REQ_COMMIT) && !rc)
+		return -EIO;
+	return rc < 0 ? rc : 0;
 }
 
 static char led_pwm1[2] = {0x51, 0x0};	/* DTYPE_DCS_WRITE1 */
@@ -277,9 +281,12 @@ static int jactive_panel_reset(struct mdss_dsi_ctrl_pdata *ctrl, int enable)
 	int rc = 0;
 
 	if (enable) {
+		if (ctrl->jactive_gpios_owned)
+			return 0;
 		rc = mdss_dsi_request_gpios(ctrl);
 		if (rc)
 			return rc;
+		ctrl->jactive_gpios_owned = true;
 		if (ctrl->panel_data.panel_info.cont_splash_enabled)
 			return 0;
 		msleep(20);
@@ -298,6 +305,8 @@ static int jactive_panel_reset(struct mdss_dsi_ctrl_pdata *ctrl, int enable)
 		return 0;
 	}
 
+	if (!ctrl->jactive_gpios_owned)
+		return 0;
 	gpio_set_value_cansleep(ctrl->rst_gpio, 0);
 	msleep(20);
 disable_backlight:
@@ -305,6 +314,7 @@ disable_backlight:
 disable_display:
 	gpio_set_value_cansleep(ctrl->disp_en_gpio, 0);
 release:
+	ctrl->jactive_gpios_owned = false;
 	gpio_free(ctrl->rst_gpio);
 	gpio_free(ctrl->bklt_en_gpio);
 	gpio_free(ctrl->disp_en_gpio);
@@ -704,6 +714,7 @@ static int mdss_dsi_panel_on(struct mdss_panel_data *pdata)
 {
 	struct mdss_dsi_ctrl_pdata *ctrl = NULL;
 	struct mdss_panel_info *pinfo;
+	int rc;
 	struct dsi_panel_cmds *on_cmds;
 
 	if (pdata == NULL) {
@@ -728,8 +739,11 @@ static int mdss_dsi_panel_on(struct mdss_panel_data *pdata)
 			(pinfo->mipi.boot_mode != pinfo->mipi.mode))
 		on_cmds = &ctrl->post_dms_on_cmds;
 
-	if (on_cmds->cmd_cnt)
-		mdss_dsi_panel_cmds_send(ctrl, on_cmds, CMD_REQ_COMMIT);
+	if (on_cmds->cmd_cnt) {
+		rc = mdss_dsi_panel_cmds_send(ctrl, on_cmds, CMD_REQ_COMMIT);
+		if (rc)
+			return rc;
+	}
 
 end:
 	pinfo->blank_state = MDSS_PANEL_BLANK_UNBLANK;
@@ -741,6 +755,7 @@ static int mdss_dsi_panel_off(struct mdss_panel_data *pdata)
 {
 	struct mdss_dsi_ctrl_pdata *ctrl = NULL;
 	struct mdss_panel_info *pinfo;
+	int rc;
 
 	if (pdata == NULL) {
 		pr_err("%s: Invalid input data\n", __func__);
@@ -758,8 +773,11 @@ static int mdss_dsi_panel_off(struct mdss_panel_data *pdata)
 			goto end;
 	}
 
-	if (ctrl->off_cmds.cmd_cnt)
-		mdss_dsi_panel_cmds_send(ctrl, &ctrl->off_cmds, CMD_REQ_COMMIT);
+	if (ctrl->off_cmds.cmd_cnt) {
+		rc = mdss_dsi_panel_cmds_send(ctrl, &ctrl->off_cmds, CMD_REQ_COMMIT);
+		if (rc)
+			return rc;
+	}
 
 end:
 	pinfo->blank_state = MDSS_PANEL_BLANK_BLANK;

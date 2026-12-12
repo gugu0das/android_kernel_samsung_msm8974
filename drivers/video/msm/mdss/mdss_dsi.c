@@ -229,6 +229,7 @@ static int mdss_dsi_panel_power_on(struct mdss_panel_data *pdata)
 		if (ret) {
 			pr_err("%s: failed to enable vregs for %s\n",
 				__func__, __mdss_dsi_pm_name(i));
+			i--;
 			goto error;
 		}
 	}
@@ -262,10 +263,13 @@ static int mdss_dsi_panel_power_on(struct mdss_panel_data *pdata)
 
 error:
 	if (ret) {
-		for (; i >= 0; i--)
+		for (; i >= 0; i--) {
+			if (i == DSI_CORE_PM)
+				continue;
 			msm_dss_enable_vreg(
 				ctrl_pdata->power_data[i].vreg_config,
 				ctrl_pdata->power_data[i].num_vreg, 0);
+		}
 	}
 	return ret;
 }
@@ -566,8 +570,14 @@ static int mdss_dsi_off(struct mdss_panel_data *pdata, int power_state)
 		goto panel_power_ctrl;
 	}
 
-	if (pdata->panel_info.type == MIPI_CMD_PANEL)
-		mdss_dsi_clk_ctrl(ctrl_pdata, DSI_ALL_CLKS, 1);
+	if (ctrl_pdata->off_clocks_released)
+		goto panel_power_ctrl;
+
+	if (pdata->panel_info.type == MIPI_CMD_PANEL) {
+		ret = mdss_dsi_clk_ctrl(ctrl_pdata, DSI_ALL_CLKS, 1);
+		if (ret)
+			goto end;
+	}
 
 	if (!pdata->panel_info.ulps_suspend_enabled) {
 		/* disable DSI controller */
@@ -577,7 +587,10 @@ static int mdss_dsi_off(struct mdss_panel_data *pdata, int power_state)
 		mdss_dsi_phy_disable(ctrl_pdata);
 	}
 
-	mdss_dsi_clk_ctrl(ctrl_pdata, DSI_ALL_CLKS, 0);
+	ret = mdss_dsi_clk_ctrl(ctrl_pdata, DSI_ALL_CLKS, 0);
+	if (ret)
+		goto end;
+	ctrl_pdata->off_clocks_released = true;
 
 panel_power_ctrl:
 	ret = mdss_dsi_panel_power_ctrl(pdata, power_state);
@@ -585,6 +598,8 @@ panel_power_ctrl:
 		pr_err("%s: Panel power off failed\n", __func__);
 		goto end;
 	}
+
+	ctrl_pdata->off_clocks_released = false;
 
 	if (panel_info->dynamic_fps
 	    && (panel_info->dfps_update == DFPS_SUSPEND_RESUME_MODE)
@@ -602,6 +617,7 @@ int mdss_dsi_switch_mode(struct mdss_panel_data *pdata, int mode)
 {
 	struct mdss_dsi_ctrl_pdata *ctrl_pdata = NULL;
 	struct mipi_panel_info *pinfo;
+	int rc;
 
 	if (!pdata) {
 		pr_err("%s: Invalid input data\n", __func__);
@@ -630,7 +646,9 @@ int mdss_dsi_switch_mode(struct mdss_panel_data *pdata, int mode)
 		return -EINVAL;
 	}
 
-	mdss_dsi_clk_ctrl(ctrl_pdata, DSI_ALL_CLKS, 1);
+	rc = mdss_dsi_clk_ctrl(ctrl_pdata, DSI_ALL_CLKS, 1);
+	if (rc)
+		return rc;
 	mdss_dsi_ctrl_setup(ctrl_pdata);
 	ctrl_pdata->switch_mode(pdata, mode);
 	mdss_dsi_clk_ctrl(ctrl_pdata, DSI_ALL_CLKS, 0);
@@ -643,6 +661,7 @@ static int mdss_dsi_reconfig(struct mdss_panel_data *pdata, int mode)
 {
 	struct mdss_dsi_ctrl_pdata *ctrl_pdata = NULL;
 	struct mipi_panel_info *pinfo;
+	int rc;
 
 	if (!pdata) {
 		pr_err("%s: Invalid input data\n", __func__);
@@ -656,7 +675,9 @@ static int mdss_dsi_reconfig(struct mdss_panel_data *pdata, int mode)
 
 	if (pinfo->dms_mode == DYNAMIC_MODE_SWITCH_IMMEDIATE) {
 		/* reset DSI */
-		mdss_dsi_clk_ctrl(ctrl_pdata, DSI_ALL_CLKS, 1);
+		rc = mdss_dsi_clk_ctrl(ctrl_pdata, DSI_ALL_CLKS, 1);
+		if (rc)
+			return rc;
 		mdss_dsi_sw_reset(ctrl_pdata, true);
 		mdss_dsi_ctrl_setup(ctrl_pdata);
 		mdss_dsi_controller_cfg(true, pdata);
@@ -714,8 +735,11 @@ int mdss_dsi_on(struct mdss_panel_data *pdata)
 	pr_debug("%s+: ctrl=%p ndx=%d cur_power_state=%d\n", __func__,
 		ctrl_pdata, ctrl_pdata->ndx, cur_power_state);
 
+	if (ctrl_pdata->off_clocks_released)
+		return -EBUSY;
+
 	pinfo = &pdata->panel_info;
-	mipi = &pdata->panel_info.mipi;
+	mipi = &pinfo->mipi;
 
 	if (mdss_dsi_is_panel_on_interactive(pdata)) {
 		/*
@@ -724,7 +748,11 @@ int mdss_dsi_on(struct mdss_panel_data *pdata)
 		 * to be restored to allow dcs command be
 		 * sent to panel
 		 */
+		ret = mdss_dsi_clk_ctrl(ctrl_pdata, DSI_BUS_CLKS, 1);
+		if (ret)
+			return ret;
 		mdss_dsi_restore_intr_mask(ctrl_pdata);
+		ret = mdss_dsi_clk_ctrl(ctrl_pdata, DSI_BUS_CLKS, 0);
 		pr_debug("%s: panel already on\n", __func__);
 		goto end;
 	}
@@ -745,7 +773,9 @@ int mdss_dsi_on(struct mdss_panel_data *pdata)
 	 * Phy. Phy and ctrl setup need to be done before enabling the link
 	 * clocks.
 	 */
-	mdss_dsi_clk_ctrl(ctrl_pdata, DSI_BUS_CLKS, 1);
+	ret = mdss_dsi_clk_ctrl(ctrl_pdata, DSI_BUS_CLKS, 1);
+	if (ret)
+		goto power_off;
 
 	/*
 	 * If ULPS during suspend feature is enabled, then DSI PHY was
@@ -762,7 +792,9 @@ int mdss_dsi_on(struct mdss_panel_data *pdata)
 	}
 
 	/* DSI link clocks need to be on prior to ctrl sw reset */
-	mdss_dsi_clk_ctrl(ctrl_pdata, DSI_LINK_CLKS, 1);
+	ret = mdss_dsi_clk_ctrl(ctrl_pdata, DSI_LINK_CLKS, 1);
+	if (ret)
+		goto release_bus;
 	mdss_dsi_sw_reset(ctrl_pdata, true);
 
 	/*
@@ -772,7 +804,11 @@ int mdss_dsi_on(struct mdss_panel_data *pdata)
 	if (mipi->lp11_init) {
 		if (mdss_dsi_pinctrl_set_state(ctrl_pdata, true))
 			pr_debug("reset enable: pinctrl not enabled\n");
-		mdss_dsi_panel_reset(pdata, 1);
+		ret = mdss_dsi_panel_reset(pdata, 1);
+		if (ret) {
+			mdss_dsi_clk_ctrl(ctrl_pdata, DSI_LINK_CLKS, 0);
+			goto release_bus;
+		}
 	}
 
 	if (mipi->init_delay)
@@ -792,7 +828,14 @@ int mdss_dsi_on(struct mdss_panel_data *pdata)
 
 end:
 	pr_debug("%s-:\n", __func__);
-	return 0;
+	return ret;
+
+release_bus:
+	mdss_dsi_clk_ctrl(ctrl_pdata, DSI_BUS_CLKS, 0);
+power_off:
+	if (mdss_dsi_panel_power_ctrl(pdata, cur_power_state))
+		pr_err("%s: panel power rollback failed\n", __func__);
+	return ret;
 }
 
 static int mdss_dsi_pinctrl_set_state(
@@ -867,7 +910,9 @@ static int mdss_dsi_unblank(struct mdss_panel_data *pdata)
 			__func__, ctrl_pdata, ctrl_pdata->ndx,
 			pdata->panel_info.blank_state, ctrl_pdata->ctrl_state);
 
-	mdss_dsi_clk_ctrl(ctrl_pdata, DSI_ALL_CLKS, 1);
+	ret = mdss_dsi_clk_ctrl(ctrl_pdata, DSI_ALL_CLKS, 1);
+	if (ret)
+		return ret;
 
 	if (pdata->panel_info.blank_state == MDSS_PANEL_BLANK_LOW_POWER) {
 		pr_debug("%s: dsi_unblank with panel always on\n", __func__);
@@ -920,7 +965,9 @@ static int mdss_dsi_blank(struct mdss_panel_data *pdata, int power_state)
 	pr_debug("%s+: ctrl=%p ndx=%d power_state=%d\n",
 		__func__, ctrl_pdata, ctrl_pdata->ndx, power_state);
 
-	mdss_dsi_clk_ctrl(ctrl_pdata, DSI_ALL_CLKS, 1);
+	ret = mdss_dsi_clk_ctrl(ctrl_pdata, DSI_ALL_CLKS, 1);
+	if (ret)
+		return ret;
 
 	if (mdss_panel_is_power_on_lp(power_state)) {
 		pr_debug("%s: low power state requested\n", __func__);
@@ -1387,7 +1434,9 @@ static int mdss_dsi_reset_write_ptr(struct mdss_panel_data *pdata)
 			panel_data);
 
 	pinfo = &ctrl_pdata->panel_data.panel_info;
-	mdss_dsi_clk_ctrl(ctrl_pdata, DSI_ALL_CLKS, 1);
+	rc = mdss_dsi_clk_ctrl(ctrl_pdata, DSI_ALL_CLKS, 1);
+	if (rc)
+		return rc;
 	/* Need to reset the DSI core since the pixel stream was stopped. */
 	mdss_dsi_sw_reset(ctrl_pdata, true);
 
@@ -1443,10 +1492,13 @@ static int mdss_dsi_link_ready(struct mdss_dsi_ctrl_pdata *ctrl)
 
 	rc = mdss_dsi_on(pdata);
 	/* Mode selection reads and writes controller registers. */
-	if (!rc || !pdata->defer_splash_kickoff)
-		mdss_dsi_op_mode_config(pdata->panel_info.mipi.mode, pdata);
-
-	return rc;
+	if (rc)
+		return rc;
+	rc = mdss_dsi_clk_ctrl(ctrl, DSI_BUS_CLKS, 1);
+	if (rc)
+		return rc;
+	mdss_dsi_op_mode_config(pdata->panel_info.mipi.mode, pdata);
+	return mdss_dsi_clk_ctrl(ctrl, DSI_BUS_CLKS, 0);
 }
 
 static int mdss_dsi_event_handler(struct mdss_panel_data *pdata,
@@ -1476,16 +1528,20 @@ static int mdss_dsi_event_handler(struct mdss_panel_data *pdata,
 		rc = mdss_dsi_link_ready(ctrl_pdata);
 		break;
 	case MDSS_EVENT_UNBLANK:
-		mdss_dsi_get_hw_revision(ctrl_pdata);
+		rc = mdss_dsi_get_hw_revision(ctrl_pdata);
+		if (rc)
+			break;
 
 		if (ctrl_pdata->on_cmds.link_state == DSI_LP_MODE)
 			rc = mdss_dsi_unblank(pdata);
 		break;
 	case MDSS_EVENT_PANEL_ON:
-		ctrl_pdata->ctrl_state |= CTRL_STATE_MDP_ACTIVE;
 		if (ctrl_pdata->on_cmds.link_state == DSI_HS_MODE)
 			rc = mdss_dsi_unblank(pdata);
-		pdata->panel_info.esd_rdy = true;
+		if (!rc) {
+			ctrl_pdata->ctrl_state |= CTRL_STATE_MDP_ACTIVE;
+			pdata->panel_info.esd_rdy = true;
+		}
 		break;
 	case MDSS_EVENT_BLANK:
 		power_state = (int) (unsigned long) arg;
@@ -1494,20 +1550,27 @@ static int mdss_dsi_event_handler(struct mdss_panel_data *pdata,
 		break;
 	case MDSS_EVENT_PANEL_OFF:
 		power_state = (int) (unsigned long) arg;
-		pdata->panel_info.esd_rdy = false;
-		ctrl_pdata->ctrl_state &= ~CTRL_STATE_MDP_ACTIVE;
-		if (ctrl_pdata->off_cmds.link_state == DSI_LP_MODE)
+		if (ctrl_pdata->off_cmds.link_state == DSI_LP_MODE) {
 			rc = mdss_dsi_blank(pdata, power_state);
+			if (rc)
+				break;
+		}
 		rc = mdss_dsi_off(pdata, power_state);
+		if (!rc) {
+			pdata->panel_info.esd_rdy = false;
+			ctrl_pdata->ctrl_state &= ~CTRL_STATE_MDP_ACTIVE;
+		}
 		break;
 	case MDSS_EVENT_CONT_SPLASH_FINISH:
 		if (ctrl_pdata->off_cmds.link_state == DSI_LP_MODE)
 			rc = mdss_dsi_blank(pdata, MDSS_PANEL_POWER_OFF);
+		if (rc)
+			break;
 		ctrl_pdata->ctrl_state &= ~CTRL_STATE_MDP_ACTIVE;
 		rc = mdss_dsi_cont_splash_on(pdata);
 		break;
 	case MDSS_EVENT_PANEL_CLK_CTRL:
-		mdss_dsi_clk_req(ctrl_pdata, (int) (unsigned long) arg);
+		rc = mdss_dsi_clk_req(ctrl_pdata, (int) (unsigned long) arg);
 		break;
 	case MDSS_EVENT_DSI_CMDLIST_KOFF:
 		mdss_dsi_cmdlist_commit(ctrl_pdata, 1);
@@ -1545,7 +1608,7 @@ static int mdss_dsi_event_handler(struct mdss_panel_data *pdata,
 		break;
 	case MDSS_EVENT_DSI_DYNAMIC_SWITCH:
 		mode = (u32)(unsigned long) arg;
-		mdss_dsi_switch_mode(pdata, mode);
+		rc = mdss_dsi_switch_mode(pdata, mode);
 		break;
 	case MDSS_EVENT_DSI_RECONFIG_CMD:
 		mode = (u32)(unsigned long) arg;
@@ -1856,27 +1919,17 @@ static int mdss_dsi_ctrl_probe(struct platform_device *pdev)
 		goto error_pan_node;
 	}
 
+	ctrl_pdata->cmd_clk_ln_recovery_en =
+		of_property_read_bool(pdev->dev.of_node,
+			"qcom,dsi-clk-ln-recovery");
+
+
 	rc = dsi_panel_device_register(dsi_pan_node, ctrl_pdata);
 	if (rc) {
 		pr_err("%s: dsi panel dev reg failed\n", __func__);
 		goto error_pan_node;
 	}
 
-	ctrl_pdata->cmd_clk_ln_recovery_en =
-		of_property_read_bool(pdev->dev.of_node,
-			"qcom,dsi-clk-ln-recovery");
-
-	if (mdss_dsi_is_te_based_esd(ctrl_pdata)) {
-		rc = devm_request_irq(&pdev->dev,
-			gpio_to_irq(ctrl_pdata->disp_te_gpio),
-			hw_vsync_handler, IRQF_TRIGGER_FALLING,
-			"VSYNC_GPIO", ctrl_pdata);
-		if (rc) {
-			pr_err("TE request_irq failed.\n");
-			goto error_pan_node;
-		}
-		disable_irq(gpio_to_irq(ctrl_pdata->disp_te_gpio));
-	}
 	pr_debug("%s: Dsi Ctrl->%d initialized\n", __func__, index);
 	return 0;
 
@@ -2003,25 +2056,23 @@ int mdss_dsi_retrieve_ctrl_resources(struct platform_device *pdev, int mode,
 static int mdss_dsi_irq_init(struct device *dev, int irq_no,
 			struct mdss_dsi_ctrl_pdata *ctrl)
 {
+	struct irq_info *info;
 	int ret;
 
-	ret = devm_request_irq(dev, irq_no, mdss_dsi_isr,
-				IRQF_DISABLED, "DSI", ctrl);
-	if (ret) {
-		pr_err("msm_dsi_irq_init request_irq() failed!\n");
-		return ret;
-	}
-
-	disable_irq(irq_no);
-	ctrl->dsi_hw->irq_info = kzalloc(sizeof(struct irq_info), GFP_KERNEL);
-	if (!ctrl->dsi_hw->irq_info) {
-		pr_err("no mem to save irq info: kzalloc fail\n");
+	info = devm_kzalloc(dev, sizeof(*info), GFP_KERNEL);
+	if (!info)
 		return -ENOMEM;
-	}
-	ctrl->dsi_hw->irq_info->irq = irq_no;
-	ctrl->dsi_hw->irq_info->irq_ena = false;
-
-	return ret;
+	info->irq = irq_no;
+	ctrl->dsi_hw->irq_info = info;
+	ret = ctrl->mdss_util->register_irq(ctrl->dsi_hw);
+	if (ret)
+		return ret;
+	ret = devm_request_irq(dev, irq_no, mdss_dsi_isr,
+			       IRQF_DISABLED, "DSI", ctrl);
+	if (ret)
+		return ret;
+	disable_irq(irq_no);
+	return 0;
 }
 
 int dsi_panel_device_register(struct device_node *pan_node,
@@ -2221,33 +2272,7 @@ int dsi_panel_device_register(struct device_node *pan_node,
 	if (ctrl_pdata->bklt_ctrl == BL_PWM)
 		mdss_dsi_panel_pwm_cfg(ctrl_pdata);
 
-	rc = mdss_dsi_ctrl_init(&ctrl_pdev->dev, ctrl_pdata);
-	if (ctrl_pdata->jactive_pwm)
-		e470s_diag_mark(E470S_DSI_HOST, rc);
-	if (rc) {
-		dev_err(&ctrl_pdev->dev, "DSI host initialization failed: %d\n", rc);
-		return rc;
-	}
-
-	ctrl_pdata->dsi_irq_line = of_property_read_bool(
-				ctrl_pdev->dev.of_node, "qcom,dsi-irq-line");
-
-	if (ctrl_pdata->dsi_irq_line) {
-		/* DSI has it's own irq line */
-		res = platform_get_resource(ctrl_pdev, IORESOURCE_IRQ, 0);
-		if (!res || res->start == 0) {
-			pr_err("%s:%d unable to get the MDSS irq resources\n",
-							__func__, __LINE__);
-			return -ENODEV;
-		}
-		rc = mdss_dsi_irq_init(&ctrl_pdev->dev, res->start, ctrl_pdata);
-		if (rc) {
-			dev_err(&ctrl_pdev->dev, "%s: failed to init irq\n",
-							__func__);
-			return rc;
-		}
-	}
-
+	ctrl_pdata->ndx = pinfo->pdest == DISPLAY_1 ? DSI_CTRL_0 : DSI_CTRL_1;
 	ctrl_pdata->pclk_rate = mipi->dsi_pclk_rate;
 	ctrl_pdata->byte_clk_rate = pinfo->clk_rate / 8;
 	pr_debug("%s: pclk=%d, bclk=%d\n", __func__,
@@ -2277,21 +2302,69 @@ int dsi_panel_device_register(struct device_node *pan_node,
 			MDSS_PANEL_POWER_ON);
 		if (rc) {
 			pr_err("%s: Panel power on failed\n", __func__);
-			return rc;
+			goto release_ulps;
 		}
 
+		rc = mdss_dsi_clk_ctrl(ctrl_pdata, DSI_ALL_CLKS, 1);
+		if (rc) {
+			mdss_dsi_panel_power_ctrl(&ctrl_pdata->panel_data, MDSS_PANEL_POWER_OFF);
+			goto release_ulps;
+		}
 		pinfo->blank_state = MDSS_PANEL_BLANK_UNBLANK;
-		mdss_dsi_clk_ctrl(ctrl_pdata, DSI_ALL_CLKS, 1);
 		ctrl_pdata->ctrl_state |=
 			(CTRL_STATE_PANEL_INIT | CTRL_STATE_MDP_ACTIVE);
 	} else {
 		pinfo->panel_power_state = MDSS_PANEL_POWER_OFF;
 	}
 
+	ctrl_pdata->dsi_irq_line = of_property_read_bool(
+				ctrl_pdev->dev.of_node, "qcom,dsi-irq-line");
+
+	rc = mdss_dsi_ctrl_init(&ctrl_pdev->dev, ctrl_pdata);
+	if (ctrl_pdata->jactive_pwm)
+		e470s_diag_mark(E470S_DSI_HOST, rc);
+	if (rc) {
+		dev_err(&ctrl_pdev->dev, "DSI host initialization failed: %d\n", rc);
+		goto release_splash;
+	}
+
+
+	if (ctrl_pdata->dsi_irq_line) {
+		/* DSI has it's own irq line */
+		res = platform_get_resource(ctrl_pdev, IORESOURCE_IRQ, 0);
+		if (!res || res->start == 0) {
+			pr_err("%s:%d unable to get the MDSS irq resources\n",
+							__func__, __LINE__);
+			rc = -ENODEV;
+			goto release_host;
+		}
+		rc = mdss_dsi_irq_init(&ctrl_pdev->dev, res->start, ctrl_pdata);
+		if (rc) {
+			dev_err(&ctrl_pdev->dev, "%s: failed to init irq\n",
+							__func__);
+			goto release_host;
+		}
+	}
+
+	if (mdss_dsi_is_te_based_esd(ctrl_pdata)) {
+		rc = devm_request_irq(&ctrl_pdev->dev,
+			gpio_to_irq(ctrl_pdata->disp_te_gpio),
+			hw_vsync_handler, IRQF_TRIGGER_FALLING,
+			"VSYNC_GPIO", ctrl_pdata);
+		if (rc) {
+			pr_err("TE request_irq failed.\n");
+			goto release_irq;
+		}
+		disable_irq(gpio_to_irq(ctrl_pdata->disp_te_gpio));
+	}
+
 	rc = mdss_register_panel(ctrl_pdev, &(ctrl_pdata->panel_data));
 	if (rc) {
 		pr_err("%s: unable to register MIPI DSI panel\n", __func__);
-		return rc;
+		if (mdss_dsi_is_te_based_esd(ctrl_pdata))
+			devm_free_irq(&ctrl_pdev->dev, gpio_to_irq(ctrl_pdata->disp_te_gpio),
+				      ctrl_pdata);
+		goto release_irq;
 	}
 
 	if (ctrl_pdata->jactive_pwm) {
@@ -2319,6 +2392,22 @@ int dsi_panel_device_register(struct device_node *pan_node,
 
 	pr_debug("%s: Panel data initialized\n", __func__);
 	return 0;
+
+release_irq:
+	if (ctrl_pdata->dsi_irq_line)
+		devm_free_irq(&ctrl_pdev->dev, ctrl_pdata->dsi_hw->irq_info->irq, ctrl_pdata);
+release_host:
+	mdss_dsi_ctrl_deinit(&ctrl_pdev->dev, ctrl_pdata);
+release_splash:
+	if (pinfo->cont_splash_enabled) {
+		mdss_dsi_clk_ctrl(ctrl_pdata, DSI_ALL_CLKS, 0);
+		mdss_dsi_panel_power_ctrl(&ctrl_pdata->panel_data, MDSS_PANEL_POWER_OFF);
+	}
+release_ulps:
+	if (pinfo->ulps_suspend_enabled)
+		msm_dss_enable_vreg(ctrl_pdata->power_data[DSI_CTRL_PM].vreg_config,
+			ctrl_pdata->power_data[DSI_CTRL_PM].num_vreg, 0);
+	return rc;
 }
 
 static const struct of_device_id mdss_dsi_ctrl_dt_match[] = {
