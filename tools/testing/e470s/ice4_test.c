@@ -41,7 +41,8 @@ struct regulator_dev { void *priv; };
 struct regulator_config { int ena_gpio; struct device *dev; struct device_node *of_node; void *driver_data, *init_data; };
 struct regulator_ops { int (*enable)(struct regulator_dev *); int (*disable)(struct regulator_dev *); int (*is_enabled)(struct regulator_dev *); };
 struct regulator_desc { const char *name; int type; struct regulator_ops *ops; void *owner; };
-static struct device_node root={0}, child={1}, provider={2};
+static struct device_node root={0}, child={1}, provider={2}, sdcc2={3};
+static bool virtual_binding, bad_slot;
 static struct device adapter={&root};
 static struct i2c_client client={{&child},0x19,&adapter}, dummy;
 static struct clk clocks[2]={{0},{1}};
@@ -58,8 +59,12 @@ static int registered, dummy_owned, publish_error, awake, hw_done, fail_after, o
 static int is(const char *a, const char *b) { while (*a && *a == *b) { ++a; ++b; } return *a == *b; }
 #define for_each_available_child_of_node(parent,n) for ((n)=&child;(n);(n)=NULL)
 static int of_machine_is_compatible(const char *s) { return !other_board && is(s,"samsung,jactivelteskt"); }
-static int of_device_is_compatible(struct device_node *n,const char *s) { return (n==&provider && is(s,"qcom,mmsscc-8974v2")) || (n==&child && is(s,"samsung,e470s-ice4")); }
-static int of_device_is_available(struct device_node *n) { return n==&provider; }
+static int of_device_is_compatible(struct device_node *n,const char *s) { return (n==&sdcc2 && is(s,"qcom,sdhci-msm")) || (n==&provider && is(s,"qcom,mmsscc-8974v2")) || (n==&child && is(s,"samsung,e470s-ice4")); }
+static int of_device_is_available(struct device_node *n) { return n==&provider || n==&sdcc2; }
+static void *of_find_property(struct device_node *n,const char *k,void *len) { return n==&child && virtual_binding && is(k,"samsung,sdio-host") ? n : NULL; }
+static struct device_node *of_parse_phandle(struct device_node *n,const char *k,int idx) { return &sdcc2; }
+static int of_alias_get_id(struct device_node *n,const char *name) { return n==&sdcc2 && !bad_slot ? 2 : -1; }
+static bool of_property_read_bool(struct device_node *n,const char *name) { return n==&sdcc2 && is(name,"samsung,virtual-card-detect"); }
 static void of_node_put(struct device_node *n) { (void)n; }
 static int of_property_match_string(struct device_node *n,const char *key,const char *name) { return is(name,"source")?0:1; }
 static int of_parse_phandle_with_args(struct device_node *n,const char *p,const char *cells,int i,struct of_phandle_args *a) { a->args_count=1; a->np=&provider; a->args[0]=invalid_id?0:(i?clk_camss_gp0_clk:clk_mmss_gp0_clk_src); return 0; }
@@ -184,6 +189,7 @@ int main(void)
 	corrupt_ack=1; assert(ice4_wlan_disable(&reg)==-EIO && bank==0x7a); corrupt_ack=0;
 	cd_low=1; assert(ice4_wlan_enable(&reg)==-EIO && !gated);
 	assert(!ice4_remove(&client) && !refs && !registered && !dummy_owned);
+	check_slot();
 	pins_owned = false;
 	qup.bus_pins_owned = false;
 	i2c_qup_resume(&qup);

@@ -8,7 +8,7 @@ from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM
 from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_SP
 
 
-def run(directory, body):
+def run(directory, body, instruction_limit=100000):
     directory = Path(directory)
     prefix = os.getenv("CROSS_COMPILE", "arm-eabi-")
     src, elf, raw = (directory / name for name in ("display.c", "display.elf", "display.bin"))
@@ -49,5 +49,5 @@ void *memset(void *dst, int c, size_t n)
     finish = 0xf0000
     arm.reg_write(UC_ARM_REG_SP, 0x20fff0)
     arm.reg_write(UC_ARM_REG_LR, finish)
-    arm.emu_start(entry, finish, count=100000)
+    arm.emu_start(entry, finish, count=instruction_limit)
     assert arm.reg_read(UC_ARM_REG_PC) == finish and arm.reg_read(UC_ARM_REG_R0) == 0
