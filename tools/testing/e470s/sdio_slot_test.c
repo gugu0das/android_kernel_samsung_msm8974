@@ -144,6 +144,9 @@ static int runtime_on, class_result, notifiers;
 static void *attach_slot(void *arg)
 {
 	e470s_sdio_register(&controller);
+#ifdef CONFIG_E470S_BCMDHD
+	assert(!dhd_slot_power(1));
+#endif
 	return NULL;
 }
 static void *detach_supplier(void *arg)
@@ -173,9 +176,14 @@ static void check_unbind_race(void)
 	pthread_mutex_unlock(&test_lock);
 	assert(!pthread_join(attach, NULL) && !pthread_join(detach, NULL));
 	assert(!presence && !dummy_owned && !refs && !(bank & 8));
-	assert(inserted == before+1 && removed == drains);
+#ifdef CONFIG_E470S_BCMDHD
+	assert(dhd_slot_detect(1) == -EPROBE_DEFER);
+#else
+	++before;
+#endif
+	assert(inserted == before && removed == drains);
 	e470s_sdio_pm(NULL, PM_POST_SUSPEND, NULL);
-	assert(inserted == before+1);
+	assert(inserted == before);
 	e470s_sdio_unregister(&controller);
 	bound_host = 0;
 }
@@ -253,6 +261,59 @@ static void check_slot(void)
 	bad_slot = true;
 	assert(ice4_probe(&client, NULL) == -EINVAL && !dummy_owned && !refs);
 	bad_slot = false;
+#ifdef CONFIG_E470S_BCMDHD
+	assert(dhd_slot_power(1) == -EPROBE_DEFER);
+	assert(!ice4_probe(&client, NULL) && !presence && !(bank & 8));
+	assert(dhd_slot_detect(1) == -EIO);
+	slot_dev.of_node = &root;
+	assert(dhd_slot_power(1) == -ENODEV);
+	slot_dev.of_node = &sdcc2;
+	shakes = 2;
+	assert(dhd_slot_power(1) == -EIO && !presence && !(bank & 8));
+	shakes = 1;
+	assert(!dhd_slot_power(1) && !presence && (bank & 8));
+	/* Sleep between power and detect cancels the unfinished request. */
+	e470s_sdio_pm(NULL, PM_SUSPEND_PREPARE, NULL);
+	assert(!(bank & 8) && dhd_slot_power(1) == -EBUSY);
+	e470s_sdio_pm(NULL, PM_POST_SUSPEND, NULL);
+	assert(!presence && dhd_slot_detect(1) == -EIO);
+	assert(!dhd_slot_power(1));
+	read_failures = 2;
+	assert(dhd_slot_detect(1) == -EIO && !presence && !(bank & 8));
+	assert(!dhd_slot_power(1) && !dhd_slot_detect(1));
+	assert(!dhd_slot_detect(1) && inserted == 1 && sdhci_do_get_cd(&controller));
+	/* MMC owns suspend while an SDIO function is attached. */
+	e470s_sdio_pm(NULL, PM_SUSPEND_PREPARE, NULL);
+	assert(presence && (bank & 8) && dhd_slot_detect(1) == -EBUSY);
+	e470s_sdio_pm(NULL, PM_POST_SUSPEND, NULL);
+	assert(presence && inserted == 1);
+	write_land = 0;
+	write_failures = 2;
+	assert(dhd_slot_power(0) == -EIO && !presence && need_off);
+	assert(!dhd_slot_detect(0) && !need_off && !(bank & 8));
+	assert(removed == 1 && drains == 1);
+	for (int j = 0; j < 256; ++j) {
+		bank = j & ~8;
+		assert(!dhd_slot_power(1) && !presence && bank == (j | 8));
+		assert(!dhd_slot_detect(1) && presence);
+		bank ^= 0x10;
+		assert(!dhd_slot_power(0) && !dhd_slot_detect(0) && !presence);
+		assert(bank == ((j & ~8) ^ 0x10));
+	}
+	assert(!dhd_slot_power(1) && !dhd_slot_detect(1));
+	e470s_sdio_pm(NULL, PM_SUSPEND_PREPARE, NULL);
+	assert(dhd_slot_power(0) == -EBUSY && deferred_off);
+	e470s_sdio_pm(NULL, PM_POST_SUSPEND, NULL);
+	assert(!presence && !(bank & 8) && !deferred_off);
+	assert(!dhd_slot_power(1));
+	e470s_sdio_unregister(&controller);
+	assert(!presence && !(bank & 8) && dhd_slot_detect(1) == -EPROBE_DEFER);
+	assert(!ice4_remove(&client));
+#ifndef ICE4_ARM_TEST
+	check_unbind_race();
+#endif
+	return;
+#endif
 	assert(!ice4_probe(&client, NULL) && presence && !registered);
 	assert(sdhci_do_get_cd(&controller) && inserted == 1 && bank == 0x3a);
 	assert(e470s_wlan_register(&duplicate) == -EBUSY && presence);

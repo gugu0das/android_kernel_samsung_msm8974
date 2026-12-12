@@ -163,6 +163,30 @@
 	status = "ok";
 };
 
+/* Shared by r00/r03. The optional DHD board driver owns only HOST_WAKE. */
+&soc {
+	e470s-wlan {
+		compatible = "samsung,e470s-bcm4335";
+		samsung,sdio-host = <&sdhc_2>;
+		host-wake-gpios = <&msmgpio 54 0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&e470s_wlan_wake>;
+	};
+};
+
+&tlmm_pinmux {
+	wlan-host-wake {
+		qcom,pins = <&gp 54>;
+		qcom,num-grp-pins = <1>;
+		qcom,pin-func = <0>;
+		label = "wlan-host-wake";
+		e470s_wlan_wake: gpio {
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+	};
+};
+
 /* ICE4 verifies WLAN_EN before the virtual slot reports a card. */
 &sdhc_2 {
 	vdd-supply = <&pm8941_s3>;

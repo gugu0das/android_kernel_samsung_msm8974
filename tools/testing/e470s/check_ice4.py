@@ -32,7 +32,7 @@ def main():
                                              'i2c_qup_suspend', 'i2c_qup_resume'))
     before, after = TEST.read_text().split('/* driver under test */')
     board = (ROOT / 'drivers/mmc/host/e470s-sdio.c').read_text()
-    board = board[board.index('static DEFINE_MUTEX'):board.index('/* PRE must')]
+    board = board[board.index('static DEFINE_MUTEX'):board.index('static struct notifier_block e470s_sleep')]
     decl = (ROOT / 'include/linux/mmc/e470s-sdio.h').read_text()
     decl = decl[decl.index('struct e470s_wlan_power {'):decl.index('#ifdef CONFIG_')]
     sdhci = (ROOT / 'drivers/mmc/host/sdhci.c').read_text()
@@ -84,6 +84,14 @@ def main():
             run(tmp, '#define ICE4_ARM_TEST\n' + body, instruction_limit=8000000)
             print('PASS ARMv7 ICE4 probe/remove, SDHCI get_cd, probe order, failure and retry, power-off and sleep cycles')
         print('PASS all 256 initial ICE4 bank bytes, BT_EN/BT_WAKE changes during sleep, failed settle and retry')
+        subprocess.run(['cc', '-std=gnu99', '-Wall', '-Werror', '-pthread', '-DCONFIG_E470S_BCMDHD',
+                        str(path), '-o', str(tmp/'dhd')], check=True)
+        subprocess.run([str(tmp/'dhd')], check=True)
+        print('PASS module-owned SDCC2, late supplier, settle/unbind race, failed reads and suspend')
+        if args.arm:
+            run(tmp, '#define CONFIG_E470S_BCMDHD 1\n#define ICE4_ARM_TEST\n' + body,
+                instruction_limit=8000000)
+            print('PASS ARMv7 DHD slot power/detect separation, 256 bank patterns, rollback and suspend')
 
 
 if __name__ == '__main__':
