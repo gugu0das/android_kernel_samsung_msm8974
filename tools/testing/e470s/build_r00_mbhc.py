@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile two test objects with BOOT10 flags. Link only for ARM replay."""
+"""Compile MBHC test objects with BOOT10 flags. Link only for ARM replay."""
 import argparse
 import os
 from pathlib import Path
@@ -10,7 +10,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def build_overlay(build, output):
+def build_overlay(build, output, taiko=False):
     prefix = os.getenv('CROSS_COMPILE', 'arm-eabi-')
 
     def symbols(binary, *args):
@@ -19,8 +19,11 @@ def build_overlay(build, output):
 
     absolute = {s: a for a, t, s in symbols(build/'vmlinux') if t.isupper()}
     with tempfile.TemporaryDirectory() as tmp:
-        objs, unresolved = [], set()
-        for name in ('sound/soc/msm/msm8974.c', 'sound/soc/codecs/wcd9xxx-mbhc.c'):
+        objs, unresolved, defined = [], set(), set()
+        sources = ['sound/soc/msm/msm8974.c', 'sound/soc/codecs/wcd9xxx-mbhc.c']
+        if taiko:
+            sources.append('sound/soc/codecs/wcd9320.c')
+        for name in sources:
             rel = Path(name)
             target = Path(tmp)/(rel.stem+'.o')
             # Use only flags from the original build. Do not rerun the
@@ -36,6 +39,8 @@ def build_overlay(build, output):
                            check=True, cwd=build)
             objs.append(str(target))
             unresolved.update(line[-1] for line in symbols(target, '-u'))
+            defined.update(line[-1] for line in symbols(target, '-g', '--defined-only'))
+        unresolved.difference_update(defined)
         bindings = [f'--defsym={s}=0x{absolute[s]}' for s in sorted(unresolved)]
         subprocess.run([prefix+'ld', '-Ttext=0xc1800000', '-Tdata=0xc1900000',
                         '-e', 'wcd9xxx_mbhc_set_keycode', '-o', str(output.resolve()),
@@ -46,5 +51,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('build', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--taiko', action='store_true', help='include the codec SSR callback')
     args = parser.parse_args()
-    build_overlay(args.build.resolve(), args.output)
+    build_overlay(args.build.resolve(), args.output, args.taiko)
