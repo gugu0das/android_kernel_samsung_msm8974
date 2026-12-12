@@ -692,13 +692,13 @@ EXPORT_SYMBOL(msm_rpm_add_kvp_data_noirq);
 
 #ifdef CONFIG_E470S_BOOTDIAG
 /*
- * The serialized proxy loop owns the active handle until wait returns.
+ * The serialized proxy loop owns each handle until wait returns.
  * Match it before writing to SMD so a reply before send returns is visible.
  * Only the numeric ID crosses to RX. Never dereference a traced pointer.
  */
 static struct msm_rpm_request *s1_request;
 static u32 s1_id;
-static unsigned long s1_events;
+static atomic_t s1_events[3];
 
 void e470s_rpm_watch(struct msm_rpm_request *handle)
 {
@@ -708,10 +708,18 @@ void e470s_rpm_watch(struct msm_rpm_request *handle)
 
 static void s1_queue(struct msm_rpm_request *req, int rc)
 {
+	unsigned int i;
+
 	if (req != ACCESS_ONCE(s1_request))
 		return;
 	ACCESS_ONCE(s1_request) = NULL;
-	/* One proxy release per boot. IDs 0 and 1 are reserved. */
+	/* Arm one sample per event per issued ID. A delayed callback
+	 * with the previous ID must not consume the next ID's sample.
+	 */
+	for (i = 0; i < ARRAY_SIZE(s1_events); i++)
+		atomic_set(&s1_events[i], req->msg_hdr.msg_id);
+	/* Publish the event slots before revealing the new ID to RX. */
+	smp_wmb();
 	ACCESS_ONCE(s1_id) = req->msg_hdr.msg_id;
 	/* Publish the ID before the outgoing SMD write can trigger RX. */
 	smp_wmb();
@@ -730,13 +738,14 @@ static void s1_channel(unsigned int bit, const char *name)
 {
 	u32 id = ACCESS_ONCE(s1_id);
 
-	if (id && !test_and_set_bit(bit, &s1_events))
+	if (id && atomic_cmpxchg(&s1_events[bit], id, 0) == id)
 		e470s_diag_step(name, id);
 }
 
 static bool s1_rx(u32 id)
 {
-	return s1_match(id) && !test_and_set_bit(2, &s1_events);
+	return s1_match(id) &&
+		atomic_cmpxchg(&s1_events[2], id, 0) == id;
 }
 #else
 static inline void s1_queue(struct msm_rpm_request *req, int rc) {}

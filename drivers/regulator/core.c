@@ -150,7 +150,7 @@ const char *__init e470s_proxy_snapshot(struct regulator *reg, unsigned int *use
 }
 
 /*
- * The late proxy loop already serializes this single synchronous call.
+ * The late proxy loop serializes disable and voltage release.
  * Keep both identities scoped to its lifetime. A racing task, an interrupt
  * or a recursive disable of another supply must not produce S1 markers.
  * Readers compare identities only and never dereference these pointers.
@@ -162,6 +162,18 @@ bool e470s_s1_tracing(struct regulator_dev *rdev)
 {
 	return rdev && ACCESS_ONCE(s1_device) == rdev &&
 		ACCESS_ONCE(s1_owner) == current && !in_interrupt();
+}
+
+int __init e470s_s1_unvote(struct regulator *reg)
+{
+	int ret;
+
+	ACCESS_ONCE(s1_owner) = current;
+	ACCESS_ONCE(s1_device) = reg->rdev;
+	ret = regulator_set_voltage(reg, 0, INT_MAX);
+	ACCESS_ONCE(s1_device) = NULL;
+	ACCESS_ONCE(s1_owner) = NULL;
+	return ret;
 }
 
 int __init e470s_s1_disable(struct regulator *reg)
@@ -2583,8 +2595,13 @@ int regulator_set_voltage(struct regulator *regulator, int min_uV, int max_uV)
 	struct regulator_dev *rdev = regulator->rdev;
 	int ret = 0;
 	int old_min_uV, old_max_uV;
+	bool trace = e470s_s1_tracing(rdev);
 
+	if (trace)
+		e470s_diag_step("P10_V_LOCK_IN", 0);
 	mutex_lock(&rdev->mutex);
+	if (trace)
+		e470s_diag_step("P10_V_LOCKED", rdev->use_count);
 
 	/* If we're setting the same range as last time the change
 	 * should be a noop (some cpufreq implementations use the same
@@ -2615,7 +2632,11 @@ int regulator_set_voltage(struct regulator *regulator, int min_uV, int max_uV)
 	if (ret < 0)
 		goto out2;
 
+	if (trace)
+		e470s_diag_step("P10_V_MIN", min_uV);
 	ret = _regulator_do_set_voltage(rdev, min_uV, max_uV);
+	if (trace)
+		e470s_diag_step("P10_V_SET_RET", ret);
 	if (ret < 0)
 		goto out2;
 	

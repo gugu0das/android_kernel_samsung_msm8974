@@ -426,7 +426,7 @@ static int rpm_vreg_send_request(struct rpm_regulator *regulator, u32 set)
 					: rpm_vreg->handle_sleep);
 	bool trace = e470s_s1_tracing(regulator->rdev);
 	bool active = set == RPM_SET_ACTIVE;
-	bool watch = trace && active && !rpm_vreg->allow_atomic;
+	bool watch = trace && !rpm_vreg->allow_atomic;
 	int rc;
 	u32 id;
 
@@ -518,6 +518,8 @@ static int rpm_vreg_aggregate_requests(struct rpm_regulator *regulator)
 	u32 param_sleep[RPM_REGULATOR_PARAM_MAX];
 	u32 modified_active, modified_sleep;
 	struct rpm_regulator *reg;
+	bool trace = e470s_s1_tracing(regulator->rdev);
+	u32 other_active = 0, other_sleep = 0, peer_flags = 0;
 	bool sleep_set_differs = false;
 	bool send_active = false;
 	bool send_sleep = false;
@@ -534,6 +536,22 @@ static int rpm_vreg_aggregate_requests(struct rpm_regulator *regulator)
 	 * and sleep sets.
 	 */
 	list_for_each_entry(reg, &rpm_vreg->reg_list, list) {
+		/* Same resource lock and inputs as the actual aggregate. No
+		 * regulator calls or traversal of another provider's users.
+		 */
+		if (trace && reg != regulator) {
+			u32 uv = reg->req.param[RPM_REGULATOR_PARAM_VOLTAGE];
+			u32 en = reg->req.param[RPM_REGULATOR_PARAM_ENABLE];
+
+			if (reg->set_active) {
+				peer_flags |= BIT(0) | (en ? BIT(2) : 0);
+				other_active = max(other_active, uv);
+			}
+			if (reg->set_sleep) {
+				peer_flags |= BIT(1) | (en ? BIT(3) : 0);
+				other_sleep = max(other_sleep, uv);
+			}
+		}
 		if (reg->set_active) {
 			rpm_vreg_aggregate_params(param_active, reg->req.param);
 			modified_active |= reg->req.modified;
@@ -559,7 +577,14 @@ static int rpm_vreg_aggregate_requests(struct rpm_regulator *regulator)
 	}
 
 	/* Aggregated software enables, not physical rail state. */
-	if (e470s_s1_tracing(regulator->rdev)) {
+	if (trace) {
+		e470s_diag_step("P10_PEERS", peer_flags);
+		e470s_diag_step("P10_OTHER_A_UV", other_active);
+		e470s_diag_step("P10_OTHER_S_UV", other_sleep);
+		e470s_diag_step("P10_A_UV",
+				param_active[RPM_REGULATOR_PARAM_VOLTAGE]);
+		e470s_diag_step("P10_S_UV",
+				param_sleep[RPM_REGULATOR_PARAM_VOLTAGE]);
 		e470s_diag_step("P8_ACTIVE_EN",
 				param_active[RPM_REGULATOR_PARAM_ENABLE]);
 		e470s_diag_step("P8_SLEEP_EN",
@@ -596,6 +621,14 @@ static int rpm_vreg_aggregate_requests(struct rpm_regulator *regulator)
 		if (rc)
 			return rc;
 		send_sleep = modified_sleep;
+	}
+
+	/* KVPs prepared here can still be filtered by the transport. */
+	if (trace) {
+		e470s_diag_step("P10_A_KEYS",
+				send_active ? modified_active : 0);
+		e470s_diag_step("P10_S_KEYS",
+				send_sleep ? modified_sleep : 0);
 	}
 
 	/* Send active set request to the RPM if it contains new KVPs. */
@@ -740,10 +773,15 @@ static int rpm_vreg_set_voltage(struct regulator_dev *rdev, int min_uV,
 	struct rpm_regulator *reg = rdev_get_drvdata(rdev);
 	int rc = 0;
 	u32 prev_voltage;
+	bool trace = e470s_s1_tracing(rdev);
 
+	if (trace)
+		e470s_diag_step("P10_V_RPM_IN", min_uV);
 	rpm_vreg_lock(reg->rpm_vreg);
 
 	prev_voltage = reg->req.param[RPM_REGULATOR_PARAM_VOLTAGE];
+	if (trace)
+		e470s_diag_step("P10_V_OLD", prev_voltage);
 	RPM_VREG_SET_PARAM(reg, VOLTAGE, min_uV);
 
 	/*
@@ -761,6 +799,8 @@ static int rpm_vreg_set_voltage(struct regulator_dev *rdev, int min_uV,
 	}
 
 	rpm_vreg_unlock(reg->rpm_vreg);
+	if (trace)
+		e470s_diag_step("P10_V_RPM_RET", rc);
 
 	return rc;
 }

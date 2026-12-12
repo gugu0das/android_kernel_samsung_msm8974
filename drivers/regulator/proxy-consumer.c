@@ -208,7 +208,12 @@ static __always_inline int regulator_proxy_consumer_remove(
 	if (consumer->max_uV > 0 && consumer->min_uV <= consumer->max_uV) {
 		if (rail)
 			proxy_step(rail, "VOTE_IN", 0);
-		rc = regulator_set_voltage(consumer->reg, 0, INT_MAX);
+#ifdef CONFIG_E470S_BOOTDIAG
+		if (rail && !strcmp(rail, "S1"))
+			rc = e470s_s1_unvote(consumer->reg);
+		else
+#endif
+			rc = regulator_set_voltage(consumer->reg, 0, INT_MAX);
 		if (rail)
 			proxy_step(rail, "VOTE_RET", rc);
 		if (rc)
