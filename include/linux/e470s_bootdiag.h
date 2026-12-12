@@ -16,10 +16,12 @@ enum e470s_stage {
 };
 struct regulator;
 struct regulator_dev;
+struct msm_rpm_request;
 #ifdef CONFIG_E470S_BOOTDIAG
 const char *__init e470s_proxy_snapshot(struct regulator *reg, unsigned int *users);
 int __init e470s_s1_disable(struct regulator *reg);
 bool e470s_s1_tracing(struct regulator_dev *rdev);
+void e470s_rpm_watch(struct msm_rpm_request *handle);
 void e470s_diag_step(const char *name, int value);
 bool __init e470s_diag_slot(unsigned int slot, bool done, int rc);
 void __init e470s_diag_reserve(void);
@@ -37,6 +39,7 @@ static inline bool e470s_s1_tracing(struct regulator_dev *rdev)
 {
 	return false;
 }
+static inline void e470s_rpm_watch(struct msm_rpm_request *handle) {}
 static inline void e470s_diag_step(const char *name, int value) {}
 static inline bool e470s_diag_slot(unsigned int slot, bool done, int rc)
 {

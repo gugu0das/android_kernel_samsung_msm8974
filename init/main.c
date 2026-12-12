@@ -910,7 +910,7 @@ static noinline void __init kernel_init_freeable(void)
 	smp_prepare_cpus(setup_max_cpus);
 
 	do_pre_smp_initcalls();
-	e470s_diag_step("P8_BUILD", 0);
+	e470s_diag_step("P9_BUILD", 0);
 	e470s_diag_step("LOCKUP_IN", 0);
 	lockup_detector_init();
 	e470s_diag_step("LOCKUP_OUT", 0);

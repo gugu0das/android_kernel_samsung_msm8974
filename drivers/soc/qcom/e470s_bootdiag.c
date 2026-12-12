@@ -106,7 +106,7 @@ static bool append_locked(const char *line, unsigned int len)
 	return true;
 }
 
-/* Only the synchronous built-in init thread emits these extra records.
+/* Init thread and bounded S1 receive-side milestones, including IRQ.
  * Drop a sample on contention. Never wait for a failed CPU or log from
  * the secondary CPU startup code. No addresses or user strings here.
  */

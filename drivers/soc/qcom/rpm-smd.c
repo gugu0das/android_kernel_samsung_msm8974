@@ -16,6 +16,7 @@
 #include <linux/types.h>
 #include <linux/bug.h>
 #include <linux/completion.h>
+#include <linux/e470s_bootdiag.h>
 #include <linux/delay.h>
 #include <linux/init.h>
 #include <linux/interrupt.h>
@@ -689,6 +690,61 @@ int msm_rpm_add_kvp_data_noirq(struct msm_rpm_request *handle,
 }
 EXPORT_SYMBOL(msm_rpm_add_kvp_data_noirq);
 
+#ifdef CONFIG_E470S_BOOTDIAG
+/*
+ * The serialized proxy loop owns the active handle until wait returns.
+ * Match it before writing to SMD so a reply before send returns is visible.
+ * Only the numeric ID crosses to RX. Never dereference a traced pointer.
+ */
+static struct msm_rpm_request *s1_request;
+static u32 s1_id;
+static unsigned long s1_events;
+
+void e470s_rpm_watch(struct msm_rpm_request *handle)
+{
+	ACCESS_ONCE(s1_id) = 0;
+	ACCESS_ONCE(s1_request) = handle;
+}
+
+static void s1_queue(struct msm_rpm_request *req, int rc)
+{
+	if (req != ACCESS_ONCE(s1_request))
+		return;
+	ACCESS_ONCE(s1_request) = NULL;
+	/* One proxy release per boot. IDs 0 and 1 are reserved. */
+	ACCESS_ONCE(s1_id) = req->msg_hdr.msg_id;
+	/* Publish the ID before the outgoing SMD write can trigger RX. */
+	smp_wmb();
+	e470s_diag_step(rc ? "P9_QUEUE_FAIL" : "P9_QUEUE", req->msg_hdr.msg_id);
+}
+
+static bool s1_match(u32 id)
+{
+	return id > 1 && id == ACCESS_ONCE(s1_id);
+}
+
+/* DATA and TASK are channel activity only. Bound IRQ traffic even if
+ * unrelated packets keep arriving while this particular waiter sleeps.
+ */
+static void s1_channel(unsigned int bit, const char *name)
+{
+	u32 id = ACCESS_ONCE(s1_id);
+
+	if (id && !test_and_set_bit(bit, &s1_events))
+		e470s_diag_step(name, id);
+}
+
+static bool s1_rx(u32 id)
+{
+	return s1_match(id) && !test_and_set_bit(2, &s1_events);
+}
+#else
+static inline void s1_queue(struct msm_rpm_request *req, int rc) {}
+static inline bool s1_match(u32 id) { return false; }
+static inline void s1_channel(unsigned int bit, const char *name) {}
+static inline bool s1_rx(u32 id) { return false; }
+#endif
+
 /* Runs in interrupt context */
 static void msm_rpm_notify(void *data, unsigned event)
 {
@@ -701,6 +757,7 @@ static void msm_rpm_notify(void *data, unsigned event)
 	switch (event) {
 	case SMD_EVENT_DATA:
 		tasklet_schedule(&data_tasklet);
+		s1_channel(0, "P9_DATA");
 		break;
 	case SMD_EVENT_OPEN:
 		complete(&pdata->smd_open);
@@ -798,7 +855,11 @@ static void msm_rpm_process_ack(uint32_t msg_id, int errno)
 	struct list_head *ptr;
 	struct msm_rpm_wait_data *elem = NULL;
 	unsigned long flags;
+	bool trace = s1_rx(msg_id);
+	bool matched;
 
+	if (trace)
+		e470s_diag_step("P9_RX", msg_id);
 	spin_lock_irqsave(&msm_rpm_list_lock, flags);
 
 	list_for_each(ptr, &msm_rpm_wait_list) {
@@ -818,7 +879,11 @@ static void msm_rpm_process_ack(uint32_t msg_id, int errno)
 	if (!elem)
 		trace_rpm_ack_recd(0, msg_id);
 
+	matched = !!elem;
 	spin_unlock_irqrestore(&msm_rpm_list_lock, flags);
+	/* complete() can wake the sender before this sample. */
+	if (trace)
+		e470s_diag_step(matched ? "P9_MATCH" : "P9_ORPHAN", msg_id);
 }
 
 struct msm_rpm_kvp_packet {
@@ -897,6 +962,7 @@ static void data_fn_tasklet(unsigned long data)
 	char buf[MAX_ERR_BUFFER_SIZE] = {0};
 
 
+	s1_channel(1, "P9_TASK");
 	spin_lock(&msm_rpm_data.smd_lock_read);
 	while (smd_is_pkt_avail(msm_rpm_data.ch_info)) {
 		if (msm_rpm_read_smd_data(buf))
@@ -1156,7 +1222,9 @@ static int msm_rpm_send_data(struct msm_rpm_request *cdata,
 		return ret;
 	}
 
-	msm_rpm_add_wait_list(cdata->msg_hdr.msg_id);
+	ret = msm_rpm_add_wait_list(cdata->msg_hdr.msg_id);
+	if (!noirq)
+		s1_queue(cdata, ret);
 
 	ret = msm_rpm_send_smd_buffer(&cdata->buf[0], msg_size, noirq);
 
@@ -1204,6 +1272,7 @@ int msm_rpm_wait_for_ack(uint32_t msg_id)
 {
 	static DEFINE_RT_MUTEX(msm_rpm_smd_lock);
 	struct msm_rpm_wait_data *elem;
+	bool trace = s1_match(msg_id);
 	int rc = 0;
 
 	if (!msg_id) {
@@ -1217,13 +1286,24 @@ int msm_rpm_wait_for_ack(uint32_t msg_id)
 	if (standalone)
 		return rc;
 
+	if (trace)
+		e470s_diag_step("P9_LOOKUP", msg_id);
 	elem = msm_rpm_get_entry_from_msg_id(msg_id);
-	if (!elem)
+	if (!elem) {
+		if (trace)
+			e470s_diag_step("P9_NO_ENTRY", msg_id);
 		return rc;
+	}
 
+	if (trace)
+		e470s_diag_step("P9_LOCK_IN", msg_id);
 	rt_mutex_lock(&msm_rpm_smd_lock);
+	if (trace)
+		e470s_diag_step("P9_LOCKED", msg_id);
 	wait_for_completion(&elem->ack);
 	rt_mutex_unlock(&msm_rpm_smd_lock);
+	if (trace)
+		e470s_diag_step("P9_WOKE", msg_id);
 	trace_rpm_ack_recd(0, msg_id);
 
 	rc = elem->errno;

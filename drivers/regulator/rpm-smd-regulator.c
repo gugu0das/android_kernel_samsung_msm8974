@@ -426,12 +426,15 @@ static int rpm_vreg_send_request(struct rpm_regulator *regulator, u32 set)
 					: rpm_vreg->handle_sleep);
 	bool trace = e470s_s1_tracing(regulator->rdev);
 	bool active = set == RPM_SET_ACTIVE;
+	bool watch = trace && active && !rpm_vreg->allow_atomic;
 	int rc;
 	u32 id;
 
 	if (trace)
 		e470s_diag_step(active ? "P8_A_SEND_IN" : "P8_S_SEND_IN",
 				rpm_vreg->allow_atomic);
+	if (watch)
+		e470s_rpm_watch(handle);
 	if (rpm_vreg->allow_atomic)
 		id = msm_rpm_send_request_noirq(handle);
 	else
@@ -443,6 +446,8 @@ static int rpm_vreg_send_request(struct rpm_regulator *regulator, u32 set)
 		rc = msm_rpm_wait_for_ack_noirq(id);
 	else
 		rc = msm_rpm_wait_for_ack(id);
+	if (watch)
+		e470s_rpm_watch(NULL);
 	if (trace)
 		e470s_diag_step(active ? "P8_A_ACK_RET" : "P8_S_ACK_RET", rc);
 
