@@ -83,7 +83,7 @@ static void ice4_put_clocks(struct ice4 *ice)
 	clk_put(ice->source);
 }
 
-static int ice4_clock_on(struct ice4 *ice)
+static int ice4_gate_on(struct ice4 *ice)
 {
 	int ret = clk_set_rate(ice->source, ICE4_RATE);
 
@@ -98,9 +98,13 @@ static int ice4_clock_on(struct ice4 *ice)
 		clk_disable_unprepare(ice->gate);
 		return -ERANGE;
 	}
+	return 0;
+}
+
+static void ice4_wake(struct ice4 *ice)
+{
 	gpio_set_value_cansleep(ice->reset, 1);
 	usleep_range(1000, 2000);
-	return 0;
 }
 
 static void ice4_clock_off(struct ice4 *ice)
@@ -133,9 +137,7 @@ static int ice4_download(struct ice4 *ice, int creset, int data, int clock)
 {
 	int ret, attempt;
 
-	ret = ice4_clock_on(ice);
-	if (ret)
-		return ret;
+	ice4_wake(ice);
 	ret = -ETIMEDOUT;
 	for (attempt = 0; attempt < 2; attempt++) {
 		gpio_set_value_cansleep(ice->reset, 0);
@@ -153,7 +155,6 @@ static int ice4_download(struct ice4 *ice, int creset, int data, int clock)
 			break;
 		}
 	}
-	ice4_clock_off(ice);
 	return ret;
 }
 
@@ -185,34 +186,45 @@ static int ice4_program(struct device *dev, struct device_node *node)
 	ret = ice4_resources(&ice, node);
 	if (ret)
 		return ret;
+	/* Verify both clock rates before driving configuration or reset pins. */
+	ret = ice4_gate_on(&ice);
+	if (ret)
+		goto out;
 	ret = devm_gpio_request_one(dev, wake, GPIOF_OUT_INIT_LOW, "ice4-ir-idle");
 	if (ret)
-		goto out;
+		goto ungate;
 	ret = devm_gpio_request_one(dev, creset, GPIOF_OUT_INIT_LOW, "ice4-config-reset");
 	if (ret)
-		goto out;
-	/* TLMM changes a pad to GPIO on each gpio_request(). Keep both
-	 * lines requested by the adapter across runtime suspend/resume. */
+		goto ungate;
+	/* The adapter owns both shared pins during configuration and in I2C
+	 * mode. QUP must not request or free this pair again during PM. */
 	ret = devm_gpio_request_one(dev, data, GPIOF_OUT_INIT_LOW, "ice4-data");
 	if (ret)
-		goto out;
+		goto ungate;
 	ret = devm_gpio_request_one(dev, clock, GPIOF_OUT_INIT_LOW, "ice4-clock");
 	if (ret)
-		goto out;
+		goto ungate;
 	pins[0] = (struct gpio){ ice.done, GPIOF_IN, "ice4-done" };
 	pins[1] = (struct gpio){ ice.reset, GPIOF_OUT_INIT_LOW, "ice4-reset" };
 	ret = gpio_request_array(pins, ARRAY_SIZE(pins));
 	if (ret)
-		goto out;
+		goto ungate;
 	ret = pinctrl_select_state(mux, serial);
-	if (!ret)
+	if (!ret) {
 		ret = ice4_download(&ice, creset, data, clock);
+		ice4_clock_off(&ice);
+	} else {
+		clk_disable_unprepare(ice.gate);
+	}
 	gpio_free_array(pins, ARRAY_SIZE(pins));
 	restore = pinctrl_select_state(mux, i2c);
 	if (!ret)
 		ret = restore;
 	if (!ret)
 		usleep_range(10000, 12000);
+	goto out;
+ungate:
+	clk_disable_unprepare(ice.gate);
 out:
 	ice4_put_clocks(&ice);
 	return ret;
@@ -250,9 +262,10 @@ static int ice4_bank(struct ice4 *ice, int requested)
 	for (attempt = 0; attempt < 2; attempt++) {
 		if (gpio_get_value_cansleep(ice->done) != 1)
 			return -EIO;
-		ret = ice4_clock_on(ice);
+		ret = ice4_gate_on(ice);
 		if (ret)
 			return ret;
+		ice4_wake(ice);
 		ret = i2c_smbus_read_byte_data(ice->output, ICE4_OUTPUT_BANK);
 		if (ret >= 0 && requested >= 0) {
 			value = requested ? ret | ICE4_WLAN_EN : ret & ~ICE4_WLAN_EN;
