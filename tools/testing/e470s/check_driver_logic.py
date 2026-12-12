@@ -1441,3 +1441,113 @@ int main(void){
     return 0;
 }
 """, arm_display=True)
+
+# Exercise the caller as well as cleanup. A successful ctl_start transfers
+# ownership to the powered overlay even when the border fill later times out.
+overlay_start = "drivers/video/msm/mdss/mdss_mdp_overlay.c"
+overlay_prelude = """
+#ifndef EPERM
+#define EPERM 1
+#define ETIMEDOUT 110
+#endif
+typedef unsigned u32;
+struct mdss_panel_data {
+    struct panel_info { bool cont_splash_enabled; int type; } panel_info;
+    bool defer_splash_kickoff;
+    struct mdss_panel_data *next;
+};
+struct mdss_mdp_video_ctx { int running; };
+struct mdss_mdp_ctl {
+    struct mdss_panel_data *panel_data;
+    struct mdss_mdp_video_ctx *intf_ctx[1];
+    bool is_video_mode, on;
+};
+struct mdss_data_type {
+    bool batfet, handoff_pending, idle_pc_enabled;
+    int active_intf_cnt;
+    struct util { bool (*iommu_attached)(void); int (*iommu_ctrl)(int); } *mdss_util;
+};
+struct mdss_overlay_private {
+    struct mdss_mdp_ctl *ctl;
+    struct mdss_data_type *mdata;
+    bool handoff, pipes_used;
+    unsigned splash_mem_addr, splash_mem_size;
+};
+struct msm_fb_data_type {
+    struct panel_info *panel_info;
+    struct { bool iommu_dynamic_attached; } splash_info;
+    struct mdss_overlay_private *overlay;
+    struct { int notifier; } mdp_sync_pt_data;
+    struct platform_device { int dev; } *pdev;
+};
+static int clocks, pm, resumes, idle, active, starts, destroys, notifiers, attaches;
+static int resume_rc, iommu_rc, start_rc;
+static struct mdss_data_type data;
+#define IS_ERR_VALUE(r) ((r)<0)
+#define MIPI_CMD_PANEL 2
+#define mfd_to_mdp5_data(f) ((f)->overlay)
+#define mdss_mdp_get_mdata() (&data)
+#define mdss_mdp_ctl_is_power_on(c) ((c)->on)
+#define mdss_mdp_batfet_ctrl(d,v) ((d)->batfet=(v))
+#define mdss_mdp_release_splash_pipe(f) ((void)0)
+#define pr_debug(...) ((void)0)
+#define pr_warn(...) ((void)0)
+#define pr_err(...) ((void)0)
+#define mutex_lock(x) ((void)0)
+#define mutex_unlock(x) ((void)0)
+#define list_empty(x) (!*(x))
+#define MDP_BLOCK_POWER_ON 1
+#define MDP_BLOCK_POWER_OFF 0
+#define mdss_mdp_clk_ctrl(v) (clocks+=(v)?1:-1)
+#define mdss_hw_init(d) ((void)0)
+#define atomic_inc(p) (++*(p))
+#define atomic_dec(p) (--*(p))
+#define mdss_mdp_ctl_notifier_register(c,n) (++notifiers)
+#define pm_runtime_get_sync(x) (++pm,++resumes,resume_rc)
+#define pm_runtime_put_noidle(x) (--pm)
+#define pm_runtime_put(x) (++idle,--pm)
+static bool attached(void) { return false; }
+static int mdss_iommu_ctrl(int on) {
+    if (on && iommu_rc) return iommu_rc;
+    attaches += on ? 1 : -1;
+    return 0;
+}
+static struct util ops={attached, mdss_iommu_ctrl};
+static int mdss_mdp_ctl_start(struct mdss_mdp_ctl *c,bool h) {
+    assert(clocks==1 && !h && data.active_intf_cnt==1);
+    starts++;
+    c->on=true;
+    if (!start_rc) active++;
+    return start_rc;
+}
+static void mdss_mdp_ctl_destroy(struct mdss_mdp_ctl *c) { destroys++; c->on=false; }
+"""
+check("overlay start PM ownership, idle-PC, failed resume, attach and ctl start", overlay_prelude + """
+#define mdss_mdp_splash_cleanup(f,b) 0
+""", [(overlay_start, "mdss_mdp_overlay_start")], """
+int main(void) {
+    struct mdss_panel_data p={.defer_splash_kickoff=true};
+    struct mdss_mdp_ctl ctl={.panel_data=&p};
+    struct mdss_overlay_private o={.ctl=&ctl,.mdata=&data};
+    struct msm_fb_data_type f={.panel_info=&p.panel_info,.overlay=&o};
+    data.mdss_util=&ops;
+    resume_rc=-EIO;
+    assert(mdss_mdp_overlay_start(&f)==-EIO);
+    assert(!pm && !clocks && !idle && !starts && !destroys);
+    resume_rc=1; iommu_rc=-EBUSY;
+    assert(mdss_mdp_overlay_start(&f)==-EBUSY);
+    assert(!pm && !clocks && idle==1 && !starts && !attaches && o.ctl==&ctl);
+    iommu_rc=0; start_rc=-EIO;
+    assert(mdss_mdp_overlay_start(&f)==-EIO && !o.ctl && destroys==1);
+    assert(!data.active_intf_cnt && !pm && idle==2 && !clocks && !attaches);
+    assert(mdss_mdp_overlay_start(&f)==-ENODEV && resumes==3);
+    o.ctl=&ctl; data.idle_pc_enabled=true; p.panel_info.type=MIPI_CMD_PANEL;
+    assert(mdss_mdp_overlay_start(&f)==-EIO && !o.ctl && destroys==2);
+    assert(!pm && !clocks && resumes==3 && idle==2 && !data.active_intf_cnt);
+    o.ctl=&ctl; start_rc=0; p.panel_info.type=1;
+    assert(!mdss_mdp_overlay_start(&f) && !mdss_mdp_overlay_start(&f));
+    assert(pm==1 && resumes==4 && active==1 && notifiers==1 && !clocks);
+    assert(data.active_intf_cnt==1 && !attaches);
+    return 0;
+}
+""", arm_display=True)

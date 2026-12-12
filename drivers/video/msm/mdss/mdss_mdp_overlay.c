@@ -1348,9 +1348,13 @@ void mdss_mdp_handoff_cleanup_pipes(struct msm_fb_data_type *mfd,
 int mdss_mdp_overlay_start(struct msm_fb_data_type *mfd)
 {
 	int rc;
+	bool pm_held = false;
 	struct mdss_overlay_private *mdp5_data = mfd_to_mdp5_data(mfd);
 	struct mdss_data_type *mdata = mdss_mdp_get_mdata();
 	struct mdss_mdp_ctl *ctl = mdp5_data->ctl;
+
+	if (!ctl)
+		return -ENODEV;
 
 	if (mdss_mdp_ctl_is_power_on(ctl)) {
 		if (!mdp5_data->mdata->batfet)
@@ -1386,8 +1390,11 @@ int mdss_mdp_overlay_start(struct msm_fb_data_type *mfd)
 		if (IS_ERR_VALUE(rc)) {
 			pr_err("unable to resume with pm_runtime_get_sync rc=%d\n",
 				rc);
+			/* The usage count is incremented even on failure. */
+			pm_runtime_put_noidle(&mfd->pdev->dev);
 			goto end;
 		}
+		pm_held = true;
 	}
 
 	/*
@@ -1403,7 +1410,7 @@ int mdss_mdp_overlay_start(struct msm_fb_data_type *mfd)
 			rc = mdata->mdss_util->iommu_ctrl(1);
 			if (IS_ERR_VALUE(rc)) {
 				pr_err("iommu attach failed rc=%d\n", rc);
-				goto end;
+				goto pm_error;
 			}
 			mdss_hw_init(mdss_res);
 			mdss_iommu_ctrl(0);
@@ -1433,6 +1440,9 @@ ctl_error:
 	mdss_mdp_ctl_destroy(ctl);
 	atomic_dec(&mdp5_data->mdata->active_intf_cnt);
 	mdp5_data->ctl = NULL;
+pm_error:
+	if (pm_held)
+		pm_runtime_put(&mfd->pdev->dev);
 end:
 	mdss_mdp_clk_ctrl(MDP_BLOCK_POWER_OFF);
 	return rc;
