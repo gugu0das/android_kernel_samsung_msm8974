@@ -62,8 +62,10 @@ def main():
     assert 'mrq->cmd->error = -ENOMEDIUM;' in early and 'mmc_request_done(mmc, mrq);' in early
     core = (ROOT / 'drivers/mmc/core/core.c').read_text()
     start = core[core.index('void mmc_start_host('):core.index('void mmc_stop_host(')]
+    mmc_class = (ROOT / 'drivers/mmc/core/host.c').read_text()
+    add = mmc_class[mmc_class.index('int mmc_add_host('):mmc_class.index('EXPORT_SYMBOL(mmc_add_host)')]
     stubs, cases = TEST.with_name('sdio_slot_test.c').read_text().split('/* board and host driver code */')
-    before += pm + decl + stubs + board + host_fn('sdhci_slot_cd') + '\n' + host_fn('sdhci_do_get_cd') + '\n' + start
+    before += pm + decl + stubs + board + host_fn('sdhci_slot_cd') + '\n' + host_fn('sdhci_do_get_cd') + '\n' + start + add
     after = cases + after
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -71,9 +73,10 @@ def main():
         body = before + driver.replace('#include "e470s-ice4-24m.inc"', data) + after
         path = tmp / 'ice4.c'
         path.write_text('#include <assert.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <errno.h>\n#include <string.h>\n' + body)
-        subprocess.run(['cc', '-std=gnu99', '-Wall', '-Werror', str(path), '-o', str(tmp/'test')], check=True)
+        subprocess.run(['cc', '-std=gnu99', '-Wall', '-Werror', '-pthread', str(path), '-o', str(tmp/'test')], check=True)
         subprocess.run([str(tmp/'test')], check=True)
         print('PASS original 32216-byte stream, QUP preparation, CDONE, pinmux, settle, supplier registration, clock and SMBus failures')
+        print('PASS MMC initial scan gate, two power-up attempts, uncertain off, and concurrent supplier unbind during settle')
         if args.arm:
             # Run the same driver functions with a short stream, keeping the real 200 trailing clocks.
             from arm_display_test import run

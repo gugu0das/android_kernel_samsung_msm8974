@@ -1,8 +1,17 @@
 /* Bus adapters for the production ICE4 + SDCC2 enumeration sequence. */
 #define container_of(ptr, type, member) ((type *)((char *)(ptr) - offsetof(type, member)))
+#ifdef ICE4_ARM_TEST
 #define DEFINE_MUTEX(name) int name
+#else
+#include <pthread.h>
+#define DEFINE_MUTEX(name) pthread_mutex_t name = PTHREAD_MUTEX_INITIALIZER
+static pthread_mutex_t test_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t step = PTHREAD_COND_INITIALIZER;
+static int hold_settle, at_settle, waiting_remove;
+#endif
 #define mmc_dev(m) ((m)->parent)
-#define WARN_ON(x) (!!(x))
+static int test_warn(int condition) { return condition; }
+#define WARN_ON(x) test_warn(!!(x))
 #define pr_warn(...) ((void)0)
 #define SDHCI_DEVICE_DEAD 1
 #define MMC_CAP_NONREMOVABLE 2
@@ -21,7 +30,10 @@ struct notifier_block { int (*notifier_call)(struct notifier_block *, unsigned l
 typedef int atomic_t;
 struct mmc_host {
 	struct device *parent;
-	int caps, detect, caps2, f_min, f_init, rescan_disable;
+	struct { int kobj; } class_dev;
+	struct { int enable_sdio_irq; } *ops;
+	struct { int up_threshold, down_threshold, polling_delay_ms, scale_down_in_low_wr_load; } clk_scaling;
+	int caps, detect, caps2, f_min, f_init, rescan_disable, pm_flags, pm_notify, led;
 };
 struct sdhci_host { struct mmc_host *mmc; atomic_t *virtual_cd; int flags, quirks; };
 static struct device slot_dev = { &sdcc2 };
@@ -30,8 +42,24 @@ static atomic_t presence;
 static struct sdhci_host controller = { &mmc, &presence, 0, SDHCI_QUIRK_BROKEN_CARD_DETECTION };
 static int claimed, inserted, removed, drains, shakes, gpio_cd = -1, native_cd, settled;
 static int bound_host;
+#ifdef ICE4_ARM_TEST
 static void mutex_lock(int *lock) { assert(!*lock); *lock = 1; }
 static void mutex_unlock(int *lock) { assert(*lock); *lock = 0; }
+#else
+static void mutex_lock(pthread_mutex_t *lock)
+{
+	int ret = pthread_mutex_trylock(lock);
+	if (!ret)
+		return;
+	assert(ret == EBUSY);
+	pthread_mutex_lock(&test_lock);
+	++waiting_remove;
+	pthread_cond_broadcast(&step);
+	pthread_mutex_unlock(&test_lock);
+	assert(!pthread_mutex_lock(lock));
+}
+static void mutex_unlock(pthread_mutex_t *lock) { assert(!pthread_mutex_unlock(lock)); }
+#endif
 static int atomic_read(const atomic_t *n) { return *n; }
 static void atomic_set(atomic_t *n, int v) { *n = v; }
 static int mmc_gpio_get_cd(struct mmc_host *m) { return gpio_cd; }
@@ -41,6 +69,16 @@ static void msleep(int delay)
 	assert(delay == 100 || delay == 200);
 	if (delay == 200) {
 		assert(bound_host && dummy_owned && !presence);
+#ifndef ICE4_ARM_TEST
+		pthread_mutex_lock(&test_lock);
+		if (hold_settle) {
+			at_settle = 1;
+			pthread_cond_broadcast(&step);
+			while (hold_settle)
+				pthread_cond_wait(&step, &test_lock);
+		}
+		pthread_mutex_unlock(&test_lock);
+#endif
 		++settled;
 		if (shakes) {
 			--shakes;
@@ -78,7 +116,65 @@ static void flush_delayed_work(int *work)
 	++drains;
 }
 
+/* MMC class-device registration and notifier boundaries. */
+#define MMC_CAP_SDIO_IRQ 16
+#define MMC_PM_IGNORE_PM_NOTIFY 1
+#define pr_err(...) ((void)0)
+#define pm_runtime_set_active(dev) 0
+#define mmc_use_core_runtime_pm(h) 1
+#define pm_runtime_enabled(dev) runtime_on
+#define pm_runtime_enable(dev) (++runtime_on)
+#define pm_runtime_disable(dev) (--runtime_on)
+#define device_add(dev) class_result
+#define device_enable_async_suspend(dev) ((void)0)
+#define led_trigger_register_simple(name, led) ((void)0)
+#define mmc_host_clk_sysfs_init(h) ((void)0)
+#define sysfs_create_group(k, g) 0
+#define register_pm_notifier(n) (++notifiers)
+static int runtime_on, class_result, notifiers;
+
 /* board and host driver code */
+
+#ifndef ICE4_ARM_TEST
+static void *attach_slot(void *arg)
+{
+	e470s_sdio_register(&controller);
+	return NULL;
+}
+static void *detach_supplier(void *arg)
+{
+	assert(!ice4_remove(&client));
+	return NULL;
+}
+
+/* Pause a real production power-up in its settle interval, start I2C unbind
+ * on another thread and prove teardown waits for the in-flight callback. */
+static void check_unbind_race(void)
+{
+	pthread_t attach, detach;
+	int before = inserted;
+	assert(!ice4_probe(&client, NULL));
+	bound_host = 1;
+	hold_settle = 1;
+	assert(!pthread_create(&attach, NULL, attach_slot, NULL));
+	pthread_mutex_lock(&test_lock);
+	while (!at_settle)
+		pthread_cond_wait(&step, &test_lock);
+	assert(!pthread_create(&detach, NULL, detach_supplier, NULL));
+	while (!waiting_remove)
+		pthread_cond_wait(&step, &test_lock);
+	hold_settle = 0;
+	pthread_cond_broadcast(&step);
+	pthread_mutex_unlock(&test_lock);
+	assert(!pthread_join(attach, NULL) && !pthread_join(detach, NULL));
+	assert(!presence && !dummy_owned && !refs && !(bank & 8));
+	assert(inserted == before+1 && removed == drains);
+	e470s_sdio_pm(NULL, PM_POST_SUSPEND, NULL);
+	assert(inserted == before+1);
+	e470s_sdio_unregister(&controller);
+	bound_host = 0;
+}
+#endif
 
 static void check_slot(void)
 {
@@ -108,7 +204,11 @@ static void check_slot(void)
 	/* Early scan with broken CD must be absent even if native bit is high. */
 	starting = 1;
 	mmc.caps2 = MMC_CAP2_NO_PRESCAN_POWERUP;
-	mmc_start_host(&mmc);
+	class_result = -EIO;
+	assert(mmc_add_host(&mmc) == -EIO && !runtime_on && !notifiers);
+	assert(!powerups && !poweroffs && !presence && !inserted);
+	class_result = 0;
+	assert(!mmc_add_host(&mmc) && runtime_on == 1 && notifiers == 1);
 	assert(!mmc.rescan_disable && powerups == 0 && poweroffs == 1);
 	starting = 0;
 	assert(!sdhci_do_get_cd(&controller));
@@ -187,4 +287,7 @@ static void check_slot(void)
 	e470s_sdio_unregister(&controller);
 	bound_host = 0;
 	assert(!ice4_remove(&client) && !refs && drains == removed);
+#ifndef ICE4_ARM_TEST
+	check_unbind_race();
+#endif
 }
