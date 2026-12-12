@@ -4541,11 +4541,15 @@ int wcd9xxx_mbhc_set_keycode(struct wcd9xxx_mbhc *mbhc)
 	enum snd_jack_types type;
 	int i, ret, result = 0;
 	int *btn_key_code;
+	struct snd_jack *jack = mbhc->button_jack.jack;
 
 	btn_key_code = mbhc->mbhc_cfg->key_code;
 
 	for (i = 0 ; i < 8 ; i++) {
 		if (btn_key_code[i] != 0) {
+			/* Codec restart reuses the registered jack. */
+			if (jack->registered && jack->key[i] == btn_key_code[i])
+				continue;
 			switch (i) {
 			case 0:
 				type = SND_JACK_BTN_0;

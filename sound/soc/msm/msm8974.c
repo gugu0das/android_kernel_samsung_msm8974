@@ -13,6 +13,7 @@
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/gpio.h>
+#include <linux/input.h>
 #include <linux/of_gpio.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
@@ -1659,6 +1660,14 @@ static int msm_audrx_init(struct snd_soc_pcm_runtime *rtd)
 		}
 	}
 	if (!external_headset) {
+		struct device_node *np = rtd->card->dev->of_node;
+		bool r00 = of_machine_is_compatible("samsung,jactivelteskt") &&
+			of_find_property(np, "qcom,fsa8038_enable", NULL) &&
+			!of_find_property(np, "samsung,headset-detector", NULL);
+
+		/* Samsung Taiko order, unchanged ADC calibration. */
+		mbhc_cfg.key_code[1] = r00 ? KEY_VOLUMEUP : 0;
+		mbhc_cfg.key_code[2] = r00 ? KEY_VOLUMEDOWN : 0;
 		mbhc_cfg.calibration = def_taiko_mbhc_cal();
 		if (!mbhc_cfg.calibration) {
 			err = -ENOMEM;
