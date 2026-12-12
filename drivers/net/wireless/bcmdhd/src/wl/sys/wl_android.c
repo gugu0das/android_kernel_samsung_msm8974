@@ -1864,9 +1864,53 @@ wl_android_set_mac_address_filter(struct net_device *dev, const char* str)
  * Global function definitions (declared in wl_android.h)
  */
 
+#ifdef CONFIG_E470S_BCMDHD
+/* Single SDCC2 adapter, serialized by dhd_net_if_lock(). Power-off here
+ * would wait for removal of this very netdev. Only module teardown owns
+ * card removal. Return the first error and let a later START retry.
+ */
+static int wl_android_e470s_start(struct net_device *dev)
+{
+	static bool unwind_failed;
+	int ret, err = 0;
+
+	/* A failed unwind leaves the bus state unknown until module reload. */
+	if (unwind_failed)
+		return -EIO;
+
+	ret = dhd_net_wifi_platform_set_power(dev, TRUE, WIFI_TURNON_DELAY);
+	if (ret)
+		return ret;
+	ret = dhd_net_bus_resume(dev, 0);
+	if (ret)
+		return ret;
+	ret = dhd_net_bus_devreset(dev, FALSE);
+	if (ret)
+		goto suspend;
+	ret = dhd_net_bus_resume(dev, 1);
+	if (!ret)
+		ret = dhd_dev_init_ioctl(dev);
+	if (!ret)
+		return 0;
+
+	/* Only undo stages completed by this attempt. Keep the card bound. */
+	err = dhd_net_bus_devreset(dev, TRUE);
+suspend:
+	if (!err)
+		err = dhd_net_bus_suspend(dev);
+	if (err) {
+		unwind_failed = true;
+		DHD_ERROR(("%s: START %d, unwind %d, module reload required\n",
+			__FUNCTION__, ret, err));
+	}
+	return ret == BCME_SDIO_ERROR ? -EIO : ret;
+}
+#endif
+
 int wl_android_wifi_on(struct net_device *dev)
 {
 	int ret = 0;
+#ifndef CONFIG_E470S_BCMDHD
 #ifdef CONFIG_MACH_UNIVERSAL5433
 	int retry;
 	/* Do not retry old revision Helsinki Prime */
@@ -1878,6 +1922,7 @@ int wl_android_wifi_on(struct net_device *dev)
 #else
 	int retry = POWERUP_MAX_RETRY;
 #endif /* CONFIG_MACH_UNIVERSAL5433 */
+#endif /* !CONFIG_E470S_BCMDHD */
 
 	DHD_ERROR(("%s in\n", __FUNCTION__));
 	if (!dev) {
@@ -1887,6 +1932,13 @@ int wl_android_wifi_on(struct net_device *dev)
 
 	dhd_net_if_lock(dev);
 	if (!g_wifi_on) {
+#ifdef CONFIG_E470S_BCMDHD
+		ret = wl_android_e470s_start(dev);
+		if (ret > 0)
+			ret = -EIO;
+		if (ret)
+			goto exit;
+#else
 		do {
 			dhd_net_wifi_platform_set_power(dev, TRUE, WIFI_TURNON_DELAY);
 #ifdef BCMSDIO
@@ -1934,6 +1986,7 @@ int wl_android_wifi_on(struct net_device *dev)
 				ret = -EFAULT;
 		}
 #endif /* !BCMPCIE */
+#endif /* CONFIG_E470S_BCMDHD */
 		g_wifi_on = TRUE;
 	}
 
@@ -3573,7 +3626,16 @@ int wl_android_priv_cmd(struct net_device *net, struct ifreq *ifr, int cmd)
 
 	if (strnicmp(command, CMD_START, strlen(CMD_START)) == 0) {
 		DHD_INFO(("%s, Received regular START command\n", __FUNCTION__));
-#ifdef SUPPORT_DEEP_SLEEP
+#ifdef CONFIG_E470S_BCMDHD
+		/* Do not let the down-state shortcut or unknown-command reply
+		 * turn an initialization error into success. */
+		ret = wl_android_wifi_on(net);
+		if (ret)
+			goto exit;
+		memcpy(command, "OK", sizeof("OK"));
+		bytes_written = sizeof("OK") - 1;
+		goto reply;
+#elif defined(SUPPORT_DEEP_SLEEP)
 		trigger_deep_sleep = 1;
 #else
 		bytes_written = wl_android_wifi_on(net);
@@ -4075,6 +4137,9 @@ int wl_android_priv_cmd(struct net_device *net, struct ifreq *ifr, int cmd)
 		bytes_written = strlen("OK");
 	}
 
+#ifdef CONFIG_E470S_BCMDHD
+reply:
+#endif
 	if (bytes_written >= 0) {
 		if ((bytes_written == 0) && (priv_cmd.total_len > 0))
 			command[0] = '\0';

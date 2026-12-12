@@ -36,3 +36,4 @@ build KBUILD_EXTRA_SYMBOLS="$symbols" drivers/mmc/host/e470s-sdio.o \
 python3 -B tools/testing/e470s/check_ice4.py --arm
 python3 -B tools/testing/e470s/check_dhd_dt.py "$out" "$boot" "$symbols"
 python3 -B tools/testing/e470s/check_dhd_module.py "$out"
+python3 -B tools/testing/e470s/check_dhd_start.py "$out"

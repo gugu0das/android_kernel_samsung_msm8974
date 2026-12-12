@@ -29,10 +29,10 @@ def layout(out, tmp):
               'mmc_host.parent', 'mmc_card.host', 'sdio_func.card', 'sdio_func.num',
               'sdio_func.dev', 'sdio_func.vendor', 'e470s_wlan_power.host_node', 'e470s_wlan_power.bank']
     header = ''.join('#include <linux/' + name + '.h>\n' for name in
-                     ('module', 'platform_device', 'mmc/host', 'mmc/card', 'mmc/sdhci',
+                     ('module', 'netdevice', 'platform_device', 'mmc/host', 'mmc/card', 'mmc/sdhci',
                       'mmc/sdio_func', 'mmc/e470s-sdio', 'suspend'))
     expr = ['offsetof(struct %s, %s)' % tuple(k.split('.')) for k in fields]
-    params = ['PM_SUSPEND_PREPARE', 'PM_POST_SUSPEND']
+    params = ['PM_SUSPEND_PREPARE', 'PM_POST_SUSPEND', 'ALIGN(sizeof(struct net_device), NETDEV_ALIGN)']
     src = tmp/'offset.c'
     src.write_text(header + 'const unsigned int layout[] __attribute__((section(".layout"))) = {' +
                    ','.join(expr + params) + '};\n')
@@ -41,7 +41,7 @@ def layout(out, tmp):
     opts = [x for x in argv[:argv.index('-c')] if not x.startswith('-Wp,-MD')]
     subprocess.run(opts + ['-c', str(src), '-o', str(tmp/'offset.o')], cwd=out, check=True)
     tool('objcopy', '-j', '.layout', '-O', 'binary', tmp/'offset.o', tmp/'layout')
-    return dict(zip(fields + params, struct.unpack('<%dI' % (len(fields)+2), (tmp/'layout').read_bytes())))
+    return dict(zip(fields + params, struct.unpack('<%dI' % (len(fields)+len(params)), (tmp/'layout').read_bytes())))
 
 
 def link(out, tmp, module):
@@ -250,6 +250,11 @@ def test(pair, o, fault):
         assert get(0x3c0000)==4
         assert call('wl_android_wifi_off',0x3f0000)==-95
         call('e470s_sdio_pm',0,o['PM_SUSPEND_PREPARE'],0)
+        if fault=='recheck':
+            # A START recheck during sleep must not discard ownership of
+            # the card that the module will need to withdraw on teardown.
+            assert call('wifi_platform_set_power',adapter,1,0)==-16
+            assert flag(sym['is_power_on']) and get(gate) and bank
         pm=call('bcmsdh_sdmmc_suspend',func+o['sdio_func.dev'])
         assert pm=={'busy':-16,'caps':-22,'flags':-22}.get(fault,0)
         assert bank and get(gate) and len(events)==n
@@ -291,7 +296,7 @@ def main():
         pair=link(out,tmp,module)
         for case in ('ok','board','gpio','owned','irq','filter','missing','resource','host',
                      'write','timeout','retry','bus','attach','busy','caps','flags',
-                     'supplier','callbacks','trigger','parent'):
+                     'supplier','callbacks','trigger','parent','recheck'):
             test(pair,offsets,case)
             print('PASS ARM module + board',case)
 

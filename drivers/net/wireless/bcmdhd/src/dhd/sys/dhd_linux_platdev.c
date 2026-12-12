@@ -189,6 +189,12 @@ int wifi_platform_set_power(wifi_adapter_info_t *adapter, bool on, unsigned long
 		err = plat_data->set_power(on);
 	}
 
+#ifdef CONFIG_E470S_BCMDHD
+	/* A live START can get -EBUSY during suspend. The previously
+	 * inserted card still belongs to us at module removal. */
+	if (on && err)
+		return err;
+#endif
 	if (msec && !err)
 		OSL_SLEEP(msec);
 
