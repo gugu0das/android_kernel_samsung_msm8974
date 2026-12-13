@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""C5/C6 ARM checkpoint replay, starting with a successful file open.
+"""C5/C6/C7 ARM checkpoint replay, starting with a successful file open.
 
 Run the linked exec, sched_exec, stop_one_cpu, queue and stopper callback
 paths. CPU choice, __migrate_task, locks, completion, cache maintenance, allocators
@@ -234,8 +234,10 @@ class Window(Probe):
     def reader(self, expected):
         payload = bytes(self.u.mem_read(RING+8, self.word(RING+4)))
         tag = b'E470D1 3.10.84-e470s-dsi-boot6 id=00000005 I20C6_BUILD rc=0\n'
+        tag = tag.replace(b'C6_BUILD', b'C%d_BUILD' % self.version)
+        opts = {f'c{self.version}': True}
         data = tag+payload+b'\nsbl1_ddr_init\n'+tag+payload
-        lines = list(decode(data, first=True, c6=True))
+        lines = list(decode(data, first=True, **opts))
         assert len(lines) == len(expected)+2 and lines[-1].startswith('Last recorded')
         for line, (key, value) in zip(lines[1:-1], expected):
             field = 'rc'
@@ -246,8 +248,8 @@ class Window(Probe):
             if key == 'S6_LOG_LOST':
                 field = 'lost_samples'
             assert line.endswith(' %s %s=%d' % (key, field, value)), line
-        neg = list(decode(data.replace(b'C6_BUILD', b'C5_BUILD', 1), first=True, c6=True))
-        assert len(neg) == 1 and neg[0].startswith('No I20C6_BUILD')
+        neg = list(decode(data.replace(b'C%d_BUILD' % self.version, b'C5_BUILD', 1), first=True, **opts))
+        assert len(neg) == 1 and neg[0].startswith('No I20C%d_BUILD' % self.version)
 
 
 def main():
@@ -262,8 +264,8 @@ def main():
     assert parts(image)[0] == (args.build/'arch/arm/boot/zImage').read_bytes()
     kernel = (args.build/'arch/arm/boot/Image').read_bytes()
     assert (b'I20C5_BUILD' in kernel) == args.c5
-    assert (b'I20C6_BUILD' in kernel) != args.c5
     a = Window(args.build)
+    a.version, = [n for n in (5, 6, 7) if b'I20C%d_BUILD' % n in kernel]
     a.locate(args.build, args.c5)
     for n, (chip, rev) in enumerate(sorted(release_dtbs(image))):
         for mode in CASES:

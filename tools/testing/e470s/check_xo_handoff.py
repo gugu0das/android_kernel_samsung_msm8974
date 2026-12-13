@@ -151,7 +151,7 @@ class XO(Chain):
         assert [(m[2].decode(), int(m[3])) for m in marks] == self.events
         old = 'e470s_a2_rpm' not in self.sym
         trace = board and not old
-        strict = trace and self.target == (BUF, 6, SWEN)
+        strict = trace and (self.target == (BUF, 6, SWEN) or 'e470s_rpm_irq_step' in self.sym)
         assert self.word(c+68) == self.word(c+92) == int(mode == 'shared')
         head = self.sym['handoff_list']
         assert self.word(head) == self.word(head+4) == head
