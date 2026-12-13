@@ -1,19 +1,37 @@
 #!/usr/bin/env python3
-"""Report late handoff milestones in INT20-C1 or --c2 sessions of a paired LogKit TAR."""
+"""Report late handoff milestones in INT20-C1, --c2 or --c3 sessions of a paired LogKit TAR."""
 import argparse
 from pathlib import Path
 
 from read_boot6 import MARK, SLOT, load
 
 
-def decode(data, *, c2=False):
-    tag = b'I20C2_BUILD' if c2 else b'I20C1_BUILD'
+def decode(data, *, c2=False, c3=False, first=False):
+    if c2 and c3:
+        raise ValueError('select a single build')
+    version = 3 if c3 else 2 if c2 else 1
+    tag = ('I20C%d_BUILD' % version).encode()
+    started = seen_build = False
     ids = {'M2_QUEUE', 'M2_MATCH', 'M2_ORPHAN', 'M2_ACK_LOCK',
-           'M2_ACK_WAIT', 'M2_WOKE', 'M2_NO_ENTRY'}
+           'M2_ACK_WAIT', 'M2_WOKE', 'M2_NO_ENTRY', 'X3_QUEUE', 'X3_RX',
+           'X3_MATCH', 'X3_ORPHAN', 'X3_LOOKUP', 'X3_NO_ENTRY', 'X3_ACK_LOCK',
+           'X3_ACK_WAIT', 'X3_WOKE'}
     current, last = None, None
     found = False
     for pos, raw in enumerate(data.splitlines(), 1):
+        if first and b'sbl1_ddr_init' in raw:
+            if started:
+                break
+            started = True
         mark = MARK.fullmatch(raw)
+        if first and mark and mark[2] == b'BEGIN':
+            if current:
+                break
+            started = True
+        if first and mark and mark[2] in (b'I20C1_BUILD', b'I20C2_BUILD', b'I20C3_BUILD'):
+            if seen_build:
+                break
+            started = seen_build = True
         if current and (b'sbl1_ddr_init' in raw or
                         (raw.startswith(b'E470D1 ') and
                          (not mark or mark[1] != current or mark[2] == b'BEGIN'
@@ -28,17 +46,30 @@ def decode(data, *, c2=False):
             key, value = mark[2].decode(), int(mark[3])
             ordinal = key.startswith(('C20_D_', 'C20_U_', 'C20_F_', 'C20_V_'))
             field = 'index' if ordinal else 'rc'
-            if key in ids or key == 'M2_SEND_RET':
+            if key in ids or key in ('M2_SEND_RET', 'X3_SEND_RET'):
                 field = 'message_id'
                 value &= 0xffffffff
-                if key == 'M2_SEND_RET' and value in (0, 1):
+                if key in ('M2_SEND_RET', 'X3_SEND_RET') and value in (0, 1):
                     field = 'failed_send' if not value else 'buffered_or_empty'
             elif key in ('M2_A_KHZ', 'M2_S_KHZ'):
                 field = 'requested_kHz'
-            elif key in ('M2_PEER_EN', 'M2_REFS'):
-                field = 'enabled' if key == 'M2_PEER_EN' else 'refs'
+            elif key in ('M2_PEER_EN', 'X3_PEER_EN', 'X3_RPM_OUT'):
+                field = 'enabled'
+            elif key in ('M2_REFS', 'X3_REFS', 'X3_REFS_LEFT'):
+                field = 'refs'
+            elif key in ('X3_DATA', 'X3_TASK'):
+                field = 'watched_id'  # channel activity is not proof of a match
+                value &= 0xffffffff
+            elif key == 'X3_RPM_LOCK':
+                field = 'resource_id'
+            elif key == 'X3_WRITTEN':
+                field = 'bytes' if value >= 0 else 'errno'
+            elif key in ('X3_A_REQ', 'X3_S_REQ'):
+                field = 'requested_value'
+                value &= 0xffffffff
             last = '%d %s %s=%d' % (pos, key, field, value)
-            if key.startswith(('C20_', 'M2_', 'I20C1_', 'I20C2_', 'P7_DONE', 'P7_S1_VOTE_RET',
+            if key.startswith(('C20_', 'M2_', 'X3_', 'I20C1_', 'I20C2_', 'I20C3_',
+                               'P7_DONE', 'P7_S1_VOTE_RET',
                                'INIT_', 'MOUNT_', 'PANIC_', 'FRAME_', 'PANEL_', 'DWC3_', 'USB_')):
                 yield last
         else:
@@ -51,13 +82,16 @@ def decode(data, *, c2=False):
     if last:
         yield 'Last recorded event  '+last
     if not found:
-        yield 'No %s marker. Cannot identify INT20-C%d.' % (tag.decode(), 2 if c2 else 1)
+        yield 'No %s marker. Cannot identify INT20-C%d.' % (tag.decode(), version)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('capture', type=Path)
-    parser.add_argument('--c2', action='store_true', help='only INT20-C2 sessions')
+    parser.add_argument('--first', action='store_true', help='stop at the next loader, even if the first build differs')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--c3', action='store_true', help='only INT20-C3 sessions')
+    group.add_argument('--c2', action='store_true', help='only INT20-C2 sessions')
     args = parser.parse_args()
-    for event in decode(load(args.capture), c2=args.c2):
+    for event in decode(load(args.capture), c2=args.c2, c3=args.c3, first=args.first):
         print(event)
