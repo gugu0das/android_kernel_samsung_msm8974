@@ -1167,7 +1167,7 @@ static int msm_rpm_send_data(struct msm_rpm_request *cdata,
 	uint32_t i;
 	uint32_t msg_size;
 	int req_hdr_sz, msg_hdr_sz;
-	bool ahb;
+	bool ahb = false, a2 = false;
 
 	if (probe_status)
 		return probe_status;
@@ -1245,19 +1245,24 @@ static int msm_rpm_send_data(struct msm_rpm_request *cdata,
 		return ret;
 	}
 
-	ahb = !noirq && cdata->write_idx == 1 && cdata->kvp[0].valid &&
-		cdata->kvp[0].nbytes == sizeof(u32) &&
-		e470s_mmss_rpm(cdata->msg_hdr.resource_type,
-			       cdata->msg_hdr.resource_id, cdata->kvp[0].key);
+	if (!noirq && cdata->write_idx == 1 && cdata->kvp[0].valid &&
+	    cdata->kvp[0].nbytes == sizeof(u32)) {
+		u32 type = cdata->msg_hdr.resource_type;
+		u32 id = cdata->msg_hdr.resource_id;
+		u32 key = cdata->kvp[0].key;
+
+		ahb = e470s_mmss_rpm(type, id, key);
+		a2 = e470s_a2_rpm(type, id, key);
+	}
 	ret = msm_rpm_add_wait_list(cdata->msg_hdr.msg_id);
+	/* ID zero reports send failure to wait_for_ack(). Never issue a
+	 * tracked boot vote if its completion could not be allocated.
+	 */
+	if (ret && (ahb || a2)) {
+		e470s_diag_step(ahb ? "M2_QUEUE_ERR" : "X3_QUEUE_ERR", ret);
+		return 0;
+	}
 	if (ahb) {
-		/* No waiter means no verifiable reply. The send API uses
-		 * ID zero for failure; wait_for_ack(0) returns -ENOMEM.
-		 */
-		if (ret) {
-			e470s_diag_step("M2_QUEUE_ERR", ret);
-			return 0;
-		}
 		ACCESS_ONCE(e470s_ahb_id) = cdata->msg_hdr.msg_id;
 		smp_wmb();
 		e470s_diag_step("M2_QUEUE", cdata->msg_hdr.msg_id);
@@ -1276,13 +1281,16 @@ static int msm_rpm_send_data(struct msm_rpm_request *cdata,
 			cdata->kvp[i].valid = false;
 		cdata->msg_hdr.data_len = 0;
 		ret = cdata->msg_hdr.msg_id;
-	} else if (ret < msg_size) {
+	} else if (ret < msg_size || ((ahb || a2) && ret < 0)) {
 		struct msm_rpm_wait_data *rc;
 
-		if (ahb) {
+		/* msg_size is unsigned. A negative transport result must
+		 * also release the waiter and must never become an ACK ID.
+		 */
+		if (ahb)
 			ACCESS_ONCE(e470s_ahb_id) = 0;
-			e470s_diag_step("M2_WRITE_ERR", ret);
-		}
+		if (ahb || a2)
+			e470s_diag_step(ahb ? "M2_WRITE_ERR" : "X3_WRITE_ERR", ret);
 		ret = 0;
 		pr_err("Failed to write data msg_size:%d ret:%d\n",
 				msg_size, ret);

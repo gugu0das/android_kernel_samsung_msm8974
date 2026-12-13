@@ -325,6 +325,14 @@ bool e470s_mmss_rpm(u32 type, u32 id, u32 key)
 		system_state == SYSTEM_BOOTING;
 }
 
+/* SW enable and pin control share the XO index, but not the RPM key. */
+bool e470s_a2_rpm(u32 type, u32 id, u32 key)
+{
+	return type == RPM_CLK_BUFFER_A_REQ && id == A2_ID &&
+		key == RPM_KEY_SOFTWARE_ENABLE && ACCESS_ONCE(e470s_ahb_board) &&
+		system_state == SYSTEM_BOOTING;
+}
+
 static int e470s_ahb_acquire(void)
 {
 	struct clk *clk = &mmssnoc_ahb_a_clk.c;
