@@ -110,7 +110,7 @@ static const struct soc_enum msm8974_auxpcm_enum[] = {
 		SOC_ENUM_SINGLE_EXT(2, auxpcm_rate_text),
 };
 
-void *def_taiko_mbhc_cal(void);
+static void *def_taiko_mbhc_cal(void);
 static int msm_snd_enable_codec_ext_clk(struct snd_soc_codec *codec, int enable,
 					bool dapm);
 
@@ -1692,11 +1692,9 @@ static int msm_audrx_init(struct snd_soc_pcm_runtime *rtd)
 		/* Samsung Taiko order, unchanged ADC calibration. */
 		mbhc_cfg.key_code[1] = r00 ? KEY_VOLUMEUP : 0;
 		mbhc_cfg.key_code[2] = r00 ? KEY_VOLUMEDOWN : 0;
-		mbhc_cfg.calibration = def_taiko_mbhc_cal();
-		if (!mbhc_cfg.calibration) {
-			err = -ENOMEM;
-			goto out;
-		}
+		/* Reuse this card's defaults across probe retries. */
+		if (!mbhc_cfg.calibration)
+			mbhc_cfg.calibration = def_taiko_mbhc_cal();
 		err = taiko_hs_detect(codec, &mbhc_cfg);
 		if (err)
 			goto out;
@@ -1727,20 +1725,15 @@ static int msm8974_snd_startup(struct snd_pcm_substream *substream)
 	return 0;
 }
 
-void *def_taiko_mbhc_cal(void)
+static void *def_taiko_mbhc_cal(void)
 {
-	void *taiko_cal;
+	/* MBHC borrows this table, including during a codec restart. */
+	static u8 taiko_cal[WCD9XXX_MBHC_CAL_SIZE(WCD9XXX_MBHC_DEF_BUTTONS,
+						  WCD9XXX_MBHC_DEF_RLOADS)]
+				__aligned(8);
 	struct wcd9xxx_mbhc_btn_detect_cfg *btn_cfg;
 	u16 *btn_low, *btn_high;
 	u8 *n_ready, *n_cic, *gain;
-
-	taiko_cal = kzalloc(WCD9XXX_MBHC_CAL_SIZE(WCD9XXX_MBHC_DEF_BUTTONS,
-						WCD9XXX_MBHC_DEF_RLOADS),
-			    GFP_KERNEL);
-	if (!taiko_cal) {
-		pr_err("%s: out of memory\n", __func__);
-		return NULL;
-	}
 
 #define S(X, Y) ((WCD9XXX_MBHC_CAL_GENERAL_PTR(taiko_cal)->X) = (Y))
 	S(t_ldoh, 100);
