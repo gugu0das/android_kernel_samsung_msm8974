@@ -1,8 +1,46 @@
-# SHV-E470S · MagMa 3.10 포팅 점검표 05
+# SHV-E470S · MagMa 3.10 포팅 점검표 06
 
 2026년 12월 13일 KST · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
-**이번 결과** — r00의 이어잭 감지기가 코덱 재시작 중 초기화에 실패하면 성공을 반환하고, 종료 시 이미 소유하지 않는 IRQ 6개를 해제하려 했다. r03에서도 별도의 SLIMbus IRQ 요청 실패 후 미등록 IRQ 해제가 재현됐다. 세 가지 수정과 ARM 회귀를 독립 로컬 가지에 남겼다. 새 BOOT10 실기기 로그는 확인되지 않았다. 이 결과로 부팅 정지나 검은 화면의 원인을 확정할 수 없다.
+**이번 결과** — 코덱이 한 번에 할당한 버퍼의 중간 주소를 해제하려는 호출과 채널을 얻기 전에 다른 사용자의 참조를 반납하는 동작을 ARM에서 재현했다. 3.10 실험 가지에서 두 경로를 수정했다. 네 DT 조합에서 새 시험 168건과 1~5차 회귀가 통과했다. BOOT10의 새 실기기 로그는 확인되지 않았다. 실기기의 검은 화면이나 부팅 정지와의 관련성은 미확인이다.
+
+## 06 · SLIMbus 채널 할당, 실패 처리와 재시도
+
+**기준** · `e470s/local-3.10-r00-buttons`의 5차 `9a2fb450f77`에서 출발했다. BOOT10 설정에서 `CONFIG_SLIMBUS=y`, `CONFIG_SLIMBUS_MSM_NGD=y`, `CONFIG_SND_SOC_WCD9320=y`를 확인했다. 두 보드의 감지 방식이 갈리기 전에 공통으로 지나는 오디오 초기화 경로다.
+
+**호출 순서** · `msm_audrx_init` → `snd_soc_dai_set_channel_map` → `taiko_set_channel_map` → `wcd9xxx_init_slimslave` → `slim_get_slaveport`와 `slim_query_ch`. 반납 경로는 `slim_dealloc_ch`다. ARM 빌드에서 채널 하나가 24바이트다. RX 13개와 TX 16개가 696바이트를 공유하고 TX 시작점은 312바이트 안쪽이다.
+
+| 5차 코드에서 확인한 동작 | 수정과 판정 |
+|---|---|
+| RX 할당 중 실패하면 버퍼 시작점의 해제를 요청한 뒤 TX를 계속 처리했다. TX 실패 시에는 내부 주소를 해제하려 했다. | `7dbf60b7ee6` · 공통 드라이버에서 배열을 해제하지 않는다. 이미 조회한 채널만 반납하고 Taiko가 코덱 제거 시 공유 버퍼를 한 번 해제한다. |
+| 매핑 전에 코덱을 제거한 뒤 버스 해제를 실행하면 초기값 0을 핸들로 29번 반납하려 했다. 모의 표의 0번 핸들을 소유한 다른 사용자의 참조가 1에서 0으로 줄었다. | 같은 수정에서 전체 매핑이 성공한 뒤에만 실제 포트 수를 기록한다. 설정 전 제거와 두 가지 해제 순서에서 타 사용자 참조를 보존했다. |
+| TX 채널을 모두 다른 사용자가 보유한 조건에서 RX 요청이 실패해도 상위 함수가 오디오 설정으로 넘어가 성공을 반환했다. | `1032b602bf2` · 코덱과 보드에서 첫 오류를 호출자까지 돌려준다. 실패 시 오디오 프런트엔드(AFE)와 이어잭 감지를 시작하지 않고 유효한 클럭 참조를 반납한다. |
+| 재등록과 TX11·12 피드백 목록 | 같은 매핑을 한 번 더 요청해도 채널 참조와 목록을 늘리지 않는다. 이미 사용 중인 매핑 교체는 `-EBUSY`, 범위를 벗어난 포트 수는 `-EINVAL`로 거부한다. |
+
+### 재현 및 회귀 근거
+
+`38ed6db4d72`의 ARM 시험은 실제 코덱 등록 후 보드 초기화 함수에서 시작한다. 배포 BOOT10에서 읽은 r00·r03과 두 칩 ID를 조합했다. 컨트롤러의 32칸 채널 표와 타 사용자의 점유 상태는 시험용이다. 커널의 채널 조회, 참조 변경, 반납과 피드백 목록 읽기를 ARM으로 실행했다. 실제 하드웨어의 채널 수나 부족 여부를 측정한 것은 아니다.
+
+5차 대조본에서는 조합당 31건씩 124건을 실행했다. 할당기 경계에서 잘못된 해제 요청을 기록했다. RX 해제 요청 뒤의 흐름은 시험 메모리를 유지한 채 관찰했고 TX 내부 주소 해제 요청에서는 중단했다. 물리 메모리 손상이나 패닉 발생은 검증 대상에 포함하지 않았다.
+
+| 6차 시나리오 | 조합당 | 네 조합 |
+|---|---:|---:|
+| 13개 RX·16개 TX 각 위치에서 채널 부족 후 같은 인스턴스 재시도 | 29 | 116 |
+| 매핑 전 제거, TX 전체 공유 중 RX 실패, 컨트롤러 부재 | 3 | 12 |
+| 타 사용자와 RX·TX를 공유한 상태에서 중간 실패 | 3 | 12 |
+| 공유 성공, 중복·변경 요청, 재시작 후 TX11·12 재확인, 두 해제 순서 | 2 | 8 |
+| 잘못된 포트 수와 매핑 성공 후 AFE 실패 | 5 | 20 |
+| **통과** | **42** | **168** |
+
+- 채널 부족은 실제 `slim_query_ch`가 `-EXFULL`을 반환하도록 표를 채워 재현했다. 마지막 TX 실패 시 기존 28개 참조가 모두 원상 복귀했다. 재시도는 시험 코드가 타 사용자 점유를 해제한 뒤 같은 인스턴스의 보드 초기화를 다시 호출했다. 자동 재시도는 확인하지 않았다.
+- GCC 4.8로 보드, Taiko, MBHC, 자원 관리자, SLIMbus 드라이버의 ARM 오브젝트 5개를 다시 연결했다. 두 번 만든 시험 ELF가 바이트 단위로 일치했다. 기존 5차 144건, 4차 52건과 이전의 버튼·분리·재판정·r03 1만 입력 및 등록 실패 21단계, MagMa 키와 보정표 검사가 통과했다. C 변경의 checkpatch 경고와 오류는 모두 0건이다.
+- BOOT10 ZIP 재개봉으로 CRC와 네 QCDT 항목을 확인했다. boot.img, 내장 RD1과 동봉한 3.4 원복본의 SHA-256은 아래 표와 일치했다. 전체 커널과 새 부팅 이미지는 만들지 않았다. 기기·PC 접근, 플래시와 원격 게시가 없었다. 전압·주파수·열 보호는 유지했다.
+
+### 다른 소스에서 확인한 범위
+
+- [Qualcomm의 동적 채널 매핑 변경](https://github.com/CAFans/android_kernel_lge_msm8974/commit/465ef6c5e27e07b025af29e30a728a1633455736)은 이식 기반인 LG 3.10 트리의 조상이다. 이 변경에서 Taiko의 묶음 할당과 공통 드라이버의 개별 해제 처리가 함께 들어왔다. [기존 중복 연결 수정](https://github.com/CAFans/android_kernel_lge_msm8974/commit/7ddef26d08a1a17cd0c4d68369784a39c5d4f587)은 가상 포트에 같은 RX를 다시 연결하는 경로에 적용된다.
+- 삼성 [Taiko](https://github.com/gugu0das/android_kernel_samsung_msm8974/blob/54ec8a5e8bac69f5bf0629abd61ab0e284f3a839/sound/soc/codecs/wcd9320.c#L7682-L7687)와 [공통 드라이버](https://github.com/gugu0das/android_kernel_samsung_msm8974/blob/54ec8a5e8bac69f5bf0629abd61ab0e284f3a839/drivers/mfd/wcd9xxx-slimslave.c#L51-L122)는 3.4 부팅 확인본 `5cc10ab0`과 해당 파일이 같다. Nexus 5의 [Taiko](https://github.com/LineageOS/android_kernel_lge_hammerhead/blob/c5a14cf7a454abdf91515526b6b5c24e066f932b/sound/soc/codecs/wcd9320.c#L6642-L6648)와 [공통 드라이버](https://github.com/LineageOS/android_kernel_lge_hammerhead/blob/c5a14cf7a454abdf91515526b6b5c24e066f932b/drivers/mfd/wcd9xxx-slimslave.c#L51-L110)에서도 같은 소유권 불일치가 보인다. 두 3.4 소스는 대조에만 썼다.
+- **한계** · 공통 WCD9xxx 파일의 변경은 해당 파일을 사용하는 다른 코덱에도 영향을 줄 수 있다. ARM으로 확인한 대상은 E470S의 WCD9320뿐이다. 실제 오디오 신호, 사용 중인 스트림과 동시 제거, 부모 장치 전체 해제, 실제 버스·ADSP·클럭의 동작은 미검증이다.
 
 ## 05 · 코덱 등록 실패와 다음 재시작
 
@@ -125,6 +163,7 @@
 | 03 코덱 재시작 | `e470s/local-3.10-r00-buttons` · `666d4401a42`, `ca2619bc386`, `b71be2ad5ac`, `16933cee880` · 회귀 `6e5450bdfd2` | Taiko 종료·재등록, 잭 감지 IRQ 소유권, 입력 코어 검증. 로컬 전용 |
 | 04 코덱 알림 | `e470s/local-3.10-r00-buttons` · `6178e76812e`, `e12a8fe12fd` · 회귀 `b96db45dcfe` | 알림 해제와 잠금 수명. 로컬 전용 |
 | 05 코덱 오류 복구 | `e470s/local-3.10-r00-buttons` · `bd92730f6d4`, `84b26287378`, `16e51a27de2` · 회귀 `82f0bbba9fe` | 초기화 실패와 다음 SSR, 제거 검증. 로컬 전용 |
+| 06 오디오 채널 매핑 | `e470s/local-3.10-r00-buttons` · `7dbf60b7ee6`, `1032b602bf2` · 회귀 `38ed6db4d72` | SLIMbus 참조와 공유 버퍼 정리. 로컬 전용 |
 
 ## 기능별 진척
 
@@ -146,7 +185,8 @@
 | r00 유선 헤드셋 | BOOT10 결함 → 실험 가지 수정·회귀 통과 | `66206761281`, `3411a23c853`에서 FSA8038과 키 누락 확인. `d9535645aae`, `5ca450e65c4`에서 키 연결과 중복 설정 검증. `9486c1ef4ad`, `89103d0a915`에서 분리·재연결 회귀 통과 | 실제 보정표 선택과 62mV 경계는 실기기 필요 |
 | 코덱 재시작과 제거 | 실험 가지 수정·회귀 통과 | `6e5450bdfd2` · r00 작업과 키 상태, r03 내부 감지 미시작, r00 IRQ 등록 실패, 네 DT | 알림과 종료가 겹치는 순서는 04에서 검증 |
 | 코덱 알림과 잠금 | 실험 가지 수정·회귀 통과 | `b96db45dcfe` · 종료·오류 정리·등록 해제·상태 전환 52건 | 재시작 실패와 후속 제거는 05에서 확인 |
-| 코덱 등록·복구 실패 | 실험 가지 수정·회귀 통과 | `82f0bbba9fe` · 네 DT 144건 | 실제 SLIMbus 채널 할당과 오디오 출력은 미검증 |
+| 코덱 등록·복구 실패 | 실험 가지 수정·회귀 통과 | `82f0bbba9fe` · 네 DT 144건 | 채널 할당 오류는 06에서 ARM 검증 |
+| SLIMbus 채널 매핑 | 실험 가지 수정·회귀 통과 | `38ed6db4d72` · 네 DT 168건 | 물리 버스·오디오 출력 및 동시 제거 미검증 |
 | 카메라 HAL, SSP 센서허브, 모뎀·통화 | 미검토 | `703a65b9a0a`의 PIL·SMD 부분 검증 및 `b973db6fce5` 기준 잔여 범위 | 각 HAL과 끝까지 연결되는지는 미확인 |
 
 ## 01 · r00의 볼륨 키 연결과 보정표
@@ -172,7 +212,7 @@
 
 `tools/testing/e470s`에서 다음과 같이 재현한다. 기존 두 빌드, 배포본에서 꺼낸 원본 파일, 쓰기 가능한 임시 경로 TMPDIR, ARM GCC 4.8, Unicorn 2.1.4가 필요하다. ELF 주소는 해시가 일치하는 빌드에 한정한다. 출력 ELF는 호스트 회귀 전용이다.
 
-이전 버전 대조용 ELF는 해당 커밋의 `build_r00_mbhc.py`로 만든다. 01 `33ec44de770`과 02 `994e473f28a`는 기본 옵션으로, 03 `c8fa410c16b`는 `--taiko`로 만들고 각각 BEFORE, BEFORE02, BEFORE03에 지정한다. 수정 후만 확인할 때는 `--before`와 그 인자를 생략한다. 04 `c1934d062b3`은 `--taiko`로 만들어 BEFORE04에 지정한다. 04부터 `--taiko`는 코덱과 자원 관리자를 모두 연결한다. 소스 경로 문자열이 ELF 해시에 영향을 줄 수 있다.
+이전 버전 대조용 ELF는 해당 커밋의 `build_r00_mbhc.py`로 만든다. 01 `33ec44de770`과 02 `994e473f28a`는 기본 옵션으로, 03 `c8fa410c16b`는 `--taiko`로 만들고 각각 BEFORE, BEFORE02, BEFORE03에 지정한다. 수정 후만 확인할 때는 `--before`와 그 인자를 생략한다. 04 `c1934d062b3`은 `--taiko`로 만들어 BEFORE04에 지정한다. 05 `9a2fb450f77`은 `--taiko`로 만들어 BEFORE05에 지정한다. 06에서 SLIMbus 시험을 실행하려면 `drivers/mfd/wcd9xxx-slimslave.c`도 체크아웃에 포함한다. 04부터 `--taiko`는 코덱과 자원 관리자를 모두 연결한다. 소스 경로 문자열이 ELF 해시에 영향을 줄 수 있다.
 
 ```sh
 python3 -B build_r00_mbhc.py "$BUILD10" "$TMPDIR/r00.elf" --taiko
@@ -183,6 +223,7 @@ python3 -B check_r00_restart.py "$BUILD10" "$IMG10" "$TMPDIR/r00.elf" --before "
 python3 -B check_r00_correction.py "$BUILD10" "$IMG10" "$TMPDIR/r00.elf" --before "$BEFORE02"
 python3 -B check_mbhc_notify.py "$BUILD10" "$IMG10" "$TMPDIR/r00.elf" --before "$BEFORE03"
 python3 -B check_taiko_reset.py "$BUILD10" "$IMG10" "$TMPDIR/r00.elf" --before "$BEFORE04"
+python3 -B check_taiko_channels.py "$BUILD10" "$IMG10" "$TMPDIR/r00.elf" --before "$BEFORE05"
 E470S_ARM_HEADSET=1 python3 -B check_r03_headset.py
 ```
 
@@ -199,5 +240,6 @@ E470S_ARM_HEADSET=1 python3 -B check_r03_headset.py
 | 03 ARM 회귀 ELF | `e4317a3af30a812769d9dd4215df6f501fa34c78018c605da25bb78bfa1d95ff` |
 | 04 ARM 회귀 ELF | `b1aeefe5d9ae5cd68d4e7b2100c18c2c0e9b33ef2f1304f65ca0c70a637fd7fc` |
 | 05 ARM 회귀 ELF | `da3d246acc8e3e33cf01cf8e6245d23be8bd6b4ee6cc6fac85e1f99888896fc7` |
+| 06 ARM 회귀 ELF | `bd36fb0db6c019ff415af62074517a947e0f29eab4a40d585313da79f546bd6e` |
 
-**다음 한 가지** — 새 BOOT10 로그가 없으면 `msm_audrx_init`에서 `taiko_set_channel_map`과 `wcd9xxx_init_slimslave`까지 추적한다. Taiko가 RX와 TX 배열을 한 번에 할당하는데 공통 코드의 할당 실패 처리에서는 두 포인터를 개별 해제한다. 반대쪽 참조가 남는지, 일부 채널을 얻은 뒤 실패해도 상위 초기화가 계속되는지 ARM에서 먼저 확인한다. 05차는 실제 채널 할당 전까지의 코덱 등록과 재시작에 한정했다. 새 부팅 로그가 확인되면 실행 빌드와 S1 인계 판독을 우선한다.
+**다음 한 가지** — 새 BOOT10 로그가 없으면 `msm_audrx_init`에서 얻은 `osr_clk`가 `msm_snd_enable_codec_ext_clk`로 전달되는 경로를 검사한다. 조회 지연과 활성화 실패 시 오류와 사용자 수가 일치하는지, 재시도·종료 뒤 참조가 남는지 먼저 검증한다. 06차에서는 채널 실패 후 참조 반납만 확인했고 실제 클럭 활성화는 모의 처리했다. 새 부팅 로그가 들어오면 실행 빌드와 S1 인계 판독을 우선한다.
