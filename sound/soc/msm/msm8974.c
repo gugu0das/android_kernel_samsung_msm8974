@@ -1699,13 +1699,14 @@ static int msm_audrx_init(struct snd_soc_pcm_runtime *rtd)
 		if (err)
 			goto out;
 	}
-	adsp_state_notifier =
-	    subsys_notif_register_notifier("adsp",
-					   &adsp_state_notifier_block);
-	if (!adsp_state_notifier) {
-		pr_err("%s: Failed to register adsp state notifier\n",
-		       __func__);
-		err = -EFAULT;
+	adsp_state_notifier = subsys_notif_register_notifier("adsp",
+					&adsp_state_notifier_block);
+	if (IS_ERR_OR_NULL(adsp_state_notifier)) {
+		err = adsp_state_notifier ?
+			PTR_ERR(adsp_state_notifier) : -EFAULT;
+		adsp_state_notifier = NULL;
+		pr_err("%s: ADSP notifier registration failed (%d)\n",
+		       __func__, err);
 		if (!external_headset)
 			taiko_hs_detect_exit(codec);
 		goto out;
@@ -2931,6 +2932,29 @@ static int jactive_enable_fsa8038(struct device *dev)
 			GPIOF_OUT_INIT_HIGH, "fsa8038 enable");
 }
 
+/* The same static notifier block must not be linked twice on rebind. */
+static void msm8974_unregister_adsp(void)
+{
+	int ret;
+
+	if (!adsp_state_notifier)
+		return;
+
+	ret = subsys_notif_unregister_notifier(adsp_state_notifier,
+					       &adsp_state_notifier_block);
+	if (ret)
+		pr_warn("%s: ADSP notifier removal failed (%d)\n",
+			__func__, ret);
+	adsp_state_notifier = NULL;
+}
+
+static void msm8974_unregister_card(struct snd_soc_card *card)
+{
+	msm8974_unregister_adsp();
+	snd_soc_unregister_card(card);
+	msm8974_put_codec_clk();
+}
+
 static int msm8974_asoc_machine_probe(struct platform_device *pdev)
 {
 	struct snd_soc_card *card = &snd_soc_card_msm8974;
@@ -3059,6 +3083,8 @@ static int msm8974_asoc_machine_probe(struct platform_device *pdev)
 	if (ret) {
 		dev_err(&pdev->dev, "snd_soc_register_card failed (%d)\n",
 			ret);
+		/* A later DAI may have failed after RX was ready. */
+		msm8974_unregister_adsp();
 		msm8974_put_codec_clk();
 		goto err;
 	}
@@ -3069,7 +3095,7 @@ static int msm8974_asoc_machine_probe(struct platform_device *pdev)
 	if (ret) {
 		dev_err(&pdev->dev,
 		"%s: Primary Auxpcm pin data parse failed\n", __func__);
-		goto err;
+		goto err_card;
 	}
 
 	/* Parse Secondary AUXPCM info from DT */
@@ -3078,7 +3104,7 @@ static int msm8974_asoc_machine_probe(struct platform_device *pdev)
 	if (ret) {
 		dev_err(&pdev->dev,
 		"%s: Secondary Auxpcm pin data parse failed\n", __func__);
-		goto err;
+		goto err_card;
 	}
 
 
@@ -3095,7 +3121,7 @@ static int msm8974_asoc_machine_probe(struct platform_device *pdev)
 			dev_err(card->dev,
 				"%s: Failed to request US amp gpio %d\n",
 				__func__, ext_ult_lo_amp_gpio);
-			goto err;
+			goto err_card;
 		}
 	}
 
@@ -3172,6 +3198,8 @@ err1:
 	if (ext_ult_lo_amp_gpio > 0)
 		gpio_free(ext_ult_lo_amp_gpio);
 	ext_ult_lo_amp_gpio = -1;
+err_card:
+	msm8974_unregister_card(card);
 err:
 	if (pdata->mclk_gpio > 0) {
 		dev_dbg(&pdev->dev, "%s free gpio %d\n",
@@ -3193,6 +3221,8 @@ static int msm8974_asoc_machine_remove(struct platform_device *pdev)
 {
 	struct snd_soc_card *card = platform_get_drvdata(pdev);
 	struct msm8974_asoc_mach_data *pdata = snd_soc_card_get_drvdata(card);
+
+	msm8974_unregister_card(card);
 
 	if (ext_spk_amp_regulator)
 		regulator_put(ext_spk_amp_regulator);
@@ -3222,8 +3252,6 @@ static int msm8974_asoc_machine_remove(struct platform_device *pdev)
 
 	iounmap(pdata->pri_auxpcm_ctrl->mux);
 	iounmap(pdata->sec_auxpcm_ctrl->mux);
-	snd_soc_unregister_card(card);
-	msm8974_put_codec_clk();
 
 	return 0;
 }
