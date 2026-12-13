@@ -922,7 +922,7 @@ static void ngd_slim_setup_msg_path(struct msm_slim_ctrl *dev)
 			dev->ver) + NGD_STATUS, true);
 	} else {
 		if (dev->use_rx_msgqs == MSM_MSGQ_DISABLED ||
-		    dev->use_rx_msgqs == MSM_MSGQ_DOWN ||
+		    dev->use_rx_msgqs >= MSM_MSGQ_DOWN ||
 		    !dev->rx_msgq.sps || !dev->rx_msgq.buf.base)
 			goto setup_tx_msg_path;
 		if (dev->use_rx_msgqs == MSM_MSGQ_ENABLED) {
@@ -934,7 +934,7 @@ static void ngd_slim_setup_msg_path(struct msm_slim_ctrl *dev)
 
 setup_tx_msg_path:
 		if (dev->use_tx_msgqs == MSM_MSGQ_DISABLED ||
-		    dev->use_tx_msgqs == MSM_MSGQ_DOWN ||
+		    dev->use_tx_msgqs >= MSM_MSGQ_DOWN ||
 		    !dev->tx_msgq.sps || !dev->tx_msgq.buf.base)
 			return;
 		if (dev->use_tx_msgqs == MSM_MSGQ_ENABLED) {
@@ -1549,6 +1549,8 @@ static int ngd_slim_probe(struct platform_device *pdev)
 	dev->ctrl.port_xfer = msm_slim_port_xfer;
 	dev->ctrl.port_xfer_status = msm_slim_port_xfer_status;
 	dev->bam_mem = bam_mem;
+	/* NGD retries deferred disconnects before the next capability. */
+	dev->retry_msgq_disconnect = true;
 
 	init_completion(&dev->reconf);
 	init_completion(&dev->ctrl_up);

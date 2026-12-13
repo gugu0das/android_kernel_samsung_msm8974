@@ -186,6 +186,7 @@ enum msm_slim_msgq {
 	MSM_MSGQ_RESET,
 	MSM_MSGQ_ENABLED,
 	MSM_MSGQ_DOWN,
+	MSM_MSGQ_DISCONNECT_PENDING,
 };
 
 struct msm_slim_sps_bam {
@@ -281,6 +282,7 @@ struct msm_slim_ctrl {
 	int			default_ipc_log_mask;
 	int			ipc_log_mask;
 	bool			sysfs_created;
+	bool			retry_msgq_disconnect;
 	void			*ipc_slimbus_log;
 };
 
