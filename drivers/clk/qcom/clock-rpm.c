@@ -205,8 +205,13 @@ static int rpm_clk_set_rate(struct clk *clk, unsigned long rate)
 	struct rpm_clk *r = to_rpm_clk(clk);
 	unsigned long this_khz, this_sleep_khz;
 	int rc = 0;
+	bool late = e470s_rpm_releasing();
 
+	if (late)
+		e470s_diag_step("V4_RPM_ID", r->rpm_clk_id);
 	rt_mutex_lock(&rpm_clock_lock);
+	if (late)
+		e470s_diag_step("V4_RPM_LOCKED", r->enabled);
 
 	if (r->enabled) {
 		uint32_t value;
@@ -215,6 +220,9 @@ static int rpm_clk_set_rate(struct clk *clk, unsigned long rate)
 
 		to_active_sleep_khz(r, rate, &this_khz, &this_sleep_khz);
 
+		if (late)
+			e470s_diag_step("V4_PEER_EN", peer->enabled);
+
 		/* Take peer clock's rate into account only if it's enabled. */
 		if (peer->enabled)
 			to_active_sleep_khz(peer, peer->c.rate,
@@ -222,11 +230,15 @@ static int rpm_clk_set_rate(struct clk *clk, unsigned long rate)
 
 		value = max(this_khz, peer_khz);
 		rc = clk_rpmrs_set_rate_active(r, value);
+		if (late)
+			e470s_diag_step("V4_A_RET", rc);
 		if (rc)
 			goto out;
 
 		value = max(this_sleep_khz, peer_sleep_khz);
 		rc = clk_rpmrs_set_rate_sleep(r, value);
+		if (late)
+			e470s_diag_step("V4_S_RET", rc);
 	}
 
 out:

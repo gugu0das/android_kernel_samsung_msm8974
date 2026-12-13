@@ -13,6 +13,7 @@
 #define pr_fmt(fmt) "%s: " fmt, __func__
 
 #include <linux/err.h>
+#include <linux/e470s_bootdiag.h>
 #include <linux/rtmutex.h>
 #include <linux/clk.h>
 #include <linux/clk/msm-clk-provider.h>
@@ -114,8 +115,13 @@ static void voter_clk_unprepare(struct clk *clk)
 	struct clk *parent;
 	struct clk_voter *v = to_clk_voter(clk);
 
+	bool late = e470s_rpm_releasing();
 
+	if (late)
+		e470s_diag_step("V4_LOCK_IN", 0);
 	rt_mutex_lock(&voter_clk_lock);
+	if (late)
+		e470s_diag_step("V4_LOCKED", v->enabled);
 	parent = clk->parent;
 
 	/*
@@ -129,11 +135,21 @@ static void voter_clk_unprepare(struct clk *clk)
 	new_rate = voter_clk_aggregate_rate(parent);
 	cur_rate = max(new_rate, clk->rate);
 
-	if (new_rate < cur_rate)
-		clk_set_rate(parent, new_rate);
+	if (late) {
+		e470s_diag_step("V4_OLD_HZ", cur_rate);
+		e470s_diag_step("V4_NEW_HZ", new_rate);
+	}
+	if (new_rate < cur_rate) {
+		int rc = clk_set_rate(parent, new_rate);
+
+		if (late)
+			e470s_diag_step("V4_PARENT_RET", rc);
+	}
 
 out:
 	rt_mutex_unlock(&voter_clk_lock);
+	if (late)
+		e470s_diag_step("V4_OUT", 0);
 }
 
 static int voter_clk_is_enabled(struct clk *clk)

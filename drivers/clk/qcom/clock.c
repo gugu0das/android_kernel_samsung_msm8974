@@ -681,6 +681,7 @@ int clk_set_rate(struct clk *clk, unsigned long rate)
 	unsigned long start_rate;
 	int rc = 0;
 	const char *name;
+	bool late = e470s_rpm_releasing();
 
 	if (IS_ERR_OR_NULL(clk))
 		return -EINVAL;
@@ -689,7 +690,11 @@ int clk_set_rate(struct clk *clk, unsigned long rate)
 	if (!is_rate_valid(clk, rate))
 		return -EINVAL;
 
+	if (late)
+		e470s_diag_step("V4_SET_HZ", rate);
 	mutex_lock(&clk->prepare_lock);
+	if (late)
+		e470s_diag_step("V4_CACHE_HZ", clk->rate);
 
 	/* Return early if the rate isn't going to change */
 	if (clk->rate == rate && !(clk->flags & CLKFLAG_NO_RATE_CACHE))

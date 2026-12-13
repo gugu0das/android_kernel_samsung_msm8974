@@ -315,7 +315,16 @@ static int e470s_ahb_status;
 /* MMSS already has a separate M2 trace. */
 bool e470s_rpm_source(struct clk *clk)
 {
-	return ACCESS_ONCE(e470s_ahb_board) && clk != &mmssnoc_ahb_clk.c &&
+	if (!ACCESS_ONCE(e470s_ahb_board))
+		return false;
+
+	/* Voter release can send a rate change before dropping its parent. */
+	if (clk->ops == &clk_ops_voter) {
+		clk = clk->parent;
+		if (IS_ERR_OR_NULL(clk))
+			return false;
+	}
+	return clk != &mmssnoc_ahb_clk.c &&
 		(clk->ops == &clk_ops_rpm || clk->ops == &clk_ops_rpm_branch);
 }
 
