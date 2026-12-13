@@ -5648,8 +5648,9 @@ void wcd9xxx_mbhc_deinit(struct wcd9xxx_mbhc *mbhc)
 		WCD9XXX_BCL_UNLOCK(mbhc->resmgr);
 	}
 
-	mutex_destroy(&mbhc->mbhc_lock);
+	/* The event callback takes mbhc_lock. Drain it before destruction. */
 	wcd9xxx_resmgr_unregister_notifier(mbhc->resmgr, &mbhc->nblock);
+	mutex_destroy(&mbhc->mbhc_lock);
 	wcd9xxx_cleanup_debugfs(mbhc);
 }
 EXPORT_SYMBOL(wcd9xxx_mbhc_deinit);
