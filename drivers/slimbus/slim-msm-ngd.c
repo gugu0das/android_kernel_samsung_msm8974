@@ -158,6 +158,7 @@ static irqreturn_t ngd_slim_interrupt(int irq, void *d)
 enum ngd_adsp_event {
 	NGD_ADSP_DOWN,
 	NGD_ADSP_UP,
+	NGD_ADSP_WATCH,
 };
 
 static int ngd_qmi_available(struct notifier_block *n, unsigned long code,
@@ -210,6 +211,10 @@ static int dsp_ssr_notify_cb(struct notifier_block *n, unsigned long code,
 		mutex_unlock(&dev->tx_lock);
 		mutex_unlock(&dev->qmi.ssr_lock);
 		schedule_work(&dev->qmi.ssr_work);
+		break;
+	case SUBSYS_AFTER_POWERUP:
+		if (test_and_clear_bit(NGD_ADSP_WATCH, &dev->qmi.ssr_events))
+			wake_up(&dev->qmi.slave_wait);
 		break;
 	default:
 		break;
@@ -987,8 +992,10 @@ capability_retry:
 					"SLIM: unexpected capability, state:%d\n",
 						prev_state);
 			/* ADSP SSR, send device_up notifications */
-			if (prev_state == MSM_CTRL_DOWN)
-				complete(&dev->qmi.slave_notify);
+			if (prev_state == MSM_CTRL_DOWN) {
+				atomic_inc(&dev->qmi.slave_pending);
+				wake_up(&dev->qmi.slave_wait);
+			}
 		} else if (ret == -EIO) {
 			SLIM_WARN(dev, "capability message NACKed, retrying\n");
 			if (retries < INIT_MX_RETRIES) {
@@ -1259,18 +1266,40 @@ static int ngd_notify_slaves(void *data)
 	struct slim_controller *ctrl = &dev->ctrl;
 	struct slim_device *sbdev;
 	struct list_head *pos, *next;
+	struct msm_slim_qmi *qmi = &dev->qmi;
+	long delay = msecs_to_jiffies(DEF_RETRY_MS);
 	int ret, i = 0;
-	ret = qmi_svc_event_notifier_register(SLIMBUS_QMI_SVC_ID,
-				SLIMBUS_QMI_SVC_V1,
-				SLIMBUS_QMI_INS_ID, &dev->qmi.nb);
-	if (ret) {
-		pr_err("Slimbus QMI service registration failed:%d", ret);
-		return ret;
+
+	/*
+	 * Registration may trigger other probes. Keep it in this thread.
+	 * Arm before lookup so a concurrent power-up cannot be lost. Allow
+	 * one delayed retry for a running DSP, then wait for the next start.
+	 */
+	for (;;) {
+		set_bit(NGD_ADSP_WATCH, &qmi->ssr_events);
+		ret = qmi_svc_event_notifier_register(SLIMBUS_QMI_SVC_ID,
+				SLIMBUS_QMI_SVC_V1, SLIMBUS_QMI_INS_ID,
+				&qmi->nb);
+		if (!ret)
+			break;
+		dev_err(dev->dev, "SLIMbus QMI registration failed: %d\n", ret);
+		wait_event_timeout(qmi->slave_wait, kthread_should_stop() ||
+			!test_bit(NGD_ADSP_WATCH, &qmi->ssr_events), delay);
+		if (kthread_should_stop())
+			break;
+		delay = MAX_SCHEDULE_TIMEOUT;
 	}
+	clear_bit(NGD_ADSP_WATCH, &qmi->ssr_events);
+	if (ret)
+		return ret;
+	qmi->svc_registered = true;
 
 	while (!kthread_should_stop()) {
-		set_current_state(TASK_INTERRUPTIBLE);
-		wait_for_completion(&dev->qmi.slave_notify);
+		wait_event(qmi->slave_wait, kthread_should_stop() ||
+			   atomic_read(&qmi->slave_pending));
+		if (kthread_should_stop())
+			break;
+		atomic_dec(&qmi->slave_pending);
 		/* Probe devices for first notification */
 		if (!i) {
 			i++;
@@ -1501,7 +1530,8 @@ static int ngd_slim_probe(struct platform_device *pdev)
 	dev->use_tx_msgqs = MSM_MSGQ_RESET;
 
 	init_completion(&dev->rx_msgq_notify);
-	init_completion(&dev->qmi.slave_notify);
+	init_waitqueue_head(&dev->qmi.slave_wait);
+	atomic_set(&dev->qmi.slave_pending, 0);
 
 	/* Register with framework */
 	ret = slim_add_numbered_controller(&dev->ctrl);
@@ -1594,20 +1624,26 @@ err_ioremap_failed:
 static int ngd_slim_remove(struct platform_device *pdev)
 {
 	struct msm_slim_ctrl *dev = platform_get_drvdata(pdev);
-	ngd_slim_enable(dev, false);
-	if (dev->sysfs_created)
-		sysfs_remove_file(&dev->dev->kobj,
-				&dev_attr_debug_mask.attr);
-	qmi_svc_event_notifier_unregister(SLIMBUS_QMI_SVC_ID,
-				SLIMBUS_QMI_SVC_V1,
-				SLIMBUS_QMI_INS_ID, &dev->qmi.nb);
-	pm_runtime_disable(&pdev->dev);
+
 	if (!IS_ERR_OR_NULL(dev->dsp.ssr))
 		subsys_notif_unregister_notifier(dev->dsp.ssr,
 						&dev->dsp.nb);
 	if (!IS_ERR_OR_NULL(dev->ext_mdm.ssr))
 		subsys_notif_unregister_notifier(dev->ext_mdm.ssr,
 						&dev->ext_mdm.nb);
+
+	/* Join the only registration owner before removing its notifier. */
+	kthread_stop(dev->qmi.slave_thread);
+	if (dev->qmi.svc_registered)
+		qmi_svc_event_notifier_unregister(SLIMBUS_QMI_SVC_ID,
+				SLIMBUS_QMI_SVC_V1, SLIMBUS_QMI_INS_ID,
+				&dev->qmi.nb);
+	cancel_work_sync(&dev->qmi.ssr_work);
+	ngd_slim_enable(dev, false);
+	if (dev->sysfs_created)
+		sysfs_remove_file(&dev->dev->kobj,
+				&dev_attr_debug_mask.attr);
+	pm_runtime_disable(&pdev->dev);
 	free_irq(dev->irq, dev);
 	slim_del_controller(&dev->ctrl);
 	kthread_stop(dev->rx_msgq_thread);

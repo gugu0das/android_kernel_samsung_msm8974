@@ -207,7 +207,8 @@ struct msm_slim_qmi {
 	struct qmi_handle		*handle;
 	struct task_struct		*task;
 	struct task_struct		*slave_thread;
-	struct completion		slave_notify;
+	wait_queue_head_t		slave_wait;
+	atomic_t			slave_pending;
 	struct kthread_work		kwork;
 	struct kthread_worker		kworker;
 	struct completion		qmi_comp;
@@ -217,6 +218,7 @@ struct msm_slim_qmi {
 	struct mutex			ssr_lock;
 	bool			rx_enabled; /* handle->notify_lock */
 	bool			online; /* ssr_lock */
+	bool			svc_registered;
 };
 
 struct msm_slim_ss {
