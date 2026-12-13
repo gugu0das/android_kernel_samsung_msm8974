@@ -132,7 +132,7 @@ struct msg_desc err_resp_desc = {
 static DEFINE_MUTEX(qmi_svc_event_notifier_lock);
 static struct msm_ipc_port *qmi_svc_event_notifier_port;
 static struct workqueue_struct *qmi_svc_event_notifier_wq;
-static void qmi_svc_event_notifier_init(void);
+static int qmi_svc_event_notifier_init(void);
 static void qmi_svc_event_worker(struct work_struct *work);
 static struct svc_event_nb *find_svc_event_nb(uint32_t service_id,
 					      uint32_t instance_id);
@@ -1943,6 +1943,51 @@ static struct svc_event_nb *find_and_add_svc_event_nb(uint32_t service_id,
 	return temp;
 }
 
+/* The caller holds svc_addr_list_lock and the address list starts empty. */
+static int qmi_lookup_svc_addrs(struct svc_event_nb *event)
+{
+	struct msm_ipc_port_name name = {
+		.service = event->service_id,
+		.instance = event->instance_id,
+	};
+	struct msm_ipc_server_info *servers;
+	struct svc_addr *addr, *tmp;
+	int capacity, count, i, ret = 0;
+
+	capacity = msm_ipc_router_lookup_server_name(&name, NULL, 0,
+						     LOOKUP_MASK);
+	if (capacity <= 0)
+		return capacity;
+
+	servers = kmalloc_array(capacity, sizeof(*servers), GFP_KERNEL);
+	if (!servers)
+		return -ENOMEM;
+
+	/* The router returns the total match count, even if it has grown. */
+	count = msm_ipc_router_lookup_server_name(&name, servers, capacity,
+						  LOOKUP_MASK);
+	if (count < 0) {
+		ret = count;
+		goto out;
+	}
+	for (i = 0; i < min(count, capacity); i++) {
+		ret = svc_event_add_svc_addr(event, servers[i].node_id,
+					     servers[i].port_id);
+		if (ret)
+			break;
+	}
+	if (ret) {
+		list_for_each_entry_safe(addr, tmp, &event->svc_addr_list,
+					 list_node) {
+			list_del(&addr->list_node);
+			kfree(addr);
+		}
+	}
+out:
+	kfree(servers);
+	return ret;
+}
+
 int qmi_svc_event_notifier_register(uint32_t service_id,
 				    uint32_t service_vers,
 				    uint32_t service_ins,
@@ -1950,71 +1995,48 @@ int qmi_svc_event_notifier_register(uint32_t service_id,
 {
 	struct svc_event_nb *temp;
 	unsigned long flags;
-	int ret;
-	int i;
-	int num_servers;
+	int ret = 0;
 	uint32_t instance_id;
-	struct msm_ipc_port_name svc_name;
-	struct msm_ipc_server_info *svc_info_arr = NULL;
+	bool known;
 
 	mutex_lock(&qmi_svc_event_notifier_lock);
 	if (!qmi_svc_event_notifier_port && !qmi_svc_event_notifier_wq)
-		qmi_svc_event_notifier_init();
+		ret = qmi_svc_event_notifier_init();
 	mutex_unlock(&qmi_svc_event_notifier_lock);
+	if (ret)
+		return ret;
 
 	instance_id = BUILD_INSTANCE_ID(service_vers, service_ins);
 	mutex_lock(&svc_event_nb_list_lock);
 	temp = find_and_add_svc_event_nb(service_id, instance_id);
-	if (!temp) {
-		mutex_unlock(&svc_event_nb_list_lock);
-		return -EFAULT;
-	}
 	mutex_unlock(&svc_event_nb_list_lock);
+	if (!temp)
+		return -EFAULT;
 
+	/*
+	 * Arrival and exit workers also hold this mutex. Finish all fallible
+	 * discovery before publishing the caller's notifier.
+	 */
 	mutex_lock(&temp->svc_addr_list_lock);
+	known = !list_empty(&temp->svc_addr_list);
+	if (!known) {
+		ret = qmi_lookup_svc_addrs(temp);
+		if (ret)
+			goto unlock;
+	}
+
 	spin_lock_irqsave(&temp->nb_lock, flags);
 	ret = raw_notifier_chain_register(&temp->svc_event_rcvr_list, nb);
-	spin_unlock_irqrestore(&temp->nb_lock, flags);
-	if (!list_empty(&temp->svc_addr_list)) {
-		/* Notify this client only if Some services already exist. */
-		spin_lock_irqsave(&temp->nb_lock, flags);
-		nb->notifier_call(nb, QMI_SERVER_ARRIVE, NULL);
-		spin_unlock_irqrestore(&temp->nb_lock, flags);
-	} else {
-		/*
-		 * Check if we have missed a new server event that happened
-		 * earlier.
-		 */
-		svc_name.service = service_id;
-		svc_name.instance = instance_id;
-		num_servers = msm_ipc_router_lookup_server_name(&svc_name,
-								NULL,
-								0, LOOKUP_MASK);
-		if (num_servers > 0) {
-			svc_info_arr = kmalloc_array(num_servers,
-						sizeof(*svc_info_arr),
-						GFP_KERNEL);
-			if (!svc_info_arr)
-				return -ENOMEM;
-			num_servers = msm_ipc_router_lookup_server_name(
-								&svc_name,
-								svc_info_arr,
-								num_servers,
-								LOOKUP_MASK);
-			for (i = 0; i < num_servers; i++)
-				svc_event_add_svc_addr(temp,
-						svc_info_arr[i].node_id,
-						svc_info_arr[i].port_id);
-			kfree(svc_info_arr);
-
-			spin_lock_irqsave(&temp->nb_lock, flags);
+	if (!ret) {
+		if (known)
+			nb->notifier_call(nb, QMI_SERVER_ARRIVE, NULL);
+		else if (!list_empty(&temp->svc_addr_list))
 			raw_notifier_call_chain(&temp->svc_event_rcvr_list,
 						QMI_SERVER_ARRIVE, NULL);
-			spin_unlock_irqrestore(&temp->nb_lock, flags);
-		}
 	}
+	spin_unlock_irqrestore(&temp->nb_lock, flags);
+unlock:
 	mutex_unlock(&temp->svc_addr_list_lock);
-
 	return ret;
 }
 EXPORT_SYMBOL(qmi_svc_event_notifier_register);
@@ -2109,24 +2131,25 @@ static void qmi_svc_event_notify(unsigned event, void *data,
  * creates a control port to get notification about server events so that
  * respective clients can be notified about the events.
  */
-static void qmi_svc_event_notifier_init(void)
+static int qmi_svc_event_notifier_init(void)
 {
 	qmi_svc_event_notifier_wq = create_singlethread_workqueue(
 					"qmi_svc_event_wq");
 	if (!qmi_svc_event_notifier_wq) {
 		pr_err("%s: ctrl workqueue allocation failed\n", __func__);
-		return;
+		return -ENOMEM;
 	}
 	qmi_svc_event_notifier_port = msm_ipc_router_create_port(
 				qmi_svc_event_notify, NULL);
 	if (!qmi_svc_event_notifier_port) {
 		destroy_workqueue(qmi_svc_event_notifier_wq);
+		qmi_svc_event_notifier_wq = NULL;
 		pr_err("%s: IPC Router Port creation failed\n", __func__);
-		return;
+		return -ENOMEM;
 	}
 	msm_ipc_router_bind_control_port(qmi_svc_event_notifier_port);
 
-	return;
+	return 0;
 }
 
 /**
