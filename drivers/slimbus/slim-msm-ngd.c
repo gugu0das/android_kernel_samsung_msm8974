@@ -115,6 +115,8 @@ static irqreturn_t ngd_slim_interrupt(int irq, void *d)
 	if (stat & NGD_INT_RX_MSG_RCVD) {
 		u32 rx_buf[10];
 		u8 len, i;
+		int ret;
+
 		rx_buf[0] = readl_relaxed(ngd + NGD_RX_MSG);
 		len = rx_buf[0] & 0x1F;
 		for (i = 1; i < ((len + 3) >> 2); i++) {
@@ -122,7 +124,7 @@ static irqreturn_t ngd_slim_interrupt(int irq, void *d)
 						(4 * i));
 			SLIM_DBG(dev, "REG-RX data: %x\n", rx_buf[i]);
 		}
-		msm_slim_rx_enqueue(dev, rx_buf, len);
+		ret = msm_slim_rx_enqueue(dev, rx_buf, len);
 		writel_relaxed(NGD_INT_RX_MSG_RCVD,
 				ngd + NGD_INT_CLR);
 		/*
@@ -132,7 +134,7 @@ static irqreturn_t ngd_slim_interrupt(int irq, void *d)
 		mb();
 		if (dev->use_rx_msgqs == MSM_MSGQ_ENABLED)
 			SLIM_WARN(dev, "direct msg rcvd with RX MSGQs\n");
-		else
+		else if (!ret)
 			complete(&dev->rx_msgq_notify);
 	}
 	if (stat & NGD_INT_RECFG_DONE) {
@@ -1233,8 +1235,8 @@ static int ngd_slim_rx_msgq_thread(void *data)
 			break;
 		/* 1 irq notification per message */
 		if (dev->use_rx_msgqs != MSM_MSGQ_ENABLED) {
-			msm_slim_rx_dequeue(dev, (u8 *)buffer);
-			ngd_slim_rx(dev, (u8 *)buffer);
+			if (!msm_slim_rx_dequeue(dev, (u8 *)buffer))
+				ngd_slim_rx(dev, (u8 *)buffer);
 			continue;
 		}
 		do {
@@ -1254,7 +1256,7 @@ static int ngd_slim_rx_msgq_thread(void *data)
 			}
 			msg_len = (msg_len < 4) ? 0 : (msg_len - 4);
 		} while (msg_len);
-		if (!msg_len) {
+		if (!ret && !msg_len) {
 			index = 0;
 			ngd_slim_rx(dev, (u8 *)buffer);
 		}
