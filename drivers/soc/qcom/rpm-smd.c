@@ -1302,7 +1302,10 @@ static int msm_rpm_send_data(struct msm_rpm_request *cdata,
 		u32 key = cdata->kvp[0].key;
 
 		ahb = e470s_mmss_rpm(type, id, key);
-		tracked = ahb || e470s_a2_rpm(type, id, key) ||
+		/* The E470S synchronous handoff also covers memory voters.
+		 * They need the same waiter and signed write checks as AHB.
+		 */
+		tracked = late || ahb || e470s_a2_rpm(type, id, key) ||
 			e470s_cnoc_rpm(type, id, key);
 	}
 	ret = msm_rpm_add_wait_list(cdata->msg_hdr.msg_id);
