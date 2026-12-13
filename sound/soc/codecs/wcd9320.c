@@ -439,6 +439,7 @@ struct taiko_priv {
 	bool mbhc_started;
 	bool mbhc_initialized;
 	bool mbhc_restart_pending;
+	bool slim_irq_requested;
 
 	struct afe_param_cdc_slimbus_slave_cfg slimbus_slave_cfg;
 
@@ -6855,8 +6856,10 @@ static int taiko_setup_irqs(struct taiko_priv *taiko)
 	if (ret)
 		pr_err("%s: Failed to request irq %d\n", __func__,
 		       WCD9XXX_IRQ_SLIMBUS);
-	else
+	else {
+		taiko->slim_irq_requested = true;
 		taiko_slim_interface_init_reg(codec);
+	}
 
 	return ret;
 }
@@ -6868,7 +6871,10 @@ static void taiko_cleanup_irqs(struct taiko_priv *taiko)
 	struct wcd9xxx_core_resource *core_res =
 				&wcd9xxx->core_res;
 
-	wcd9xxx_free_irq(core_res, WCD9XXX_IRQ_SLIMBUS, taiko);
+	if (taiko->slim_irq_requested) {
+		wcd9xxx_free_irq(core_res, WCD9XXX_IRQ_SLIMBUS, taiko);
+		taiko->slim_irq_requested = false;
+	}
 }
 
 int taiko_hs_detect(struct snd_soc_codec *codec,
