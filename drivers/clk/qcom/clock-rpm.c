@@ -149,12 +149,18 @@ static void rpm_clk_unprepare(struct clk *clk)
 {
 	struct rpm_clk *r = to_rpm_clk(clk);
 	bool ahb = e470s_mmss_clock(clk);
+	bool late = e470s_rpm_releasing();
+
+	if (late)
+		e470s_diag_step("X3_RPM_LOCK", r->rpm_clk_id);
 
 	if (ahb)
 		e470s_diag_step("M2_RPM_IN", 0);
 	rt_mutex_lock(&rpm_clock_lock);
 	if (ahb)
 		e470s_diag_step("M2_PEER_EN", r->peer->enabled);
+	if (late)
+		e470s_diag_step("X3_PEER_EN", r->peer->enabled);
 
 	if (r->c.rate) {
 		uint32_t value;
@@ -171,6 +177,8 @@ static void rpm_clk_unprepare(struct clk *clk)
 		rc = clk_rpmrs_set_rate_active(r, value);
 		if (ahb)
 			e470s_diag_step("M2_A_RET", rc);
+		if (late)
+			e470s_diag_step("X3_A_RET", rc);
 		if (rc)
 			goto out;
 
@@ -178,12 +186,16 @@ static void rpm_clk_unprepare(struct clk *clk)
 		rc = clk_rpmrs_set_rate_sleep(r, value);
 		if (ahb)
 			e470s_diag_step("M2_S_RET", rc);
+		if (late)
+			e470s_diag_step("X3_S_RET", rc);
 	}
 	r->enabled = false;
 out:
 	rt_mutex_unlock(&rpm_clock_lock);
 	if (ahb)
 		e470s_diag_step("M2_RPM_OUT", 0);
+	if (late)
+		e470s_diag_step("X3_RPM_OUT", r->enabled);
 
 	return;
 }

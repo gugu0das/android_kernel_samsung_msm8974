@@ -312,6 +312,13 @@ static DEFINE_MUTEX(e470s_ahb_lock);
 static bool e470s_ahb_board, e470s_ahb_ready;
 static int e470s_ahb_status;
 
+/* MMSS already has a separate M2 trace. */
+bool e470s_rpm_source(struct clk *clk)
+{
+	return ACCESS_ONCE(e470s_ahb_board) && clk != &mmssnoc_ahb_clk.c &&
+		(clk->ops == &clk_ops_rpm || clk->ops == &clk_ops_rpm_branch);
+}
+
 bool e470s_mmss_clock(struct clk *clk)
 {
 	return clk == &mmssnoc_ahb_clk.c && ACCESS_ONCE(e470s_ahb_board) &&

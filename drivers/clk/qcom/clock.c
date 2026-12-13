@@ -16,6 +16,7 @@
 
 #include <linux/kernel.h>
 #include <linux/e470s_bootdiag.h>
+#include <linux/interrupt.h>
 #include <linux/err.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
@@ -434,21 +435,39 @@ out:
 }
 EXPORT_SYMBOL(clk_disable);
 
+#ifdef CONFIG_E470S_BOOTDIAG
+/* Only the synchronous late-init caller can emit a provider trace. The
+ * pointer is used for equality only and is cleared before dropping the node.
+ */
+static struct thread_info *handoff_thread;
+
+bool e470s_rpm_releasing(void)
+{
+	return ACCESS_ONCE(handoff_thread) == current_thread_info() &&
+		!in_interrupt();
+}
+#endif
+
 void clk_unprepare(struct clk *clk)
 {
 	const char *name;
-	bool ahb;
+	bool ahb, late;
 
 	if (IS_ERR_OR_NULL(clk))
 		return;
 	name = clk->dbg_name;
 
+	late = e470s_rpm_releasing();
+	if (late)
+		e470s_diag_step("X3_PRE_LOCK", 0);
 	ahb = e470s_mmss_clock(clk);
 	if (ahb)
 		e470s_diag_step("M2_UNPREP_IN", 0);
 	mutex_lock(&clk->prepare_lock);
 	if (ahb)
 		e470s_diag_step("M2_REFS", clk->prepare_count);
+	if (late)
+		e470s_diag_step("X3_REFS", clk->prepare_count);
 	if (WARN(!clk->prepare_count, "%s is unbalanced (prepare)", name))
 		goto out;
 	if (clk->prepare_count == 1) {
@@ -465,8 +484,12 @@ void clk_unprepare(struct clk *clk)
 		clk_unprepare(parent);
 	}
 	clk->prepare_count--;
+	if (late)
+		e470s_diag_step("X3_REFS_LEFT", clk->prepare_count);
 out:
 	mutex_unlock(&clk->prepare_lock);
+	if (late)
+		e470s_diag_step("X3_UNPREP_OUT", 0);
 	if (ahb)
 		e470s_diag_step("M2_UNPREP_OUT", 0);
 }
@@ -1181,7 +1204,11 @@ static int __init clock_late_init(void)
 		clk_disable(h->clk);
 		if (clocks <= 512)
 			handoff_step('U', h->clk->dbg_name, clocks);
+		/* Bound extra output independently of the original D/U/F cap. */
+		if (clocks <= 48 && e470s_rpm_source(h->clk))
+			ACCESS_ONCE(handoff_thread) = current_thread_info();
 		clk_unprepare(h->clk);
+		ACCESS_ONCE(handoff_thread) = NULL;
 		if (clocks <= 512)
 			handoff_step('F', h->clk->dbg_name, clocks);
 #else

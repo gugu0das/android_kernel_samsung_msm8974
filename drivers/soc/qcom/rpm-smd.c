@@ -700,6 +700,42 @@ static struct msm_rpm_request *s1_request;
 static u32 s1_id;
 static atomic_t s1_events[3];
 
+/* One outstanding synchronous clock vote under rpm_clock_lock. Channel
+ * activity is not an ACK. Only a matching packet consumes the RX sample.
+ */
+static u32 late_id;
+static atomic_t late_sample[3];
+
+static void late_arm(u32 id)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(late_sample); i++)
+		atomic_set(&late_sample[i], id);
+	smp_wmb();
+	ACCESS_ONCE(late_id) = id;
+	smp_wmb();
+}
+
+static bool late_take(unsigned int bit, u32 id)
+{
+	return id > 1 && id == ACCESS_ONCE(late_id) &&
+		atomic_cmpxchg(&late_sample[bit], id, 0) == id;
+}
+
+static void late_channel(unsigned int bit, const char *name)
+{
+	u32 id = ACCESS_ONCE(late_id);
+
+	if (late_take(bit, id))
+		e470s_diag_step(name, id);
+}
+
+static void late_end(void)
+{
+	ACCESS_ONCE(late_id) = 0;
+}
+
 void e470s_rpm_watch(struct msm_rpm_request *handle)
 {
 	ACCESS_ONCE(s1_id) = 0;
@@ -748,6 +784,10 @@ static bool s1_rx(u32 id)
 		atomic_cmpxchg(&s1_events[2], id, 0) == id;
 }
 #else
+static inline void late_arm(u32 id) {}
+static inline bool late_take(unsigned int bit, u32 id) { return false; }
+static inline void late_channel(unsigned int bit, const char *name) {}
+static inline void late_end(void) {}
 static inline void s1_queue(struct msm_rpm_request *req, int rc) {}
 static inline bool s1_match(u32 id) { return false; }
 static inline void s1_channel(unsigned int bit, const char *name) {}
@@ -767,6 +807,7 @@ static void msm_rpm_notify(void *data, unsigned event)
 	case SMD_EVENT_DATA:
 		tasklet_schedule(&data_tasklet);
 		s1_channel(0, "P9_DATA");
+		late_channel(0, "X3_DATA");
 		break;
 	case SMD_EVENT_OPEN:
 		complete(&pdata->smd_open);
@@ -875,9 +916,12 @@ static void msm_rpm_process_ack(uint32_t msg_id, int errno)
 	struct msm_rpm_wait_data *elem = NULL;
 	unsigned long flags;
 	bool trace = s1_rx(msg_id);
+	bool late = late_take(2, msg_id);
 	bool ahb = ahb_match(msg_id);
 	bool matched;
 
+	if (late)
+		e470s_diag_step("X3_RX", msg_id);
 	if (trace)
 		e470s_diag_step("P9_RX", msg_id);
 	spin_lock_irqsave(&msm_rpm_list_lock, flags);
@@ -902,6 +946,8 @@ static void msm_rpm_process_ack(uint32_t msg_id, int errno)
 	matched = !!elem;
 	spin_unlock_irqrestore(&msm_rpm_list_lock, flags);
 	/* complete() can wake the sender before this sample. */
+	if (late)
+		e470s_diag_step(matched ? "X3_MATCH" : "X3_ORPHAN", msg_id);
 	if (ahb)
 		e470s_diag_step(matched ? "M2_MATCH" : "M2_ORPHAN", msg_id);
 	if (trace)
@@ -985,6 +1031,7 @@ static void data_fn_tasklet(unsigned long data)
 
 
 	s1_channel(1, "P9_TASK");
+	late_channel(1, "X3_TASK");
 	spin_lock(&msm_rpm_data.smd_lock_read);
 	while (smd_is_pkt_avail(msm_rpm_data.ch_info)) {
 		if (msm_rpm_read_smd_data(buf))
@@ -1168,6 +1215,7 @@ static int msm_rpm_send_data(struct msm_rpm_request *cdata,
 	uint32_t msg_size;
 	int req_hdr_sz, msg_hdr_sz;
 	bool ahb = false, a2 = false;
+	bool late = !noirq && e470s_rpm_releasing();
 
 	if (probe_status)
 		return probe_status;
@@ -1223,6 +1271,8 @@ static int msm_rpm_send_data(struct msm_rpm_request *cdata,
 
 	memcpy(cdata->buf, &cdata->req_hdr, req_hdr_sz + msg_hdr_sz);
 
+	if (late && cdata->msg_hdr.set == MSM_RPM_CTX_SLEEP_SET)
+		e470s_diag_step("X3_BUFFER_IN", 0);
 	if ((cdata->msg_hdr.set == MSM_RPM_CTX_SLEEP_SET) &&
 		!msm_rpm_smd_buffer_request(cdata->buf, msg_size,
 			GFP_FLAG(noirq)))
@@ -1267,10 +1317,18 @@ static int msm_rpm_send_data(struct msm_rpm_request *cdata,
 		smp_wmb();
 		e470s_diag_step("M2_QUEUE", cdata->msg_hdr.msg_id);
 	}
+	if (late) {
+		if (!ret)
+			late_arm(cdata->msg_hdr.msg_id);
+		e470s_diag_step(ret ? "X3_UNTRACKED" : "X3_QUEUE",
+				cdata->msg_hdr.msg_id);
+	}
 	if (!noirq)
 		s1_queue(cdata, ret);
 
 	ret = msm_rpm_send_smd_buffer(&cdata->buf[0], msg_size, noirq);
+	if (late)
+		e470s_diag_step("X3_WRITTEN", ret);
 
 	if (ret == msg_size) {
 		trace_rpm_send_message(noirq, cdata->msg_hdr.set,
@@ -1306,7 +1364,11 @@ int msm_rpm_send_request(struct msm_rpm_request *handle)
 	int ret;
 	static DEFINE_RT_MUTEX(send_mtx);
 
+	if (e470s_rpm_releasing())
+		e470s_diag_step("X3_TX_LOCK", 0);
 	rt_mutex_lock(&send_mtx);
+	if (e470s_rpm_releasing())
+		e470s_diag_step("X3_TX_LOCKED", 0);
 	ret = msm_rpm_send_data(handle, MSM_RPM_MSG_REQUEST_TYPE, false);
 	rt_mutex_unlock(&send_mtx);
 
@@ -1325,6 +1387,7 @@ int msm_rpm_wait_for_ack(uint32_t msg_id)
 	static DEFINE_RT_MUTEX(msm_rpm_smd_lock);
 	struct msm_rpm_wait_data *elem;
 	bool trace = s1_match(msg_id);
+	bool late = e470s_rpm_releasing();
 	bool ahb = ahb_match(msg_id);
 	int rc = 0;
 
@@ -1339,10 +1402,14 @@ int msm_rpm_wait_for_ack(uint32_t msg_id)
 	if (standalone)
 		return rc;
 
+	if (late)
+		e470s_diag_step("X3_LOOKUP", msg_id);
 	if (trace)
 		e470s_diag_step("P9_LOOKUP", msg_id);
 	elem = msm_rpm_get_entry_from_msg_id(msg_id);
 	if (!elem) {
+		if (late)
+			e470s_diag_step("X3_NO_ENTRY", msg_id);
 		if (ahb) {
 			e470s_diag_step("M2_NO_ENTRY", msg_id);
 			ACCESS_ONCE(e470s_ahb_id) = 0;
@@ -1357,13 +1424,19 @@ int msm_rpm_wait_for_ack(uint32_t msg_id)
 		e470s_diag_step("P9_LOCK_IN", msg_id);
 	if (ahb)
 		e470s_diag_step("M2_ACK_LOCK", msg_id);
+	if (late)
+		e470s_diag_step("X3_ACK_LOCK", msg_id);
 	rt_mutex_lock(&msm_rpm_smd_lock);
+	if (late)
+		e470s_diag_step("X3_ACK_WAIT", msg_id);
 	if (ahb)
 		e470s_diag_step("M2_ACK_WAIT", msg_id);
 	if (trace)
 		e470s_diag_step("P9_LOCKED", msg_id);
 	wait_for_completion(&elem->ack);
 	rt_mutex_unlock(&msm_rpm_smd_lock);
+	if (late)
+		e470s_diag_step("X3_WOKE", msg_id);
 	if (ahb) {
 		ACCESS_ONCE(e470s_ahb_id) = 0;
 		e470s_diag_step("M2_WOKE", msg_id);
@@ -1460,7 +1533,19 @@ int msm_rpm_send_message(enum msm_rpm_set set, uint32_t rsc_type,
 			goto bail;
 	}
 
-	if (ahb) {
+	if (e470s_rpm_releasing() && nelems == 1 &&
+	    kvp[0].length == sizeof(u32)) {
+		u32 mid, value;
+
+		memcpy(&value, kvp[0].data, sizeof(value));
+		e470s_diag_step(set == MSM_RPM_CTX_ACTIVE_SET ?
+				"X3_A_REQ" : "X3_S_REQ", value);
+		mid = msm_rpm_send_request(req);
+		e470s_diag_step("X3_SEND_RET", mid);
+		rc = msm_rpm_wait_for_ack(mid);
+		late_end();
+		e470s_diag_step("X3_WAIT_RET", rc);
+	} else if (ahb) {
 		int mid;
 		u32 value;
 

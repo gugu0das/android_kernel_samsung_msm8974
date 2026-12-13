@@ -18,11 +18,13 @@ struct clk;
 #ifdef CONFIG_ARCH_MSM8974
 int __init e470s_mmss_late(void);
 bool e470s_mmss_clock(struct clk *clk);
+bool e470s_rpm_source(struct clk *clk);
 bool e470s_mmss_rpm(u32 type, u32 id, u32 key);
 bool e470s_a2_rpm(u32 type, u32 id, u32 key);
 #else
 static inline int e470s_mmss_late(void) { return 0; }
 static inline bool e470s_mmss_clock(struct clk *clk) { return false; }
+static inline bool e470s_rpm_source(struct clk *clk) { return false; }
 static inline bool e470s_a2_rpm(u32 type, u32 id, u32 key) { return false; }
 static inline bool e470s_mmss_rpm(u32 type, u32 id, u32 key) { return false; }
 #endif
@@ -36,6 +38,7 @@ int __init e470s_s1_disable(struct regulator *reg);
 int __init e470s_s1_unvote(struct regulator *reg);
 bool e470s_s1_tracing(struct regulator_dev *rdev);
 void e470s_rpm_watch(struct msm_rpm_request *handle);
+bool e470s_rpm_releasing(void);
 void e470s_diag_step(const char *name, int value);
 bool __init e470s_diag_slot(unsigned int slot, bool done, int rc);
 void __init e470s_diag_reserve(void);
@@ -54,6 +57,7 @@ static inline bool e470s_s1_tracing(struct regulator_dev *rdev)
 	return false;
 }
 static inline void e470s_rpm_watch(struct msm_rpm_request *handle) {}
+static inline bool e470s_rpm_releasing(void) { return false; }
 static inline void e470s_diag_step(const char *name, int value) {}
 static inline bool e470s_diag_slot(unsigned int slot, bool done, int rc)
 {
