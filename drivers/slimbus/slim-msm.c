@@ -982,10 +982,12 @@ init_pipes:
 		dev->pipes = kzalloc(sizeof(struct msm_slim_endp) *
 					dev->port_nums,
 					GFP_KERNEL);
-		if (IS_ERR_OR_NULL(dev->pipes)) {
+		if (!dev->pipes) {
 			dev_err(dev->dev, "no memory for data ports");
-			sps_deregister_bam_device(bam_handle);
-			return PTR_ERR(dev->pipes);
+			dev->port_nums = 0;
+			if (!sps_deregister_bam_device(bam_handle))
+				dev->bam.hdl = 0;
+			return -ENOMEM;
 		}
 		/* assign the ports now */
 		msm_slim_data_port_assign(dev);
