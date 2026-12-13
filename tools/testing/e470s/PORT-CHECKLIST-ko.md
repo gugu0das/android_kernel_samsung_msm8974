@@ -1,6 +1,47 @@
-# SHV-E470S · MagMa 3.10 포팅 점검표 19
+# SHV-E470S · MagMa 3.10 포팅 점검표 20
 
 2026년 12월 13일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
+
+## 20 · SPS 이벤트 등록 오류 뒤 연결 해제 재시도
+
+**20차 결과** — 통합 트리 `cce61aacd43`에서 시작했다. 새 INT19 실기기 로그는 없었다. INT19의 링크된 ARM 코드에 이벤트 등록 또는 RX 버퍼 등록 오류를 주고 이어서 BAM 연결 해제가 실패하도록 모의했다. 이때 첫 연결 경로는 해제가 끝나기 전에 데이터와 서술자 버퍼를 반납했고, 절전 복귀 경로는 다음 복귀에서 같은 연결을 다시 요청했다. 현장 발생 여부 및 검은 화면과의 관련성은 미확인이다.
+
+**호출 순서와 참고 소스**
+
+- E470S의 두 보드 모두 `CONFIG_SLIMBUS_MSM_NGD=y`이며 `/soc/slim@fe12f000`을 사용한다. 최초 연결은 `ngd_slim_rx()`에서 마스터 준비 통지를 받은 다음 `ngd_slim_setup_msg_path()` → `msm_slim_sps_init()` → RX·TX 초기화 → `msm_slim_connect_endp()` 순서다. 절전 복귀에서는 이미 확보한 두 큐를 직접 연결한다.
+- 삼성 3.4 `5cc10ab0f1b`의 [연결과 초기화](https://github.com/gugu0das/android_kernel_samsung_msm8974/blob/54ec8a5e8bac69f5bf0629abd61ab0e284f3a839/drivers/slimbus/slim-msm.c#L650-L847)는 링크한 M_2.8의 해당 파일과 같다. [LG/CAF 3.10](https://github.com/CAFans/android_kernel_lge_msm8974/blob/251c5495f8380c0d8d6c21282a83cb394fcbc41f/drivers/slimbus/slim-msm.c#L660-L862)과 [Nexus 5 Hammerhead](https://github.com/LineageOS/android_kernel_lge_hammerhead/blob/c5a14cf7a454abdf91515526b6b5c24e066f932b/drivers/slimbus/slim-msm.c#L406-L584)도 등록 실패 후 `sps_disconnect()` 결과를 확인하지 않는다. Hammerhead는 DESC_DONE, 이 트리는 EOT를 요청한다. 각 기기의 통지 방식은 바꾸지 않았다.
+- [SPS 상태 전환](https://github.com/CAFans/android_kernel_lge_msm8974/blob/251c5495f8380c0d8d6c21282a83cb394fcbc41f/drivers/platform/msm/sps/sps_rm.c#L770-L825)은 해제 실패 시 연결 관계를 유지한다. `sps_client_de_init()`은 이 상태에서 객체 반납을 거부한다. [이벤트 등록](https://github.com/CAFans/android_kernel_lge_msm8974/blob/251c5495f8380c0d8d6c21282a83cb394fcbc41f/drivers/platform/msm/sps/sps_bam.c#L1265-L1304)은 마스크로 선택한 항목만 갱신한다. 빈 마스크로 기존 통지가 지워진다는 19차 모의 가정을 바로잡고 실제 ARM 함수에서도 확인했다.
+
+**수정** — `1a2eb1f0803`은 복귀 시 해제를 재시도하는 NGD에만 적용한다. 해제가 실패한 큐를 대기 상태로 두고 해당 핸들과 버퍼 두 개를 보관한다. 반대편 큐와 공유 BAM은 유지한다. 실패한 방향은 레지스터로 송수신한다. 다음 전원 복귀에서 해제에 성공해야 다시 연결한다. 반복 종료 통지가 들어와도 해제 대기 중인 버퍼를 반납하지 않는다. 별도 타이머나 반복 작업은 추가하지 않았다.
+
+**검증** — `e0f0970c311`은 INT19 ELF와 수정 ELF에 같은 조건을 적용한다. 해당 큐는 링크된 ARM의 NGD·SLIMbus와 SPS 연결 해제, 상태 전환, 반납 거절 및 성공 시 마지막 매핑 참조 반납까지 실행했다. 최초 연결, 이벤트 및 버퍼 등록 오류, 하드웨어 연결 해제 결과, DMA·IRQ·원격 응답과 스케줄링은 모의했다. 동시 오류가 실제 보드에서 발생하는 빈도는 측정하지 않았다.
+
+| DT 조합 | INT19 최초 반납 오류 / 재연결 오류 | 수정 후 단일 오류 대조 | 복합 오류 후 절전 복귀 | 복합 오류 후 ADSP 재시작 |
+|---|---|---|---|---|
+| 0x7e015201 r00 | 4 / 4 | 8 통과 | 8 통과 | 8 통과 |
+| 0x7e015201 r03 | 4 / 4 | 8 통과 | 8 통과 | 8 통과 |
+| 0xb8015201 r00 | 4 / 4 | 8 통과 | 8 통과 | 8 통과 |
+| 0xb8015201 r03 | 4 / 4 | 8 통과 | 8 통과 | 8 통과 |
+
+각 조합의 24건에는 최초 연결과 절전 복귀 시 RX 완료 알림, RX 오류 알림, 16번째 수신 버퍼 등록, TX 오류 알림 실패를 포함했다. 수정 후에는 해제 두 번 실패 후 세 번째 성공, 중복 종료 통지, 레지스터 송수신과 완료, 다음 정상 재시작을 확인했다. 실제 DMA 완료 시점, 회복되지 않는 장치 및 최종 드라이버 제거는 별도 검토 대상이다.
+
+**빌드와 보존** — ARM GCC 4.8로 `jactivelteskt_defconfig`의 `vmlinux`, 모듈 17개와 r00·r03 DTB를 별도 디렉터리에서 빌드했다. INT19와 최종 설정·두 DTB 및 모듈 심벌 버전이 같다. 기존 호스트 도구와 ARM 언와인드 경고가 남았다. 변경한 드라이버의 checkpatch 오류·경고는 0건이다. 20차 96건과 11~19차 1,097건을 통과했다. SHA-256은 아래와 같다.
+
+| 검증 대상 | SHA-256 |
+|---|---|
+| 20차 ARM vmlinux | `7a1d7756e4ae2e5c98f437491ef2407a727f8da4b634367a08f966801fbd8d8b` |
+| INT19와 같은 설정 | `dcc8feb47c75b06037d4bb50ba9c7a578fd63a0bbcecee5679bf7a694835963a` |
+| r00 | `298a417d542b7e8974d9c47f9b07afbe39aecf832f38169f9ae2a1cc9e080799` |
+| r03 | `c2b3a248542f76bc56a665f31e1fee9befb5ca9265255614aa75ba7ff10fbb23` |
+
+기존 INT19, BOOT10, MagMa RD1, 3.4 원복본을 재해시해 기준값과 일치함을 확인했다. 20차는 로컬 소스 및 ARM 검증 전용이며 배포한 INT19에는 포함되지 않는다. 새 부트 이미지, 실기기 접근, 원격 푸시, 전원·클럭·열 보호·워치독 변경은 없었다.
+
+**재현** — 11차의 Kbuild 환경으로 20차를 별도 빌드한다. `BUILD19`는 INT19 ELF를 포함한 빌드 디렉터리다. `BOOT10`은 기존 QCDT와 배포 해시 대조에만 사용한다.
+
+```sh
+python3 -B tools/testing/e470s/check_ngd_cleanup.py "$BUILD20" "$BOOT10" --before "$BUILD19"
+python3 -B tools/testing/e470s/check_ngd_sps.py "$BUILD20" "$BOOT10" --before "$BUILD18"
+```
 
 ## 19 · NGD 절전 복귀와 ADSP 재시작, 통합 시험본 INT19
 
@@ -573,6 +614,7 @@ done
 | 17 SLIMbus 알림 등록 | `536f512bd7d` · 시험 `f33e2bddbf2` | 최초 구독 실패 후 복구, 장치 준비 및 구독 해제 |
 | 18 NGD 수신 종료 | `793f799fc27` · `73c26622226` · `7494a2c27ec` · `56c66db92bd` · 시험 `456f35e9682` | 대기 종료, 생성 실패 정리, 수신 성공 조건과 메모리 할당 |
 | 19 SPS 복귀와 통합본 | `2b6cb05c7e7` · `7414e828e0b` · 시험 `e57d1209e23` | 연결 및 포트 정리, 레지스터 수신, INT19 패키지 검증 |
+| 20 NGD 연결 해제 | `1a2eb1f0803` · 시험 `e0f0970c311` | 복합 오류 때 버퍼와 핸들 보존, 레지스터 송수신 및 해제 재시도 |
 
 ## 기능별 진척
 
@@ -588,6 +630,7 @@ done
 | sysmon 종료 | 수정 · ARM 회귀 통과 | `aedc766bfdd` · 연결·수신·종료의 대기 및 실행 중 취소, 동기 요청과 해제 | 실제 작업 스케줄링과 IPC 전송 미확인 |
 | QMI 연결 | 수정 · ARM 회귀 통과 | `0fe7cd4aa05` · 조회 실패와 리셋 시 임시 주소만 해제 | 실제 IPC 통신 미확인. SLIMbus 수신 종료는 15차에서 검사 |
 | SLIMbus 수신 종료 | 수정 · ARM 회귀 통과 | `54de59fb697` · 인스턴스 선택 실패와 ADSP 종료, 재연결 | 상위 작업은 16차에서 검사. 실기기 통신 미확인 |
+| NGD 해제 재시도 | 수정 · ARM 회귀 통과 | `e0f0970c311` · 96건. 19차 배포 후 로컬 변경 | 실제 BAM·IRQ 타이밍과 최종 제거 미확인 |
 | NGD 재시작·SPS | 수정 · ARM 회귀 통과 | `e57d1209e23` · 84건과 INT19 ARM 인계 | 실제 BAM·ADSP 및 수신 미확인 |
 | NGD 수신 종료 | 수정 · ARM 회귀 통과 | `456f35e9682` · 종료 대기, 오류 후 재등록, 수신 건수와 PM 참조 | 실제 BAM 동작·장치 제거 미확인 |
 | SLIMbus 알림 등록 | 수정 · ARM 회귀 통과 | `536f512bd7d` · 구독 자동 복구, 준비 이벤트 분리와 종료 | 수신 스레드 종료는 18차에서 검사. 실기기 미확인 |
@@ -669,4 +712,4 @@ E470S_ARM_HEADSET=1 python3 -B check_r03_headset.py
 | 08 ARM 회귀 ELF | `a92601f54626793dbcdc274ab1144023875565c6d59f967a1c2de8120b2a3034` |
 | BOOT10 ZIP | `889282c479947ba8f84b98bc4c662ebb0e59661cd2c0b71f7b9975738c070044` |
 
-**다음 한 가지** — SPS 이벤트 등록 실패 직후 정리 중 연결 해제까지 실패하는 복합 조건에서 이전 객체와 버퍼의 소유권 및 후속 재시도를 검증한다. 새 현장 로그가 도착하면 실행본과 S1 인계 기록을 먼저 대조한다.
+**다음 한 가지** — NGD 드라이버를 정상 제거할 때 이전 SPS 연결 해제 요청이 남은 경우를 점검한다. 작업 스레드 종료 후 마지막 큐와 공유 BAM의 반납 책임 및 순서를 확인한다. 새 현장 기록은 실행본이 확인될 때 우선한다.
