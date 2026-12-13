@@ -1241,15 +1241,6 @@ static const struct file_operations subsys_device_fops = {
 		.release = subsys_device_close,
 };
 
-static void subsys_device_release(struct device *dev)
-{
-	struct subsys_device *subsys = to_subsys(dev);
-
-	wakeup_source_trash(&subsys->ssr_wlock);
-	mutex_destroy(&subsys->track.lock);
-	ida_simple_remove(&subsys_ida, subsys->id);
-	kfree(subsys);
-}
 static irqreturn_t subsys_err_ready_intr_handler(int irq, void *subsys)
 {
 	struct subsys_device *subsys_dev = subsys;
@@ -1263,49 +1254,55 @@ static irqreturn_t subsys_err_ready_intr_handler(int irq, void *subsys)
 	return IRQ_HANDLED;
 }
 
+/* One shared region. A failed probe must not release a sibling's slot. */
+#define SUBSYS_MINORS 4
+static dev_t subsys_devt;
+static unsigned long subsys_minors;
+
 static int subsys_char_device_add(struct subsys_device *subsys_dev)
 {
-	int ret = 0;
-	static int major, minor;
+	struct device *dev;
+	unsigned int minor;
 	dev_t dev_no;
+	int ret;
 
 	mutex_lock(&char_device_lock);
-	if (!major) {
-		ret = alloc_chrdev_region(&dev_no, 0, 4, "subsys");
-		if (ret < 0) {
-			pr_err("Failed to alloc subsys_dev region, err %d\n",
-									ret);
-			goto fail;
-		}
-		major = MAJOR(dev_no);
-		minor = MINOR(dev_no);
-	} else
-		dev_no = MKDEV(major, minor);
+	minor = find_first_zero_bit(&subsys_minors, SUBSYS_MINORS);
+	if (minor == SUBSYS_MINORS) {
+		ret = -ENOSPC;
+		goto out;
+	}
+	if (!subsys_minors) {
+		ret = alloc_chrdev_region(&subsys_devt, 0, SUBSYS_MINORS,
+					  "subsys");
+		if (ret)
+			goto out;
+	}
 
-	if (!device_create(char_class, subsys_dev->desc->dev, dev_no,
-			NULL, "subsys_%s", subsys_dev->desc->name)) {
-		pr_err("Failed to create subsys_%s device\n",
-						subsys_dev->desc->name);
-		goto fail_unregister_cdev_region;
+	dev_no = MKDEV(MAJOR(subsys_devt), minor);
+	dev = device_create(char_class, subsys_dev->desc->dev, dev_no,
+			    NULL, "subsys_%s", subsys_dev->desc->name);
+	if (IS_ERR(dev)) {
+		ret = PTR_ERR(dev);
+		goto err_region;
 	}
 
 	cdev_init(&subsys_dev->char_dev, &subsys_device_fops);
 	subsys_dev->char_dev.owner = THIS_MODULE;
 	ret = cdev_add(&subsys_dev->char_dev, dev_no, 1);
-	if (ret < 0)
-		goto fail_destroy_device;
+	if (ret)
+		goto err_device;
 
 	subsys_dev->dev_no = dev_no;
-	minor++;
-	mutex_unlock(&char_device_lock);
+	__set_bit(minor, &subsys_minors);
+	goto out;
 
-	return 0;
-
-fail_destroy_device:
+err_device:
 	device_destroy(char_class, dev_no);
-fail_unregister_cdev_region:
-	unregister_chrdev_region(dev_no, 1);
-fail:
+err_region:
+	if (!subsys_minors)
+		unregister_chrdev_region(subsys_devt, SUBSYS_MINORS);
+out:
 	mutex_unlock(&char_device_lock);
 	return ret;
 }
@@ -1314,9 +1311,28 @@ static void subsys_char_device_remove(struct subsys_device *subsys_dev)
 {
 	cdev_del(&subsys_dev->char_dev);
 	device_destroy(char_class, subsys_dev->dev_no);
-	unregister_chrdev_region(subsys_dev->dev_no, 1);
 }
 
+static void subsys_device_release(struct device *dev)
+{
+	struct subsys_device *subsys = to_subsys(dev);
+
+	/*
+	 * A close looks up the subsystem by minor. Do not recycle a
+	 * retired number while a reference to its device is outstanding.
+	 */
+	if (subsys->dev_no) {
+		mutex_lock(&char_device_lock);
+		__clear_bit(MINOR(subsys->dev_no), &subsys_minors);
+		if (!subsys_minors)
+			unregister_chrdev_region(subsys_devt, SUBSYS_MINORS);
+		mutex_unlock(&char_device_lock);
+	}
+	wakeup_source_trash(&subsys->ssr_wlock);
+	mutex_destroy(&subsys->track.lock);
+	ida_simple_remove(&subsys_ida, subsys->id);
+	kfree(subsys);
+}
 static void subsys_remove_restart_order(struct device_node *device)
 {
 	struct subsys_soc_restart_order *order;
@@ -1519,7 +1535,7 @@ static int subsys_setup_irqs(struct subsys_device *subsys)
 		if (ret < 0) {
 			dev_err(desc->dev, "[%s]: Unable to register stop ack handler!: %d\n",
 				desc->name, ret);
-			return ret;
+			goto free_fatal;
 		}
 		disable_irq(desc->stop_ack_irq);
 	}
@@ -1531,7 +1547,7 @@ static int subsys_setup_irqs(struct subsys_device *subsys)
 		if (ret < 0) {
 			dev_err(desc->dev, "[%s]: Unable to register wdog bite handler!: %d\n",
 				desc->name, ret);
-			return ret;
+			goto free_stop;
 		}
 		disable_irq(desc->wdog_bite_irq);
 	}
@@ -1546,26 +1562,37 @@ static int subsys_setup_irqs(struct subsys_device *subsys)
 			dev_err(desc->dev,
 				"[%s]: Unable to register err ready handler\n",
 				desc->name);
-			return ret;
+			goto free_wdog;
 		}
 		disable_irq(desc->err_ready_irq);
 	}
 
 	return 0;
+
+free_wdog:
+	if (desc->wdog_bite_irq && desc->wdog_bite_handler)
+		devm_free_irq(desc->dev, desc->wdog_bite_irq, desc);
+free_stop:
+	if (desc->stop_ack_irq && desc->stop_ack_handler)
+		devm_free_irq(desc->dev, desc->stop_ack_irq, desc);
+free_fatal:
+	if (desc->err_fatal_irq && desc->err_fatal_handler)
+		devm_free_irq(desc->dev, desc->err_fatal_irq, desc);
+	return ret;
 }
 
 static void subsys_free_irqs(struct subsys_device *subsys)
 {
 	struct subsys_desc *desc = subsys->desc;
 
-	if (desc->err_fatal_irq && desc->err_fatal_handler)
-		devm_free_irq(desc->dev, desc->err_fatal_irq, desc);
-	if (desc->stop_ack_irq && desc->stop_ack_handler)
-		devm_free_irq(desc->dev, desc->stop_ack_irq, desc);
-	if (desc->wdog_bite_irq && desc->wdog_bite_handler)
-		devm_free_irq(desc->dev, desc->wdog_bite_irq, desc);
 	if (desc->err_ready_irq)
 		devm_free_irq(desc->dev, desc->err_ready_irq, subsys);
+	if (desc->wdog_bite_irq && desc->wdog_bite_handler)
+		devm_free_irq(desc->dev, desc->wdog_bite_irq, desc);
+	if (desc->stop_ack_irq && desc->stop_ack_handler)
+		devm_free_irq(desc->dev, desc->stop_ack_irq, desc);
+	if (desc->err_fatal_irq && desc->err_fatal_handler)
+		devm_free_irq(desc->dev, desc->err_fatal_irq, desc);
 }
 
 struct subsys_device *subsys_register(struct subsys_desc *desc)
@@ -1589,6 +1616,10 @@ struct subsys_device *subsys_register(struct subsys_desc *desc)
 			sizeof(subsys->desc->fw_name));
 
 	subsys->notify = subsys_notif_add_subsys(desc->name);
+	if (IS_ERR_OR_NULL(subsys->notify)) {
+		ret = subsys->notify ? PTR_ERR(subsys->notify) : -EINVAL;
+		goto err_free;
+	}
 
 	snprintf(subsys->wlname, sizeof(subsys->wlname), "ssr(%s)", desc->name);
 	wakeup_source_init(&subsys->ssr_wlock, subsys->wlname);
@@ -1601,30 +1632,29 @@ struct subsys_device *subsys_register(struct subsys_desc *desc)
 		ret = subsys->id;
 		goto err_ida;
 	}
-	dev_set_name(&subsys->dev, "subsys%d", subsys->id);
-
 	mutex_init(&subsys->track.lock);
+	/* Once initialized, only subsys_device_release() frees the object. */
+	device_initialize(&subsys->dev);
+	ret = dev_set_name(&subsys->dev, "subsys%d", subsys->id);
+	if (ret)
+		goto err_put;
 
 	ret = subsys_debugfs_add(subsys);
 	if (ret)
+		goto err_put;
+
+	ret = device_add(&subsys->dev);
+	if (ret)
 		goto err_debugfs;
 
-	ret = device_register(&subsys->dev);
-	if (ret) {
-		device_unregister(&subsys->dev);
-		goto err_register;
-	}
-
 	ret = subsys_char_device_add(subsys);
-	if (ret) {
-		put_device(&subsys->dev);
-		goto err_register;
-	}
+	if (ret)
+		goto err_device;
 
 	if (ofnode) {
 		ret = subsys_parse_devicetree(desc);
 		if (ret)
-			goto err_register;
+			goto err_char;
 
 		subsys->restart_order = update_restart_order(subsys);
 
@@ -1659,13 +1689,18 @@ err_sysmon_notifier:
 err_setup_irqs:
 	if (ofnode)
 		subsys_remove_restart_order(ofnode);
-err_register:
-	subsys_debugfs_remove(subsys);
+err_char:
+	subsys_char_device_remove(subsys);
+err_device:
+	device_del(&subsys->dev);
 err_debugfs:
-	mutex_destroy(&subsys->track.lock);
-	ida_simple_remove(&subsys_ida, subsys->id);
+	subsys_debugfs_remove(subsys);
+err_put:
+	put_device(&subsys->dev);
+	return ERR_PTR(ret);
 err_ida:
 	wakeup_source_trash(&subsys->ssr_wlock);
+err_free:
 	kfree(subsys);
 	return ERR_PTR(ret);
 }
