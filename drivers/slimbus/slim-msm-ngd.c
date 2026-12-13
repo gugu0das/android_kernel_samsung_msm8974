@@ -921,7 +921,9 @@ static void ngd_slim_setup_msg_path(struct msm_slim_ctrl *dev)
 			NGD_BASE(dev->ctrl.nr,
 			dev->ver) + NGD_STATUS, true);
 	} else {
-		if (dev->use_rx_msgqs == MSM_MSGQ_DISABLED)
+		if (dev->use_rx_msgqs == MSM_MSGQ_DISABLED ||
+		    dev->use_rx_msgqs == MSM_MSGQ_DOWN ||
+		    !dev->rx_msgq.sps || !dev->rx_msgq.buf.base)
 			goto setup_tx_msg_path;
 		if (dev->use_rx_msgqs == MSM_MSGQ_ENABLED) {
 			SLIM_WARN(dev, "pipe setup when RX msgq enabled?");
@@ -931,7 +933,9 @@ static void ngd_slim_setup_msg_path(struct msm_slim_ctrl *dev)
 				&dev->rx_msgq_notify);
 
 setup_tx_msg_path:
-		if (dev->use_tx_msgqs == MSM_MSGQ_DISABLED)
+		if (dev->use_tx_msgqs == MSM_MSGQ_DISABLED ||
+		    dev->use_tx_msgqs == MSM_MSGQ_DOWN ||
+		    !dev->tx_msgq.sps || !dev->tx_msgq.buf.base)
 			return;
 		if (dev->use_tx_msgqs == MSM_MSGQ_ENABLED) {
 			SLIM_WARN(dev, "pipe setup when TX msgq enabled?");

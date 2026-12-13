@@ -735,6 +735,29 @@ sps_reg_event_failed:
 	return ret;
 }
 
+/*
+ * A failed sleep reconnect can leave a disconnected pipe with buffers.
+ * After DSP shutdown the buffers are gone, but the pipe is disconnected
+ * only on power-up. Never overwrite either owner on a new capability.
+ */
+static int msm_slim_reclaim_msgq(struct msm_slim_ctrl *dev,
+				struct msm_slim_endp *ep)
+{
+	int ret;
+
+	if (!ep->sps)
+		return 0;
+	ret = sps_free_endpoint(ep->sps);
+	if (ret)
+		return ret;
+	ep->sps = NULL;
+	if (ep->buf.base)
+		msm_slim_sps_mem_free(dev, &ep->buf);
+	if (ep->config.desc.base)
+		msm_slim_sps_mem_free(dev, &ep->config.desc);
+	return 0;
+}
+
 static int msm_slim_init_rx_msgq(struct msm_slim_ctrl *dev, u32 pipe_reg)
 {
 	int ret;
@@ -745,9 +768,15 @@ static int msm_slim_init_rx_msgq(struct msm_slim_ctrl *dev, u32 pipe_reg)
 	struct sps_mem_buffer *mem = &endpoint->buf;
 	struct completion *notify = &dev->rx_msgq_notify;
 
+	if (dev->use_rx_msgqs >= MSM_MSGQ_ENABLED)
+		return 0;
 	init_completion(notify);
 	if (dev->use_rx_msgqs == MSM_MSGQ_DISABLED)
 		return 0;
+
+	ret = msm_slim_reclaim_msgq(dev, endpoint);
+	if (ret)
+		return ret;
 
 	/* Allocate the endpoint */
 	ret = msm_slim_init_endpoint(dev, endpoint);
@@ -806,8 +835,14 @@ static int msm_slim_init_tx_msgq(struct msm_slim_ctrl *dev, u32 pipe_reg)
 	struct sps_mem_buffer *descr = &config->desc;
 	struct sps_mem_buffer *mem = &endpoint->buf;
 
+	if (dev->use_tx_msgqs >= MSM_MSGQ_ENABLED)
+		return 0;
 	if (dev->use_tx_msgqs == MSM_MSGQ_DISABLED)
 		return 0;
+
+	ret = msm_slim_reclaim_msgq(dev, endpoint);
+	if (ret)
+		return ret;
 
 	/* Allocate the endpoint */
 	ret = msm_slim_init_endpoint(dev, endpoint);
@@ -985,7 +1020,14 @@ void msm_slim_disconnect_endp(struct msm_slim_ctrl *dev,
 					enum msm_slim_msgq *msgq_flag)
 {
 	if (*msgq_flag >= MSM_MSGQ_ENABLED) {
-		sps_disconnect(endpoint->sps);
+		int ret = sps_disconnect(endpoint->sps);
+
+		if (ret && (*msgq_flag == MSM_MSGQ_DOWN ||
+			    dev->state == MSM_CTRL_ASLEEP)) {
+			/* Leave the pipe for a later disconnect attempt. */
+			*msgq_flag = MSM_MSGQ_DOWN;
+			return;
+		}
 		*msgq_flag = MSM_MSGQ_RESET;
 	}
 }
@@ -998,6 +1040,10 @@ static void msm_slim_remove_ep(struct msm_slim_ctrl *dev,
 	struct sps_mem_buffer *descr = &config->desc;
 	struct sps_mem_buffer *mem = &endpoint->buf;
 	struct sps_register_event sps_event;
+
+	/* Repeated BEFORE_SHUTDOWN while awaiting the deferred disconnect. */
+	if (*msgq_flag == MSM_MSGQ_DOWN && !mem->base && !descr->base)
+		return;
 	memset(&sps_event, 0x00, sizeof(sps_event));
 	msm_slim_sps_mem_free(dev, mem);
 	sps_register_event(endpoint->sps, &sps_event);
