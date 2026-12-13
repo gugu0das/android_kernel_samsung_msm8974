@@ -156,7 +156,7 @@ class Codec(Restart):
         assert not self.locks and not self.warnings
         return c_int32(rc).value
 
-    def probe(self, chip, rev, errors=None, version=2):
+    def probe(self, chip, rev, errors=None, version=2, start_machine=True):
         self.cases += 1
         self.errors = errors or {}
         self.irqs, self.locks, self.live, self.allocs = set(), set(), set(), set()
@@ -189,6 +189,8 @@ class Codec(Restart):
             return rc
         assert self.word(CONTROL+112) == self.sym['taiko_post_reset_cb']
         assert self.irqs == JACK_IRQS | {0} and self.bg == int(version == 1)
+        if not start_machine:
+            return 0
         if not rev:
             assert self.run(self.sym['taiko_hs_detect'], END, CODEC, self.cfg) == 0
         self.run(self.sym['taiko_event_register'], END,
@@ -221,10 +223,12 @@ class Codec(Restart):
             assert not self.call('wcd9xxx_slim_device_up', PARENT)
             assert not self.online and 'taiko_post_reset_cb' not in self.calls
             assert not any(self.word(CONTROL+i) for i in (108, 112, 116, 512, 516, 520, 524))
+        elif self.sym['wcd9xxx_init_slimslave'] >= 0xc1800000:
+            # The 06 overlay links the MFD and frees both views at codec remove.
+            assert not self.allocs
+            assert not any(self.word(CONTROL+i) for i in (512, 516, 520, 524))
         else:
-            # The MFD channel map has a separate lifetime after a successful
-            # probe. This replay does not allocate channels on a real bus.
-            assert self.allocs == {CHANS}
+            assert self.allocs == {CHANS}  # earlier overlays
 
     def healthy(self):
         assert self.irqs == JACK_IRQS | ({0} if self.rev else {0, 28})

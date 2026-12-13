@@ -64,6 +64,8 @@ def acdb_mbhc(path):
 
 
 class Replay:
+    max_instructions = 20000
+
     def __init__(self, build, image, new, overlay=None):
         self.fixed = overlay is not None
         self.new = new
@@ -86,7 +88,7 @@ class Replay:
             linked = {s: int(a, 16) for a, s in re.findall(
                 r'^([0-9a-f]{8}) [Ttd] (\S+)$', meta, re.M)}
             assert linked['msm_audrx_init'] == 0xc1802e44
-            assert linked['wcd9xxx_mbhc_init'] == 0xc180453c
+            assert linked['wcd9xxx_mbhc_init'] in (0xc180453c, 0xc1804568)
             assert linked['mbhc_cfg'] == 0xc190027c
             self.sym.update(linked)
             self.load(overlay.read_bytes())
@@ -145,7 +147,7 @@ class Replay:
         u.reg_write(UC_ARM_REG_SP, END-0x1000)
         u.reg_write(UC_ARM_REG_LR, stop)
         try:
-            u.emu_start(start, stop, count=20000)
+            u.emu_start(start, stop, count=self.max_instructions)
         except UcError:
             print('ARM stop:', hex(u.reg_read(UC_ARM_REG_PC)),
                   [hex(u.reg_read(UC_ARM_REG_R0+i)) for i in range(12)])
@@ -211,7 +213,11 @@ class Replay:
             entry = 0xc1802e44 if self.fixed else 0xc08c9744
             self.run(entry, entry+0x50, DEV)
             assert u.reg_read(UC_ARM_REG_R0+6) == bool(rev)
-            self.run(entry+0x448, entry+0x450 if rev else self.sym['taiko_hs_detect'])
+            # The additional channel error branch shifts the headset selector.
+            offset = 0x454 if self.sym['wcd9xxx_mbhc_init'] == 0xc1804568 else 0x448
+            select = entry+offset
+            assert self.word(select) == 0xe3560000  # cmp r6, #0
+            self.run(select, select+8 if rev else self.sym['taiko_hs_detect'])
             assert not self.warnings
         else:
             # Supply the revision as system_rev, not a measurement of the handset.
