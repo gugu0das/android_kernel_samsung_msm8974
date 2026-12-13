@@ -210,7 +210,7 @@ class Startup(Restart):
             return 1
         return super().wake(task)
 
-    def probe(self, props, dt):
+    def prepare_probe(self, props, dt):
         self.setup(props)
         self.dt = dt
         self.in_monitor = True
@@ -226,6 +226,9 @@ class Startup(Restart):
         self.put(REF, 0)
         self.put(PM+376, NODE)
         self.put(RESOURCE, 1, 4095)
+
+    def probe(self, props, dt):
+        self.prepare_probe(props, dt)
         assert self.step('probe', 'ngd_slim_probe', PDEV) == 0
         assert self.awake == {RX, SLAVE} and self.subscribed and not self.calls
         assert self.word(QMI+8) == SLAVE and self.word(REF) == 1
