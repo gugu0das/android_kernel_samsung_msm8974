@@ -31,6 +31,12 @@ static inline bool e470s_cnoc_rpm(u32 type, u32 id, u32 key) { return false; }
 static inline bool e470s_mmss_rpm(u32 type, u32 id, u32 key) { return false; }
 #endif
 
+#if defined(CONFIG_E470S_BOOTDIAG) && defined(CONFIG_SMP)
+struct completion;
+bool e470s_exec_stop(int (*fn)(void *), void *arg);
+extern struct completion *e470s_exec_signal;
+#endif
+
 struct regulator;
 struct regulator_dev;
 struct msm_rpm_request;

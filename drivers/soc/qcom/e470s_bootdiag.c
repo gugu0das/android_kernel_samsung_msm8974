@@ -168,8 +168,15 @@ static atomic_t exec_lost = ATOMIC_INIT(0);
 
 void e470s_exec_step(const char *name, int value)
 {
-	if (!try_diag_step(name, value))
+	if (!try_diag_step(name, value)) {
 		atomic_inc(&exec_lost);
+		return;
+	}
+	/* Give the waiter an earlier chance to report missing samples.
+	 * Keep the cumulative S6 count through MM setup as a second check.
+	 */
+	if (atomic_read(&exec_lost) && !strcmp(name, "S8_WAIT_OUT"))
+		try_diag_step("S8_GAP", atomic_read(&exec_lost));
 }
 
 void e470s_exec_mm_done(int rc)

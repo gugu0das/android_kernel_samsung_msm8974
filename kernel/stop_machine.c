@@ -9,6 +9,7 @@
  * This file is released under the GPLv2 and any later version.
  */
 #include <linux/completion.h>
+#include <linux/e470s_bootdiag.h>
 #include <linux/cpu.h>
 #include <linux/init.h>
 #include <linux/kthread.h>
@@ -28,6 +29,9 @@
 struct cpu_stop_done {
 	atomic_t		nr_todo;	/* nr left to execute */
 	bool			executed;	/* actually executed? */
+#ifdef CONFIG_E470S_BOOTDIAG
+	bool			trace_exec;	/* initialized by cpu_stop_init_done */
+#endif
 	int			ret;		/* collected return value */
 	struct completion	completion;	/* fired if nr_todo reaches 0 */
 };
@@ -50,14 +54,36 @@ static void cpu_stop_init_done(struct cpu_stop_done *done, unsigned int nr_todo)
 	init_completion(&done->completion);
 }
 
+#ifdef CONFIG_E470S_BOOTDIAG
+/* Equality only. The worker publishes before complete(). PID 1 clears
+ * after consuming the completion, before releasing its stack frame.
+ */
+struct completion *e470s_exec_signal;
+#endif
+
 /* signal completion unless @done is NULL */
 static void cpu_stop_signal_done(struct cpu_stop_done *done, bool executed)
 {
 	if (done) {
+#ifdef CONFIG_E470S_BOOTDIAG
+		/* Offline/drain paths run under the stopper lock. */
+		bool trace = executed && done->trace_exec;
+
+		if (trace)
+			e470s_exec_step("S8_SIG_IN", 0);
+#endif
 		if (executed)
 			done->executed = true;
-		if (atomic_dec_and_test(&done->nr_todo))
+		if (atomic_dec_and_test(&done->nr_todo)) {
+#ifdef CONFIG_E470S_BOOTDIAG
+			if (trace) {
+				ACCESS_ONCE(e470s_exec_signal) = &done->completion;
+				e470s_exec_step("S8_COMPLETE", 0);
+			}
+#endif
 			complete(&done->completion);
+			/* The caller may already have released done. */
+		}
 	}
 }
 
@@ -110,8 +136,21 @@ int stop_one_cpu(unsigned int cpu, cpu_stop_fn_t fn, void *arg)
 	struct cpu_stop_work work = { .fn = fn, .arg = arg, .done = &done };
 
 	cpu_stop_init_done(&done, 1);
+#ifdef CONFIG_E470S_BOOTDIAG
+	done.trace_exec = e470s_exec_stop(fn, arg);
+#endif
 	cpu_stop_queue_work(cpu, &work);
+#ifdef CONFIG_E470S_BOOTDIAG
+	if (done.trace_exec)
+		e470s_exec_step("S8_WAIT_IN", raw_smp_processor_id());
+#endif
 	wait_for_completion(&done.completion);
+#ifdef CONFIG_E470S_BOOTDIAG
+	if (done.trace_exec) {
+		ACCESS_ONCE(e470s_exec_signal) = NULL;
+		e470s_exec_step("S8_WAIT_OUT", raw_smp_processor_id());
+	}
+#endif
 	return done.executed ? done.ret : -ENOENT;
 }
 
@@ -277,12 +316,19 @@ repeat:
 		cpu_stop_fn_t fn = work->fn;
 		void *arg = work->arg;
 		struct cpu_stop_done *done = work->done;
+#ifdef CONFIG_E470S_BOOTDIAG
+		bool trace = done && done->trace_exec;
+#endif
 		char ksym_buf[KSYM_NAME_LEN] __maybe_unused;
 
 		/* cpu stop callbacks are not allowed to sleep */
 		preempt_disable();
 
 		ret = fn(arg);
+#ifdef CONFIG_E470S_BOOTDIAG
+		if (trace)
+			e470s_exec_step("S8_CB_RET", ret);
+#endif
 		if (ret)
 			done->ret = ret;
 
@@ -294,6 +340,11 @@ repeat:
 					  ksym_buf), arg);
 
 		cpu_stop_signal_done(done, true);
+#ifdef CONFIG_E470S_BOOTDIAG
+		/* Use only the local snapshot once the waiter can run. */
+		if (trace)
+			e470s_exec_step("S8_SIG_OUT", 0);
+#endif
 		goto repeat;
 	}
 }

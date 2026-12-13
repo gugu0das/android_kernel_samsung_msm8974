@@ -2754,6 +2754,31 @@ struct migration_arg {
 
 static int migration_cpu_stop(void *data);
 
+#ifdef CONFIG_E470S_BOOTDIAG
+/* Only the synchronous, explicitly tagged exec request. The affinity
+ * caller of migration_cpu_stop leaves trace_exec zero.
+ */
+bool e470s_exec_stop(int (*fn)(void *), void *arg)
+{
+	return fn == migration_cpu_stop &&
+		((struct migration_arg *)arg)->trace_exec;
+}
+
+static bool exec_switch_pending;
+
+/* Called only on the return leg of a real context switch, after rq
+ * unlock. Only PID 1 consumes its one-shot sample, even if preempted
+ * before it starts waiting.
+ */
+static noinline void e470s_exec_switched(void)
+{
+	if (!is_global_init(current))
+		return;
+	ACCESS_ONCE(exec_switch_pending) = false;
+	e470s_exec_step("S8_SWITCH", raw_smp_processor_id());
+}
+#endif
+
 /*
  * wait_task_inactive - wait for a thread to unschedule.
  *
@@ -4494,7 +4519,15 @@ void sched_exec(void)
 #endif
 		if (trace_exec)
 			e470s_exec_step("S6_STOP_IN", dest_cpu);
+#ifdef CONFIG_E470S_BOOTDIAG
+		if (trace_exec)
+			ACCESS_ONCE(exec_switch_pending) = true;
+#endif
 		rc = stop_one_cpu(task_cpu(p), migration_cpu_stop, &arg);
+#ifdef CONFIG_E470S_BOOTDIAG
+		if (trace_exec)
+			ACCESS_ONCE(exec_switch_pending) = false;
+#endif
 		if (trace_exec)
 			e470s_exec_step("S6_STOP_RET", rc);
 		return;
@@ -4872,6 +4905,10 @@ need_resched:
 						__func__, sched_clock());
 #endif
 		context_switch(rq, prev, next); /* unlocks the rq */
+#if defined(CONFIG_E470S_BOOTDIAG) && defined(CONFIG_SMP)
+		if (unlikely(ACCESS_ONCE(exec_switch_pending)))
+			e470s_exec_switched();
+#endif
 		/*
 		 * The context switch have flipped the stack from under us
 		 * and restored the local variables which were saved when
@@ -5020,7 +5057,7 @@ EXPORT_SYMBOL(default_wake_function);
  * started to run but is not in state TASK_RUNNING. try_to_wake_up() returns
  * zero in this (rare) case, and we handle it by continuing to scan the queue.
  */
-static void __wake_up_common(wait_queue_head_t *q, unsigned int mode,
+static int __wake_up_common(wait_queue_head_t *q, unsigned int mode,
 			int nr_exclusive, int wake_flags, void *key)
 {
 	wait_queue_t *curr, *next;
@@ -5032,6 +5069,8 @@ static void __wake_up_common(wait_queue_head_t *q, unsigned int mode,
 				(flags & WQ_FLAG_EXCLUSIVE) && !--nr_exclusive)
 			break;
 	}
+	/* Expose the existing residual quota without calling a waiter twice. */
+	return nr_exclusive;
 }
 
 /**
@@ -5130,10 +5169,26 @@ void complete(struct completion *x)
 {
 	unsigned long flags;
 
+#if defined(CONFIG_E470S_BOOTDIAG) && defined(CONFIG_SMP)
+	bool trace = unlikely(x == ACCESS_ONCE(e470s_exec_signal));
+	bool queued;
+	int left;
+#endif
+
 	spin_lock_irqsave(&x->wait.lock, flags);
 	x->done++;
+#if defined(CONFIG_E470S_BOOTDIAG) && defined(CONFIG_SMP)
+	queued = trace && waitqueue_active(&x->wait);
+	left = __wake_up_common(&x->wait, TASK_NORMAL, 1, 0, NULL);
+#else
 	__wake_up_common(&x->wait, TASK_NORMAL, 1, 0, NULL);
+#endif
 	spin_unlock_irqrestore(&x->wait.lock, flags);
+#if defined(CONFIG_E470S_BOOTDIAG) && defined(CONFIG_SMP)
+	/* Never access x after unlock. A credit may precede the wait. */
+	if (trace)
+		e470s_exec_step(queued ? "S8_WAKE" : "S8_CREDIT", !left);
+#endif
 }
 EXPORT_SYMBOL(complete);
 
