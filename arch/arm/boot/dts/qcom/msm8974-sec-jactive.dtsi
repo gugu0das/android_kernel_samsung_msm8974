@@ -11,6 +11,7 @@
  */
 
 #include "msm8974-v2.0-1.dtsi"
+#include "msm8974-sec-jactive-leds.dtsi"
 
 / {
 	aliases {

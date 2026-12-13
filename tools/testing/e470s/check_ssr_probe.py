@@ -551,7 +551,16 @@ def trees(build, boot):
             dt.active(node)
             assert 'qcom,restart-group' not in props and 'qcom,is-not-loadable' not in props
             old.active(node)
-            assert props == old.nodes[node], node
+            # DTS additions can renumber every later phandle. Compare the
+            # actual provider path and keep every GPIO argument byte exact.
+            prev = old.nodes[node]
+            assert props.keys() == prev.keys(), node
+            for key, data in props.items():
+                if key.startswith('qcom,gpio-') or key.endswith('-supply'):
+                    assert dt.handles[data[:4]] == old.handles[prev[key][:4]], (node,key)
+                    assert data[4:] == prev[key][4:], (node,key)
+                else:
+                    assert data == prev[key], (node,key)
             name = props['qcom,firmware-name'].rstrip(b'\0').decode()
             assert (props['compatible'] == MSS) == (name == 'modem')
             roles = {key[10:] for key in props if key.startswith('qcom,gpio-')}
