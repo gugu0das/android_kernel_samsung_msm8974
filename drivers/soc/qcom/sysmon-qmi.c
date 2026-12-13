@@ -660,8 +660,11 @@ int sysmon_notifier_register(struct subsys_desc *desc)
 
 	rc = qmi_svc_event_notifier_register(SSCTL_SERVICE_ID, SSCTL_VER_2,
 					data->instance_id, &data->notifier);
-	if (rc < 0)
+	if (rc < 0) {
 		pr_err("Notifier register failed for %s\n", data->name);
+		kfree(data);
+		return rc;
+	}
 add_list:
 	mutex_lock(&sysmon_list_lock);
 	INIT_LIST_HEAD(&data->list);
