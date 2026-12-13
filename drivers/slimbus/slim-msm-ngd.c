@@ -1390,6 +1390,33 @@ static ssize_t set_mask(struct device *device, struct device_attribute *attr,
 
 static DEVICE_ATTR(debug_mask, S_IRUGO | S_IWUSR, show_mask, set_mask);
 
+static void ngd_slim_stop_workers(struct msm_slim_ctrl *dev)
+{
+	if (!IS_ERR_OR_NULL(dev->dsp.ssr))
+		subsys_notif_unregister_notifier(dev->dsp.ssr,
+						&dev->dsp.nb);
+	if (!IS_ERR_OR_NULL(dev->ext_mdm.ssr))
+		subsys_notif_unregister_notifier(dev->ext_mdm.ssr,
+						&dev->ext_mdm.nb);
+
+	/* Join the only registration owner before removing its notifier. */
+	if (!IS_ERR_OR_NULL(dev->qmi.slave_thread))
+		kthread_stop(dev->qmi.slave_thread);
+	if (dev->qmi.svc_registered)
+		qmi_svc_event_notifier_unregister(SLIMBUS_QMI_SVC_ID,
+				SLIMBUS_QMI_SVC_V1, SLIMBUS_QMI_INS_ID,
+				&dev->qmi.nb);
+	cancel_work_sync(&dev->qmi.ssr_work);
+	ngd_slim_enable(dev, false);
+
+	if (!IS_ERR_OR_NULL(dev->rx_msgq_thread))
+		kthread_stop(dev->rx_msgq_thread);
+	pm_runtime_disable(dev->dev);
+	/* Probe or ADSP shutdown holds one reference until we go online. */
+	if (!dev->qmi.online)
+		pm_runtime_put_noidle(dev->dev);
+}
+
 static int ngd_slim_probe(struct platform_device *pdev)
 {
 	struct msm_slim_ctrl *dev;
@@ -1591,7 +1618,7 @@ static int ngd_slim_probe(struct platform_device *pdev)
 	if (IS_ERR(dev->rx_msgq_thread)) {
 		ret = PTR_ERR(dev->rx_msgq_thread);
 		dev_err(dev->dev, "Failed to start Rx thread:%d\n", ret);
-		goto err_rx_thread_create_failed;
+		goto err_thread_create_failed;
 	}
 
 	/* Start thread to probe, and notify slaves */
@@ -1600,14 +1627,13 @@ static int ngd_slim_probe(struct platform_device *pdev)
 	if (IS_ERR(dev->qmi.slave_thread)) {
 		ret = PTR_ERR(dev->qmi.slave_thread);
 		dev_err(dev->dev, "Failed to start notifier thread:%d\n", ret);
-		goto err_notify_thread_create_failed;
+		goto err_thread_create_failed;
 	}
 	SLIM_INFO(dev, "NGD SB controller is up!\n");
 	return 0;
 
-err_notify_thread_create_failed:
-	kthread_stop(dev->rx_msgq_thread);
-err_rx_thread_create_failed:
+err_thread_create_failed:
+	ngd_slim_stop_workers(dev);
 	free_irq(dev->irq, dev);
 err_request_irq_failed:
 	slim_del_controller(&dev->ctrl);
@@ -1628,26 +1654,10 @@ static int ngd_slim_remove(struct platform_device *pdev)
 {
 	struct msm_slim_ctrl *dev = platform_get_drvdata(pdev);
 
-	if (!IS_ERR_OR_NULL(dev->dsp.ssr))
-		subsys_notif_unregister_notifier(dev->dsp.ssr,
-						&dev->dsp.nb);
-	if (!IS_ERR_OR_NULL(dev->ext_mdm.ssr))
-		subsys_notif_unregister_notifier(dev->ext_mdm.ssr,
-						&dev->ext_mdm.nb);
-
-	/* Join the only registration owner before removing its notifier. */
-	kthread_stop(dev->qmi.slave_thread);
-	if (dev->qmi.svc_registered)
-		qmi_svc_event_notifier_unregister(SLIMBUS_QMI_SVC_ID,
-				SLIMBUS_QMI_SVC_V1, SLIMBUS_QMI_INS_ID,
-				&dev->qmi.nb);
-	cancel_work_sync(&dev->qmi.ssr_work);
-	ngd_slim_enable(dev, false);
+	ngd_slim_stop_workers(dev);
 	if (dev->sysfs_created)
 		sysfs_remove_file(&dev->dev->kobj,
 				&dev_attr_debug_mask.attr);
-	pm_runtime_disable(&pdev->dev);
-	kthread_stop(dev->rx_msgq_thread);
 	free_irq(dev->irq, dev);
 	slim_del_controller(&dev->ctrl);
 	iounmap(dev->bam.base);
