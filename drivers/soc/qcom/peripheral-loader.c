@@ -861,7 +861,7 @@ int pil_desc_init(struct pil_desc *desc)
 			dev_err(desc->dev,
 				"Unable to request proxy unvote IRQ: %d\n",
 				ret);
-			goto err;
+			goto err_parse_dt;
 		}
 		disable_irq(desc->proxy_unvote_irq);
 	}
@@ -882,6 +882,7 @@ int pil_desc_init(struct pil_desc *desc)
 err_parse_dt:
 	ida_simple_remove(&pil_ida, priv->id);
 err:
+	desc->priv = NULL;
 	kfree(priv);
 	return ret;
 }
@@ -896,9 +897,11 @@ void pil_desc_release(struct pil_desc *desc)
 	struct pil_priv *priv = desc->priv;
 
 	if (priv) {
-		ida_simple_remove(&pil_ida, priv->id);
+		if (desc->proxy_unvote_irq)
+			free_irq(desc->proxy_unvote_irq, desc);
 		flush_delayed_work(&priv->proxy);
 		wake_lock_destroy(&priv->wlock);
+		ida_simple_remove(&pil_ida, priv->id);
 	}
 	desc->priv = NULL;
 	kfree(priv);
