@@ -124,6 +124,15 @@ config E470S_SDIO_CD
 	  Link the JACTIVE SDCC2 virtual card detect to verified ICE4 WLAN_EN.
 	  This permits MMC enumeration without a Broadcom networking driver.
 
+config E470S_BCMDHD
+	bool "JACTIVE BCM4335 SDIO module board callbacks (experimental)"
+	depends on E470S_SDIO_CD && BCMDHD=m && BCM4335 && BCMDHD_SDIO
+	depends on BCMDHD_HW_OOB && !LGE_BCM433X_PATCH && !WIFI_CONTROL_FUNC
+	help
+	  Give the optional BCM4335 module exclusive control of JACTIVE
+	  SDCC2 insertion via ICE4. This replaces the autonomous enumeration
+	  trial. Keep disabled for normal boot diagnosis.
+
 config MMC_SDHCI_OF_ESDHC
 	tristate "SDHCI OF support for the Freescale eSDHC controller"
 	depends on MMC_SDHCI_PLTFM

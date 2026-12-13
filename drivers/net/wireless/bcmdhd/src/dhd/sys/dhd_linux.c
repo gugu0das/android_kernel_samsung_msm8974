@@ -7844,6 +7844,11 @@ dhd_module_init(void)
 
 	do {
 		err = dhd_wifi_platform_register_drv();
+#ifdef CONFIG_E470S_BCMDHD
+		/* Missing endpoints require a later module load, not a spin. */
+		if (err == -EPROBE_DEFER || err == -ENODEV || err == -EBUSY)
+			break;
+#endif
 		if (!err) {
 			register_reboot_notifier(&dhd_reboot_notifier);
 			break;
