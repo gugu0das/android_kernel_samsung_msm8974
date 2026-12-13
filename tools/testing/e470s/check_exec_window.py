@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""C5/C6/C7 ARM checkpoint replay, starting with a successful file open.
+"""C5/C6/C7/C8 ARM checkpoint replay, starting with a successful file open.
 
 Run the linked exec, sched_exec, stop_one_cpu, queue and stopper callback
 paths. CPU choice, __migrate_task, locks, completion, cache maintenance, allocators
@@ -104,7 +104,9 @@ class Window(Probe):
             assert not self.signalled
             self.signalled = a[0]
             assert self.word(a[0]-12) == 0
-            assert self.word(a[0]-8) == int(self.mode != 'offline')
+            # C8 uses one padding byte after the executed flag.
+            traced = self.version >= 8 and self.mode not in ('other', 'second')
+            assert self.word(a[0]-8) == int(self.mode != 'offline')+(int(traced) << 8)
             return 0
         if k == 'mm_alloc':
             assert not self.locks
@@ -205,9 +207,18 @@ class Window(Probe):
             expected.append(('S6_SCHED_IN', 0))
             if mode in MOVES:
                 expected.append(('S6_STOP_IN', 1))
+                if self.version >= 8:
+                    expected.append(('S8_WAIT_IN', 0))
                 if mode not in ('queued', 'offline'):
                     expected.append(('S6_WORK_OUT', int(mode != 'stayed')))
+                    if self.version >= 8:
+                        # The original fixture stubs complete. The separate
+                        # stop/resume suite exercises the linked wakeup path.
+                        expected.extend([('S8_CB_RET', 0), ('S8_SIG_IN', 0),
+                                         ('S8_COMPLETE', 0), ('S8_SIG_OUT', 0)])
                 if mode not in ('queued', 'worker'):
+                    if self.version >= 8:
+                        expected.append(('S8_WAIT_OUT', int(mode == 'move')))
                     expected.append(('S6_STOP_RET', -2 if mode == 'offline' else 0))
             else:
                 expected.append(('S6_INACTIVE', 1) if mode == 'inactive' else ('S6_SAME', 0))
@@ -241,7 +252,7 @@ class Window(Probe):
         assert len(lines) == len(expected)+2 and lines[-1].startswith('Last recorded')
         for line, (key, value) in zip(lines[1:-1], expected):
             field = 'rc'
-            if key in ('S6_SCHED_IN', 'S6_WORK_OUT', 'S6_SCHED_OUT'):
+            if key in ('S6_SCHED_IN', 'S6_WORK_OUT', 'S6_SCHED_OUT', 'S8_WAIT_IN', 'S8_WAIT_OUT'):
                 field = 'observed_cpu'
             if key in ('S6_SAME', 'S6_INACTIVE', 'S6_STOP_IN'):
                 field = 'selected_cpu'
@@ -265,7 +276,7 @@ def main():
     kernel = (args.build/'arch/arm/boot/Image').read_bytes()
     assert (b'I20C5_BUILD' in kernel) == args.c5
     a = Window(args.build)
-    a.version, = [n for n in (5, 6, 7) if b'I20C%d_BUILD' % n in kernel]
+    a.version, = [n for n in (5, 6, 7, 8) if b'I20C%d_BUILD' % n in kernel]
     a.locate(args.build, args.c5)
     for n, (chip, rev) in enumerate(sorted(release_dtbs(image))):
         for mode in CASES:

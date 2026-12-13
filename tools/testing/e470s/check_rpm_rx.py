@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay INT20-C6/C7 OCMEM voter teardown and normal RPM RX in ARM code.
+"""Replay INT20-C6/C7/C8 OCMEM voter teardown and normal RPM RX in ARM code.
 
 The kernel's IRQ entry, notify, tasklet, parser, ACK list, completion calls,
 waiter and ring formatter run separately. The SMD channel scan, transport,
@@ -246,7 +246,7 @@ class RX(CNOC):
             assert saved == expect
         else:
             assert saved == self.events
-        version = 6 if previous else 7
+        version = 6 if previous else self.version
         tag = b'E470D1 3.10.84-e470s-dsi-boot6 id=%08x I20C%d_BUILD rc=0\n' % (session, version)
         lines = list(decode(tag+raw+b'\nsbl1_ddr_init\n'+tag+raw,
                             first=True, **{f'c{version}': True}))
@@ -274,10 +274,12 @@ if __name__ == '__main__':
     f = args.image.read_bytes()
     assert parts(f)[0] == (args.build/'arch/arm/boot/zImage').read_bytes()
     image = (args.build/'arch/arm/boot/Image').read_bytes()
-    assert (b'I20C7_BUILD' in image) != args.c6 and (b'I20C6_BUILD' in image) == args.c6
+    version, = [n for n in (6, 7, 8) if b'I20C%d_BUILD' % n in image]
+    assert (version == 6) == args.c6
     trees = release_dtbs(f)
     assert set(trees) == {(i, r) for i in (0x7e015201, 0xb8015201) for r in (0, 3)}
     a = RX(args.build)
+    a.version = version
     for n, ((chip, rev), dt) in enumerate(sorted(trees.items())):
         t = Tree(dt)
         assert t.nodes['/']['compatible'].split(b'\0')[0] == b'samsung,jactivelteskt'

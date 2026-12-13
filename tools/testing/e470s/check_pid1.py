@@ -324,7 +324,7 @@ def main():
     loads = userspace(body)
     image = (args.build/'arch/arm/boot/Image').read_bytes()
     assert parts(trial)[0] == (args.build/'arch/arm/boot/zImage').read_bytes()
-    version, = [n for n in (5, 6, 7) if b'I20C%d_BUILD' % n in image]
+    version, = [n for n in (5, 6, 7, 8) if b'I20C%d_BUILD' % n in image]
     print(f'C{version-1}/C{version}/3.4 init', BODY_HASH, 'PT_LOADs', loads, 'SVC 256')
     a = Probe(args.build)
     trees = release_dtbs(trial)
