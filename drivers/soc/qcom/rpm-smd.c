@@ -859,12 +859,23 @@ static void msm_rpm_free_list_entry(struct msm_rpm_wait_data *elem)
 	kfree(elem);
 }
 
+/* The two MMSS AHB clocks serialize their votes under rpm_clock_lock.
+ * Publish only a numeric ID before SMD can deliver an early reply.
+ */
+static u32 e470s_ahb_id;
+
+static bool ahb_match(u32 id)
+{
+	return id > 1 && id == ACCESS_ONCE(e470s_ahb_id);
+}
+
 static void msm_rpm_process_ack(uint32_t msg_id, int errno)
 {
 	struct list_head *ptr;
 	struct msm_rpm_wait_data *elem = NULL;
 	unsigned long flags;
 	bool trace = s1_rx(msg_id);
+	bool ahb = ahb_match(msg_id);
 	bool matched;
 
 	if (trace)
@@ -891,6 +902,8 @@ static void msm_rpm_process_ack(uint32_t msg_id, int errno)
 	matched = !!elem;
 	spin_unlock_irqrestore(&msm_rpm_list_lock, flags);
 	/* complete() can wake the sender before this sample. */
+	if (ahb)
+		e470s_diag_step(matched ? "M2_MATCH" : "M2_ORPHAN", msg_id);
 	if (trace)
 		e470s_diag_step(matched ? "P9_MATCH" : "P9_ORPHAN", msg_id);
 }
@@ -1154,6 +1167,7 @@ static int msm_rpm_send_data(struct msm_rpm_request *cdata,
 	uint32_t i;
 	uint32_t msg_size;
 	int req_hdr_sz, msg_hdr_sz;
+	bool ahb;
 
 	if (probe_status)
 		return probe_status;
@@ -1231,7 +1245,23 @@ static int msm_rpm_send_data(struct msm_rpm_request *cdata,
 		return ret;
 	}
 
+	ahb = !noirq && cdata->write_idx == 1 && cdata->kvp[0].valid &&
+		cdata->kvp[0].nbytes == sizeof(u32) &&
+		e470s_mmss_rpm(cdata->msg_hdr.resource_type,
+			       cdata->msg_hdr.resource_id, cdata->kvp[0].key);
 	ret = msm_rpm_add_wait_list(cdata->msg_hdr.msg_id);
+	if (ahb) {
+		/* No waiter means no verifiable reply. The send API uses
+		 * ID zero for failure; wait_for_ack(0) returns -ENOMEM.
+		 */
+		if (ret) {
+			e470s_diag_step("M2_QUEUE_ERR", ret);
+			return 0;
+		}
+		ACCESS_ONCE(e470s_ahb_id) = cdata->msg_hdr.msg_id;
+		smp_wmb();
+		e470s_diag_step("M2_QUEUE", cdata->msg_hdr.msg_id);
+	}
 	if (!noirq)
 		s1_queue(cdata, ret);
 
@@ -1248,6 +1278,11 @@ static int msm_rpm_send_data(struct msm_rpm_request *cdata,
 		ret = cdata->msg_hdr.msg_id;
 	} else if (ret < msg_size) {
 		struct msm_rpm_wait_data *rc;
+
+		if (ahb) {
+			ACCESS_ONCE(e470s_ahb_id) = 0;
+			e470s_diag_step("M2_WRITE_ERR", ret);
+		}
 		ret = 0;
 		pr_err("Failed to write data msg_size:%d ret:%d\n",
 				msg_size, ret);
@@ -1282,6 +1317,7 @@ int msm_rpm_wait_for_ack(uint32_t msg_id)
 	static DEFINE_RT_MUTEX(msm_rpm_smd_lock);
 	struct msm_rpm_wait_data *elem;
 	bool trace = s1_match(msg_id);
+	bool ahb = ahb_match(msg_id);
 	int rc = 0;
 
 	if (!msg_id) {
@@ -1299,6 +1335,11 @@ int msm_rpm_wait_for_ack(uint32_t msg_id)
 		e470s_diag_step("P9_LOOKUP", msg_id);
 	elem = msm_rpm_get_entry_from_msg_id(msg_id);
 	if (!elem) {
+		if (ahb) {
+			e470s_diag_step("M2_NO_ENTRY", msg_id);
+			ACCESS_ONCE(e470s_ahb_id) = 0;
+			return -ENOENT;
+		}
 		if (trace)
 			e470s_diag_step("P9_NO_ENTRY", msg_id);
 		return rc;
@@ -1306,11 +1347,19 @@ int msm_rpm_wait_for_ack(uint32_t msg_id)
 
 	if (trace)
 		e470s_diag_step("P9_LOCK_IN", msg_id);
+	if (ahb)
+		e470s_diag_step("M2_ACK_LOCK", msg_id);
 	rt_mutex_lock(&msm_rpm_smd_lock);
+	if (ahb)
+		e470s_diag_step("M2_ACK_WAIT", msg_id);
 	if (trace)
 		e470s_diag_step("P9_LOCKED", msg_id);
 	wait_for_completion(&elem->ack);
 	rt_mutex_unlock(&msm_rpm_smd_lock);
+	if (ahb) {
+		ACCESS_ONCE(e470s_ahb_id) = 0;
+		e470s_diag_step("M2_WOKE", msg_id);
+	}
 	if (trace)
 		e470s_diag_step("P9_WOKE", msg_id);
 	trace_rpm_ack_recd(0, msg_id);
@@ -1385,6 +1434,8 @@ int msm_rpm_send_message(enum msm_rpm_set set, uint32_t rsc_type,
 		uint32_t rsc_id, struct msm_rpm_kvp *kvp, int nelems)
 {
 	int i, rc;
+	bool ahb = nelems == 1 && kvp[0].length == sizeof(u32) &&
+		e470s_mmss_rpm(rsc_type, rsc_id, kvp[0].key);
 	struct msm_rpm_request *req =
 		msm_rpm_create_request(set, rsc_type, rsc_id, nelems);
 
@@ -1401,7 +1452,20 @@ int msm_rpm_send_message(enum msm_rpm_set set, uint32_t rsc_type,
 			goto bail;
 	}
 
-	rc = msm_rpm_wait_for_ack(msm_rpm_send_request(req));
+	if (ahb) {
+		int mid;
+		u32 value;
+
+		memcpy(&value, kvp[0].data, sizeof(value));
+		e470s_diag_step(set == MSM_RPM_CTX_ACTIVE_SET ?
+				"M2_A_KHZ" : "M2_S_KHZ", value);
+		mid = msm_rpm_send_request(req);
+		e470s_diag_step("M2_SEND_RET", mid);
+		rc = msm_rpm_wait_for_ack(mid);
+		e470s_diag_step("M2_WAIT_RET", rc);
+	} else {
+		rc = msm_rpm_wait_for_ack(msm_rpm_send_request(req));
+	}
 bail:
 	msm_rpm_free_request(req);
 	return rc;
