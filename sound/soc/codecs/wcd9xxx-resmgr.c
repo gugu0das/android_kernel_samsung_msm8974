@@ -1060,7 +1060,21 @@ int wcd9xxx_resmgr_register_notifier(struct wcd9xxx_resmgr *resmgr,
 int wcd9xxx_resmgr_unregister_notifier(struct wcd9xxx_resmgr *resmgr,
 				       struct notifier_block *nblock)
 {
-	return blocking_notifier_chain_unregister(&resmgr->notifier, nblock);
+	bool booting = ACCESS_ONCE(system_state) == SYSTEM_BOOTING;
+	int ret;
+
+	ret = blocking_notifier_chain_unregister(&resmgr->notifier, nblock);
+	/*
+	 * During boot the blocking notifier core unlinks without taking
+	 * the write lock. Codec probe unwind and removal can already sleep.
+	 * Drain readers that saw the old block before MBHC destroys its
+	 * mutex. Sample the boot state before unlink in case it changes.
+	 */
+	if (unlikely(booting)) {
+		down_write(&resmgr->notifier.rwsem);
+		up_write(&resmgr->notifier.rwsem);
+	}
+	return ret;
 }
 
 int wcd9xxx_resmgr_init(struct wcd9xxx_resmgr *resmgr,
