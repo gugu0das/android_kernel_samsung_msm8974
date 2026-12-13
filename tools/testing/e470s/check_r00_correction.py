@@ -135,7 +135,7 @@ def verify_callback(build, image, overlay):
         defaults.clear()
         b.put(CORE+92, version)
         b.put(taiko+740+664, 1)  # pending correction had enabled current source
-        b.put(taiko+492, int(enabled))
+        b.put(taiko+492, int(enabled) | (0x100 if overlay else 0))  # initialized
         assert b.run(b.sym['taiko_post_reset_cb'], END, CORE) == 0
         expected = [('snd_soc_card_change_online_state', 0), ('mutex_lock', MUTEX)]
         if enabled:

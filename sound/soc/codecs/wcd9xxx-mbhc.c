@@ -5520,8 +5520,6 @@ int wcd9xxx_mbhc_init(struct wcd9xxx_mbhc *mbhc, struct wcd9xxx_resmgr *resmgr,
 		return ret;
 	}
 
-	wcd9xxx_init_debugfs(mbhc);
-
 	/* Disable Impedance detection by default for certain codec types */
 	if (mbhc->mbhc_cb && mbhc->mbhc_cb->get_cdc_type &&
 	    (mbhc->mbhc_cb->get_cdc_type() == WCD9XXX_CDC_TYPE_HELICON))
@@ -5589,6 +5587,9 @@ int wcd9xxx_mbhc_init(struct wcd9xxx_mbhc *mbhc, struct wcd9xxx_resmgr *resmgr,
 
 	wcd9xxx_regmgr_cond_register(resmgr, 1 << WCD9XXX_COND_HPH_MIC |
 					     1 << WCD9XXX_COND_HPH);
+
+	/* A failed probe or SSR must not publish an uninitialized jack. */
+	wcd9xxx_init_debugfs(mbhc);
 
 	pr_debug("%s: leave ret %d\n", __func__, ret);
 	return ret;

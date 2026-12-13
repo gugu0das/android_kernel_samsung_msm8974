@@ -437,6 +437,8 @@ struct taiko_priv {
 	struct regulator *spkdrv_reg;
 
 	bool mbhc_started;
+	bool mbhc_initialized;
+	bool mbhc_restart_pending;
 
 	struct afe_param_cdc_slimbus_slave_cfg slimbus_slave_cfg;
 
@@ -6874,9 +6876,15 @@ int taiko_hs_detect(struct snd_soc_codec *codec,
 {
 	int rc;
 	struct taiko_priv *taiko = snd_soc_codec_get_drvdata(codec);
+
+	if (!taiko->mbhc_initialized)
+		return -ENODEV;
+
 	rc = wcd9xxx_mbhc_start(&taiko->mbhc, mbhc_cfg);
-	if (!rc)
+	if (!rc) {
 		taiko->mbhc_started = true;
+		taiko->mbhc_restart_pending = false;
+	}
 	return rc;
 }
 EXPORT_SYMBOL(taiko_hs_detect);
@@ -6886,8 +6894,19 @@ void taiko_hs_detect_exit(struct snd_soc_codec *codec)
 	struct taiko_priv *taiko = snd_soc_codec_get_drvdata(codec);
 	wcd9xxx_mbhc_stop(&taiko->mbhc);
 	taiko->mbhc_started = false;
+	taiko->mbhc_restart_pending = false;
 }
 EXPORT_SYMBOL(taiko_hs_detect_exit);
+
+static void taiko_cleanup_mbhc(struct taiko_priv *taiko)
+{
+	if (!taiko->mbhc_initialized)
+		return;
+
+	wcd9xxx_mbhc_deinit(&taiko->mbhc);
+	taiko->mbhc_initialized = false;
+	taiko->mbhc_started = false;
+}
 
 void taiko_event_register(
 	int (*machine_event_cb)(struct snd_soc_codec *codec,
@@ -7153,22 +7172,24 @@ static const struct wcd9xxx_mbhc_intr cdc_intr_ids = {
 
 static int taiko_post_reset_cb(struct wcd9xxx *wcd9xxx)
 {
-	int ret = 0;
+	int ret, err;
 	struct snd_soc_codec *codec;
 	struct taiko_priv *taiko;
 	int rco_clk_rate;
 	int count;
-	bool restart_mbhc;
 
 	codec = (struct snd_soc_codec *)(wcd9xxx->ssr_priv);
 	taiko = snd_soc_codec_get_drvdata(codec);
 
-	/* Drain jack IRQs and workers before taking codec->mutex. */
-	restart_mbhc = taiko->mbhc_started;
-	if (restart_mbhc) {
-		wcd9xxx_mbhc_deinit(&taiko->mbhc);
-		taiko->mbhc_started = false;
-	}
+	/*
+	 * Only retry a detector that was actually running. Failed init
+	 * owns no IRQs, while a failed start still owns the base IRQs.
+	 * Drain workers outside codec->mutex, including on the next SSR.
+	 */
+	if (taiko->mbhc_started)
+		taiko->mbhc_restart_pending = true;
+	if (taiko->mbhc_restart_pending)
+		taiko_cleanup_mbhc(taiko);
 
 	snd_soc_card_change_online_state(codec->card, 1);
 
@@ -7197,7 +7218,7 @@ static int taiko_post_reset_cb(struct wcd9xxx *wcd9xxx)
 
 	wcd9xxx_resmgr_post_ssr(&taiko->resmgr);
 
-	if (restart_mbhc) {
+	if (taiko->mbhc_restart_pending) {
 		/* Discard pre-reset detection state. */
 		taiko->mbhc.is_cs_enabled = false;
 
@@ -7206,24 +7227,34 @@ static int taiko_post_reset_cb(struct wcd9xxx *wcd9xxx)
 		else
 			rco_clk_rate = TAIKO_MCLK_CLK_9P6MHZ;
 
-		ret = wcd9xxx_mbhc_init(&taiko->mbhc, &taiko->resmgr, codec,
+		err = wcd9xxx_mbhc_init(&taiko->mbhc, &taiko->resmgr, codec,
 					taiko_enable_mbhc_micbias,
 					&mbhc_cb, &cdc_intr_ids,
 					rco_clk_rate, true);
-		if (ret)
-			pr_err("%s: mbhc init failed %d\n", __func__, ret);
-		else
-			taiko_hs_detect(codec, taiko->mbhc.mbhc_cfg);
+		if (!err) {
+			taiko->mbhc_initialized = true;
+			err = taiko_hs_detect(codec, taiko->mbhc.mbhc_cfg);
+		}
+		if (err)
+			pr_err("%s: mbhc restart failed %d\n", __func__, err);
+		if (!ret)
+			ret = err;
 	}
 
-	if (taiko->machine_codec_event_cb)
-		taiko->machine_codec_event_cb(codec,
-				      WCD9XXX_CODEC_EVENT_CODEC_UP);
+	/* Finish independent steps and keep the first error. */
+	if (taiko->machine_codec_event_cb) {
+		err = taiko->machine_codec_event_cb(codec,
+						  WCD9XXX_CODEC_EVENT_CODEC_UP);
+		if (!ret)
+			ret = err;
+	}
 
 	taiko_cleanup_irqs(taiko);
-	ret = taiko_setup_irqs(taiko);
-	if (ret)
-		pr_err("%s: Failed to setup irq: %d\n", __func__, ret);
+	err = taiko_setup_irqs(taiko);
+	if (err)
+		pr_err("%s: Failed to setup irq: %d\n", __func__, err);
+	if (!ret)
+		ret = err;
 
 	for (count = 0; count < NUM_CODEC_DAIS; count++)
 		taiko->dai[count].bus_down_in_recovery = true;
@@ -7412,6 +7443,7 @@ static int taiko_codec_probe(struct snd_soc_codec *codec)
 		pr_err("%s: mbhc init failed %d\n", __func__, ret);
 		goto err_init;
 	}
+	taiko->mbhc_initialized = true;
 
 	taiko->codec = codec;
 	for (i = 0; i < COMPANDER_MAX; i++) {
@@ -7552,7 +7584,7 @@ static int taiko_codec_remove(struct snd_soc_codec *codec)
 	taiko_cleanup_irqs(taiko);
 
 	/* cleanup MBHC */
-	wcd9xxx_mbhc_deinit(&taiko->mbhc);
+	taiko_cleanup_mbhc(taiko);
 	/* cleanup resmgr */
 	wcd9xxx_resmgr_deinit(&taiko->resmgr);
 
