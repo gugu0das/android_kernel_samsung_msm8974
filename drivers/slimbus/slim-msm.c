@@ -1246,7 +1246,9 @@ static void msm_slim_qmi_notify(struct qmi_handle *handle,
 
 	switch (event) {
 	case QMI_RECV_MSG:
-		queue_kthread_work(&qmi->kworker, &qmi->kwork);
+		/* QMI holds handle->notify_lock across this callback. */
+		if (qmi->rx_enabled && qmi->handle == handle)
+			queue_kthread_work(&qmi->kworker, &qmi->kwork);
 		break;
 	default:
 		break;
@@ -1333,11 +1335,34 @@ static int msm_slim_qmi_send_power_request(struct msm_slim_ctrl *dev,
 	return 0;
 }
 
+static void msm_slim_qmi_stop(struct msm_slim_qmi *qmi,
+			      struct qmi_handle *handle)
+{
+	unsigned long flags;
+
+	/*
+	 * Block new receive work before draining the SLIMbus worker.
+	 * QMI teardown only waits for the handle's own workqueue.
+	 */
+	if (handle) {
+		spin_lock_irqsave(&handle->notify_lock, flags);
+		qmi->rx_enabled = false;
+		spin_unlock_irqrestore(&handle->notify_lock, flags);
+	}
+	flush_kthread_worker(&qmi->kworker);
+	qmi->handle = NULL;
+	if (handle)
+		qmi_handle_destroy(handle);
+	kthread_stop(qmi->task);
+	qmi->task = NULL;
+}
+
 int msm_slim_qmi_init(struct msm_slim_ctrl *dev, bool apps_is_master)
 {
 	int rc = 0;
 	struct qmi_handle *handle;
 	struct slimbus_select_inst_req_msg_v01 req;
+	unsigned long flags;
 
 	init_kthread_worker(&dev->qmi.kworker);
 
@@ -1355,7 +1380,7 @@ int msm_slim_qmi_init(struct msm_slim_ctrl *dev, bool apps_is_master)
 	if (!handle) {
 		rc = -ENOMEM;
 		pr_err("%s: QMI client handle alloc failed\n", __func__);
-		goto qmi_handle_create_failed;
+		goto stop;
 	}
 
 	rc = qmi_connect_to_service(handle, SLIMBUS_QMI_SVC_ID,
@@ -1363,7 +1388,7 @@ int msm_slim_qmi_init(struct msm_slim_ctrl *dev, bool apps_is_master)
 						SLIMBUS_QMI_INS_ID);
 	if (rc < 0) {
 		SLIM_ERR(dev, "%s: QMI server not found\n", __func__);
-		goto qmi_connect_to_service_failed;
+		goto stop;
 	}
 
 	/* Instance is 0 based */
@@ -1376,24 +1401,21 @@ int msm_slim_qmi_init(struct msm_slim_ctrl *dev, bool apps_is_master)
 	else
 		req.mode = SLIMBUS_MODE_MASTER_V01;
 
+	spin_lock_irqsave(&handle->notify_lock, flags);
 	dev->qmi.handle = handle;
+	dev->qmi.rx_enabled = true;
+	spin_unlock_irqrestore(&handle->notify_lock, flags);
 
 	rc = msm_slim_qmi_send_select_inst_req(dev, &req);
 	if (rc) {
 		pr_err("%s: failed to select h/w instance\n", __func__);
-		goto qmi_select_instance_failed;
+		goto stop;
 	}
 
 	return 0;
 
-qmi_select_instance_failed:
-	dev->qmi.handle = NULL;
-qmi_connect_to_service_failed:
-	qmi_handle_destroy(handle);
-qmi_handle_create_failed:
-	flush_kthread_worker(&dev->qmi.kworker);
-	kthread_stop(dev->qmi.task);
-	dev->qmi.task = NULL;
+stop:
+	msm_slim_qmi_stop(&dev->qmi, handle);
 	return rc;
 }
 
@@ -1401,11 +1423,7 @@ void msm_slim_qmi_exit(struct msm_slim_ctrl *dev)
 {
 	if (!dev->qmi.handle || !dev->qmi.task)
 		return;
-	qmi_handle_destroy(dev->qmi.handle);
-	flush_kthread_worker(&dev->qmi.kworker);
-	kthread_stop(dev->qmi.task);
-	dev->qmi.task = NULL;
-	dev->qmi.handle = NULL;
+	msm_slim_qmi_stop(&dev->qmi, dev->qmi.handle);
 }
 
 int msm_slim_qmi_power_request(struct msm_slim_ctrl *dev, bool active)

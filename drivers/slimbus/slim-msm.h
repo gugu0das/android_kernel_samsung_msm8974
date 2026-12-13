@@ -214,6 +214,7 @@ struct msm_slim_qmi {
 	struct notifier_block		nb;
 	struct work_struct		ssr_down;
 	struct work_struct		ssr_up;
+	bool			rx_enabled; /* handle->notify_lock */
 };
 
 struct msm_slim_ss {
