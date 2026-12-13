@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reopen the INT20-C3 boot file and cross-check its ARM payload with the build and BOOT10 kit."""
+"""Reopen the INT20-C3 or --c4 boot file and cross-check its ARM payload with the build and BOOT10 kit."""
 import argparse
 from hashlib import sha256
 from pathlib import Path
@@ -17,6 +17,9 @@ def digest(data):
 
 
 def verify(args):
+    version = 4 if args.c4 else 3
+    previous_digest = {3: '16f6a75722a8ba3f79b9dbc3218594cb7b5e4b47511492d4c18b51668bc39253',
+                       4: 'adc7d82bc30ce07dc7cdb4c4d16465c7d06f4a58465a0e085782838a55b68fb0'}
     data = args.trial.read_bytes()
     rollback = args.rollback.read_bytes()
     assert digest(rollback) == 'c033d6cfdcf75597ec8f4be83e49949d3116012af12fd7aacd200c175821115f'
@@ -31,14 +34,14 @@ def verify(args):
     assert len(data) <= 20*1024*1024
     z, rd, second, q = parts(data)
     ref = args.int20.read_bytes()
-    assert digest(ref) == '16f6a75722a8ba3f79b9dbc3218594cb7b5e4b47511492d4c18b51668bc39253'
+    assert digest(ref) == previous_digest[version]
     assert digest((args.build/'.config').read_bytes()) == 'dcc8feb47c75b06037d4bb50ba9c7a578fd63a0bbcecee5679bf7a694835963a'
     previous = parts(base)
     assert parts(ref)[1:] == [rd, second, q]
     assert parts(ref)[0] != z
     assert data[:8]==ref[:8] and data[12:576]==ref[12:576] and data[596:2048]==ref[596:2048]
     assert args.rd1.read_bytes() == rd
-    print('PASS INT20-C2 identical RD1, QCDT, header except kernel length and boot digest')
+    print(f'PASS INT20-C{version-1} identical RD1, QCDT, header except kernel length and boot digest')
     assert rd == rd1 == previous[1] and second == previous[2] == b''
     assert z != previous[0]
     header = bytearray(base[:2048])
@@ -52,7 +55,7 @@ def verify(args):
         assert not any(data[end:offset])
     assert data[offset:] == b'SEANDROIDENFORCE'
     print('PASS Android header, payload ID, aligned sections, RD1, rollback, trailer')
-    print('INT20-C3', len(data), digest(data))
+    print(f'INT20-C{version}', len(data), digest(data))
     print('3.4', len(rollback), digest(rollback))
     print('RD1', len(rd), digest(rd))
     print('zImage', len(z), digest(z))
@@ -75,13 +78,20 @@ def verify(args):
     assert z == (boot/'zImage').read_bytes()
     image = arm.inflate(z, True)
     assert image == (boot/'Image').read_bytes()
-    assert b'I20C2_BUILD' not in image
-    assert image == (args.build.parent/'from-c3.elf.bin').read_bytes()
-    for marker in (b'I20C3_BUILD', b'X3_QUEUE_ERR', b'X3_PRE_LOCK', b'X3_MATCH', b'X3_REFS_LEFT', b'X3_WRITTEN', b'M2_OWNER_RET', b'M2_A_KHZ', b'M2_MATCH', b'M2_QUEUE_ERR', b'M2_UNPREP_OUT', b'C20_ENTER', b'C20_RPM_FAIL', b'C20_DONE', b'C20_CLK_LIMIT'):
+    for i in range(1, 5):
+        assert (f'I20C{i}_BUILD'.encode() in image) == (i == version)
+    assert image == (args.build.parent/f'from-c{version}.elf.bin').read_bytes()
+    markers = (b'X3_QUEUE_ERR', b'X3_PRE_LOCK', b'X3_MATCH', b'X3_REFS_LEFT', b'X3_WRITTEN',
+               b'M2_OWNER_RET', b'M2_A_KHZ', b'M2_MATCH', b'M2_QUEUE_ERR', b'M2_UNPREP_OUT',
+               b'C20_ENTER', b'C20_RPM_FAIL', b'C20_DONE', b'C20_CLK_LIMIT')
+    if args.c4:
+        markers += (b'V4_SET_HZ', b'V4_OLD_HZ', b'V4_NEW_HZ', b'V4_PARENT_RET',
+                    b'V4_RPM_ID', b'V4_A_RET', b'V4_S_RET')
+    for marker in markers:
         assert marker in image
     assert zlib.decompress(image.split(b'IKCFG_ST', 1)[1], 31) == (args.build/'.config').read_bytes()
     banner = image[image.index(b'Linux version 3.10.84-e470s-dsi-boot6 '):].split(b'\0', 1)[0]
-    assert b'e470s@magma-int20c3' in banner and b'#20 ' in banner
+    assert f'e470s@magma-int20c{version}'.encode() in banner and b'#20 ' in banner
     assert b'P10_BUILD' in image
     print(banner.decode().strip())
     for (chip, rev), entry in sorted(tables.items()):
@@ -102,5 +112,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ('build', 'trial', 'rollback', 'kit', 'int20', 'rd1'):
         parser.add_argument(key, type=Path)
+    parser.add_argument('--c4', action='store_true', help='verify C4 with C3 as its reference')
     parser.add_argument('--enter', action='store_true', help='emulate ARM decompression and handoff')
     verify(parser.parse_args())

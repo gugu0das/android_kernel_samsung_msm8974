@@ -159,8 +159,11 @@ class XO(Chain):
         assert self.events[-1] == ('C20_DONE', 0)
         if trace:
             tag = b'E470D1 3.10.84-e470s-dsi-boot6 id=00000005 I20C3_BUILD rc=0\n'
+            c4 = 'e470s_cnoc_rpm' in self.sym
+            if c4:
+                tag = tag.replace(b'I20C3_BUILD', b'I20C4_BUILD')
             pair = tag+raw+b'\nsbl1_ddr_init\n'+tag+raw
-            parsed = list(decode(pair, first=True, c3=True))
+            parsed = list(decode(pair, first=True, c3=not c4, c4=c4))
             assert len(parsed) == len(marks)+2
             assert parsed[-1].endswith('C20_DONE rc=0')
             assert list(decode(pair, first=True, c2=True))[0].startswith('No I20C2_BUILD')

@@ -102,6 +102,10 @@ class Wire(Clocks):
         self.put(self.sym['msm_rpm_msg_id'], 149)
         old = 'e470s_ahb_board' not in self.sym
         scoped = not old and board and (typ, idx, key) == (BUS, 3, KEY)
+        # INT20-C4 adds validation for CNOC (bus 2), without MMSS markers.
+        cnoc = ('e470s_cnoc_rpm' in self.sym and board and
+                (typ, idx, key) == (BUS, 2, KEY))
+        blocked = mode == 'no-entry' and (scoped or cnoc)
         if not old:
             self.u.mem_write(self.sym['e470s_ahb_board'], bytes((board,)))
         self.put(BASE, key, 4, BASE+16, 0, 0 if mode == 'sleep' else 40000)
@@ -133,12 +137,12 @@ class Wire(Clocks):
         assert self.word(head) == self.word(head+4) == head
         if mode == 'no-entry':
             assert self.n == 5
-        if mode == 'sleep' or (mode == 'no-entry' and scoped):
+        if mode == 'sleep' or blocked:
             assert not self.sent
         else:
             assert self.sent == [150]
         expected = -5 if mode == 'nack' else 0
-        if mode == 'short' or (mode == 'no-entry' and scoped):
+        if mode == 'short' or blocked:
             expected = -12
         assert ret == expected, (ret, self.events)
         if scoped:
@@ -151,6 +155,8 @@ class Wire(Clocks):
                 assert ('M2_QUEUE', 150) in self.events
                 assert self.events.count(('M2_MATCH', 150)) == 1
                 assert ('M2_WOKE', 150) in self.events
+        elif cnoc and blocked:
+            assert self.events == [('X3_QUEUE_ERR', -12)]
         else:
             assert not self.events
         print('PASS', mode, 'scoped', scoped, 'sent', self.sent, 'rc', ret, self.events)
@@ -162,5 +168,6 @@ if __name__ == '__main__':
     w = Wire(p.parse_args().build)
     for case in ('no-entry', 'normal', 'early', 'nack', 'short', 'sleep'):
         w.attempt(case)
-    for other in ({'idx': 2}, {'key': 1}, {'typ': BUS+1}, {'board': False}):
+    for other in ({'idx': 2}, {'idx': 2, 'board': False}, {'idx': 2, 'key': 1},
+                  {'idx': 2, 'typ': BUS+1}, {'idx': 1}, {'key': 1}, {'typ': BUS+1}, {'board': False}):
         w.attempt('no-entry', **other)
