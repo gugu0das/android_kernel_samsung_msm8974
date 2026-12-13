@@ -180,11 +180,15 @@ static int msm_ois_init(struct msm_ois_ctrl_t *o_ctrl)
 		return -EINVAL;
 	}
 
-	if (o_ctrl->ois_device_type == MSM_CAMERA_PLATFORM_DEVICE) {
+	if (o_ctrl->ois_device_type == MSM_CAMERA_PLATFORM_DEVICE &&
+		!o_ctrl->cci_acquired) {
 		rc = o_ctrl->i2c_client.i2c_func_tbl->i2c_util(
 			&o_ctrl->i2c_client, MSM_CCI_INIT);
-		if (rc < 0)
+		if (rc < 0) {
 			pr_err("cci_init failed\n");
+			return rc;
+		}
+		o_ctrl->cci_acquired = true;
 	}
 	o_ctrl->ois_state = OIS_OPS_ACTIVE;
 	CDBG("Exit\n");
@@ -390,12 +394,12 @@ static int msm_ois_close(struct v4l2_subdev *sd,
 		return -EINVAL;
 	}
 	mutex_lock(o_ctrl->ois_mutex);
-	if (o_ctrl->ois_device_type == MSM_CAMERA_PLATFORM_DEVICE &&
-		o_ctrl->ois_state != OIS_DISABLE_STATE) {
+	if (o_ctrl->cci_acquired) {
 		rc = o_ctrl->i2c_client.i2c_func_tbl->i2c_util(
 			&o_ctrl->i2c_client, MSM_CCI_RELEASE);
 		if (rc < 0)
-			pr_err("cci_init failed\n");
+			pr_err("cci_release failed\n");
+		o_ctrl->cci_acquired = false;
 	}
 	o_ctrl->ois_state = OIS_DISABLE_STATE;
 	mutex_unlock(o_ctrl->ois_mutex);
