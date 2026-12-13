@@ -40,6 +40,12 @@ class Monitor(Driver):
         self.hook('kthread_should_stop', lambda *_: 1)
         self.hook('__kmalloc', self.array)
         self.hook('msm_ipc_router_read_msg', self.read_event)
+        self.hook('cancel_work_sync', self.cancel)
+
+    def cancel(self, work, *_):
+        # This fixture records submissions without creating runnable jobs.
+        # check_sysmon_lifetime tracks pending and active work separately.
+        return 0
 
     def reset(self, props):
         super().reset(props)
