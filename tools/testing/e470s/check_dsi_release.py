@@ -4,6 +4,11 @@ Replay real ARM default lookup, then registration up to the PHY property read.
 The register tail and physical providers are models. No live hardware.
 """
 import argparse
+import os
+import shlex
+import struct
+import subprocess
+import tempfile
 from pathlib import Path
 
 from check_dsi_pair import (Pair, DEV, END, PANEL, PDEV, BASE, Tree, controllers,
@@ -11,9 +16,34 @@ from check_dsi_pair import (Pair, DEV, END, PANEL, PDEV, BASE, Tree, controllers
                             UC_ARM_REG_PC, UC_ARM_REG_SP)
 
 
+def live_fields(build):
+    # Get layout from the real driver flags. Write a single nonzero byte
+    # per field, separately, covering bool as well as little-endian u32.
+    fields = ('panel_data.panel_info.panel_power_state',
+              'panel_data.panel_info.ulps_suspend_enabled', 'core_power',
+              'off_clocks_released', 'bus_clk_cnt', 'link_clk_cnt')
+    command = (build/'drivers/video/msm/mdss/.mdss_dsi.o.cmd').read_text().splitlines()[0]
+    args = shlex.split(command.split(' := ', 1)[1])
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        src, obj, out = [root/name for name in ('offset.c', 'offset.o', 'offset.bin')]
+        prefix = Path(args[-1]).read_text().split('#define XO_CLK_RATE')[0]
+        src.write_text(prefix + 'const unsigned int fields[] __attribute__((section(".fields"))) = {'
+                       + ','.join('offsetof(struct mdss_dsi_ctrl_pdata, '+f+')' for f in fields)
+                       + '};\n')
+        args = [a for a in args if not a.startswith('-Wp,-MD,')]
+        args[args.index('-o')+1] = str(obj)
+        args[-1] = str(src)
+        subprocess.run(args, check=True, cwd=build)
+        subprocess.run([os.getenv('CROSS_COMPILE','arm-eabi-')+'objcopy',
+                        '-O','binary','--only-section=.fields',obj,out], check=True)
+        return struct.unpack('<6I',out.read_bytes())
+
+
 class Idle(Pair):
     def stubs(self):
         super().stubs()
+        self.hook('dev_warn', self.warn)
         self.hook('mdss_dsi_clk_div_config', lambda *_: 0)
         self.hook('of_find_device_by_node', lambda *_: PDEV)
         self.hook('msm_dss_iounmap', lambda *_: 0)
@@ -68,7 +98,13 @@ class Idle(Pair):
             assert self.u.reg_read(UC_ARM_REG_PC) == END
             assert self.u.reg_read(UC_ARM_REG_R0) == 0
 
-    def check(self, tree, fixed, selectable):
+    def warn(self, dev, *_):
+        assert dev == DEV
+        self.warnings += 1
+        return 0
+
+    def check(self, tree, fixed, selectable, active=None):
+        self.warnings = 0
         self.handles, self.votes, self.gets, self.puts = {}, [], [], []
         self.selectable, self.arming = selectable, False
         p = controllers(tree)[0]
@@ -81,9 +117,15 @@ class Idle(Pair):
         assert len(names) == len(self.handles) == 5 and not self.puts, names
         before = self.votes[:]
         assert len(before) == (5 if selectable else 0)
+        if active is not None:
+            self.u.mem_write(self.data_ptr+active,b'\x01')
         self.run('mdss_dsi_ctrl_remove', PDEV)
         assert self.owned == {self.data_ptr}
-        if fixed:
+        assert self.warnings == int(active is not None)
+        if active is not None:
+            assert self.gets == names and not self.puts and self.votes == before
+            assert len(self.handles) == 5
+        elif fixed:
             assert self.gets == names and self.puts == names[::-1] and not self.handles
             assert self.votes[len(before):] == [(h,0,hi) for h,lo,hi in reversed(before)]
         else:
@@ -101,13 +143,18 @@ def main():
     args = ap.parse_args()
     base = Idle(args.c8_build)
     other = Idle(args.comparison) if args.comparison else None
+    offsets = live_fields(args.comparison) if other else ()
     for k, blob in sorted(release_dtbs(args.c8.read_bytes()).items()):
         for selectable in (0, 1):
             dt = Tree(blob)
             names = base.check(dt,False,selectable)
             if other:
+                dt = Tree((args.comparison/('arch/arm/boot/dts/qcom/'
+                          'msm8974-sec-jactive-r%02d.dtb' % k[1])).read_bytes())
                 assert other.check(dt,True,selectable) == names
-        print('%08x r%02d'%k, names, 'C8 remove +5/-0', 'comparison +0/-5' if other else '')
+                for offset in offsets:
+                    assert other.check(dt,True,selectable,offset) == names
+        print('%08x r%02d'%k, names, 'C8 remove +5/-0', 'idle +0/-5, six live guards +0/-0' if other else '')
 
 
 if __name__ == '__main__':

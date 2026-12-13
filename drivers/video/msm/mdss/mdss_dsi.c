@@ -1962,7 +1962,8 @@ error_no_mem:
 
 static int mdss_dsi_ctrl_remove(struct platform_device *pdev)
 {
-	struct msm_fb_data_type *mfd;
+	struct mdss_panel_info *pinfo;
+	bool idle;
 	struct mdss_dsi_ctrl_pdata *ctrl_pdata = platform_get_drvdata(pdev);
 	int i = 0;
 
@@ -1971,17 +1972,27 @@ static int mdss_dsi_ctrl_remove(struct platform_device *pdev)
 		return -ENODEV;
 	}
 
+	/* Only withdraw votes after the normal panel/clock off sequence.
+	 * Unbind is not a power transition. Never acquire a second set
+	 * of consumer handles here, or put a possibly enabled consumer.
+	 */
+	pinfo = &ctrl_pdata->panel_data.panel_info;
+	idle = mdss_panel_is_power_off(pinfo->panel_power_state) &&
+		!ctrl_pdata->off_clocks_released && !ctrl_pdata->core_power &&
+		!ctrl_pdata->bus_clk_cnt && !ctrl_pdata->link_clk_cnt &&
+		!pinfo->ulps_suspend_enabled;
+	if (!idle)
+		dev_warn(&pdev->dev, "DSI still powered at remove, retaining regulator votes\n");
+
 	for (i = DSI_MAX_PM - 1; i >= 0; i--) {
-		if (msm_dss_config_vreg(&pdev->dev,
+		if (idle)
+			msm_dss_config_vreg(&pdev->dev,
 				ctrl_pdata->power_data[i].vreg_config,
-				ctrl_pdata->power_data[i].num_vreg, 1) < 0)
-			pr_err("%s: failed to de-init vregs for %s\n",
-				__func__, __mdss_dsi_pm_name(i));
+				ctrl_pdata->power_data[i].num_vreg, 0);
 		mdss_dsi_put_dt_vreg_data(&pdev->dev,
 			&ctrl_pdata->power_data[i]);
 	}
 
-	mfd = platform_get_drvdata(pdev);
 	msm_dss_iounmap(&ctrl_pdata->mmss_misc_io);
 	msm_dss_iounmap(&ctrl_pdata->phy_io);
 	msm_dss_iounmap(&ctrl_pdata->ctrl_io);
