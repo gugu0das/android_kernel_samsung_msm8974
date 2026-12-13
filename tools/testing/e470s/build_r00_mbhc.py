@@ -22,7 +22,8 @@ def build_overlay(build, output, taiko=False):
         objs, unresolved, defined = [], set(), set()
         sources = ['sound/soc/msm/msm8974.c', 'sound/soc/codecs/wcd9xxx-mbhc.c']
         if taiko:
-            sources.append('sound/soc/codecs/wcd9320.c')
+            sources.extend(('sound/soc/codecs/wcd9320.c',
+                            'sound/soc/codecs/wcd9xxx-resmgr.c'))
         for name in sources:
             rel = Path(name)
             target = Path(tmp)/(rel.stem+'.o')
@@ -51,6 +52,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('build', type=Path)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--taiko', action='store_true', help='include the codec SSR callback')
+    parser.add_argument('--taiko', action='store_true',
+                        help='include the codec SSR callback and resource manager')
     args = parser.parse_args()
     build_overlay(args.build.resolve(), args.output, args.taiko)
