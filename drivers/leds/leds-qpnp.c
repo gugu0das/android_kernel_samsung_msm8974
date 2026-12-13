@@ -573,6 +573,7 @@ qpnp_led_masked_write(struct qpnp_led_data *led, u16 addr, u8 mask, u8 val)
 	if (rc) {
 		dev_err(&led->spmi_dev->dev,
 			"Unable to read from addr=%x, rc(%d)\n", addr, rc);
+		return rc;
 	}
 
 	reg &= ~mask;
@@ -2964,10 +2965,8 @@ static int qpnp_rgb_init(struct qpnp_led_data *led)
 		return rc;
 	}
 	/* Initialize led for use in auto trickle charging mode */
-	rc = qpnp_led_masked_write(led, RGB_LED_ATC_CTL(led->base),
+	return qpnp_led_masked_write(led, RGB_LED_ATC_CTL(led->base),
 		led->rgb_cfg->enable, led->rgb_cfg->enable);
-
-	return 0;
 }
 
 static int qpnp_mpp_init(struct qpnp_led_data *led)
@@ -3139,6 +3138,7 @@ static int qpnp_get_config_wled(struct qpnp_led_data *led,
 	if (rc) {
 		dev_err(&led->spmi_dev->dev,
 			"Unable to read pmic ver, rc(%d)\n", rc);
+		return rc;
 	}
 
 	led->wled_cfg->num_strings = WLED_DEFAULT_STRINGS;
