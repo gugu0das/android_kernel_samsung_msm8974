@@ -227,7 +227,7 @@ class Probe(Clocks):
         self.u.mem_write(dest, self.message_in[src-0x10000:src-0x10000+n])
         return 0
 
-    def user_cases(self):
+    def user_cases(self, c6=False):
         def message(data, fail=False):
             # Real ARM /dev/kmsg writev and priority parser. User copy
             # and console output stay entirely in this emulated process.
@@ -295,11 +295,15 @@ class Probe(Clocks):
                 assert self.marks() == before
         raw = bytes(self.u.mem_read(RING+8, self.word(RING+4)))
         tag = b'E470D1 3.10.84-e470s-dsi-boot6 id=00000005 I20C5_BUILD rc=0\n'
+        if c6:
+            tag = tag.replace(b'C5_BUILD', b'C6_BUILD')
         log = tag+raw+b'\nsbl1_ddr_init\n'+tag+raw
-        lines = list(decode(log, first=True, c5=True))
+        lines = list(decode(log, first=True, c5=not c6, c6=c6))
         assert sum('U5_MOUNT_OUT' in x and not x.startswith('Last') for x in lines) == 1
-        skipped = list(decode(log.replace(b"C5_BUILD", b"C4_BUILD", 1), first=True, c5=True))
-        assert len(skipped) == 1 and skipped[0].startswith("No I20C5_BUILD")
+        bad = (log.replace(b'C6_BUILD', b'C5_BUILD', 1) if c6 else
+               log.replace(b'C5_BUILD', b'C4_BUILD', 1))
+        skipped = list(decode(bad, first=True, c5=not c6, c6=c6))
+        assert len(skipped) == 1 and skipped[0].startswith('No I20C%d_BUILD' % (6 if c6 else 5))
 
 
 def main():
@@ -319,7 +323,11 @@ def main():
     assert b'<6>'+TOKENS[0][0] in fs['init.rc'][1]
     assert rc.index(TOKENS[1][0]) < rc.index(b'mount_all fstab.qcom') < rc.index(TOKENS[2][0])
     loads = userspace(body)
-    print('C4/C5/3.4 init', BODY_HASH, 'PT_LOADs', loads, 'SVC 256')
+    image = (args.build/'arch/arm/boot/Image').read_bytes()
+    assert parts(trial)[0] == (args.build/'arch/arm/boot/zImage').read_bytes()
+    c6 = b'I20C6_BUILD' in image
+    assert c6 != (b'I20C5_BUILD' in image)
+    print('C5/C6/3.4 init' if c6 else 'C4/C5/3.4 init', BODY_HASH, 'PT_LOADs', loads, 'SVC 256')
     a = Probe(args.build)
     trees = release_dtbs(trial)
     assert trees == release_dtbs(old)
@@ -327,7 +335,7 @@ def main():
     for chip, rev in sorted(trees):
         a.exec_cases()
         a.elf_cases(body, loads)
-        a.user_cases()
+        a.user_cases(c6)
         print('PASS %08x r%02d shared ARM exec boundaries, PT_LOAD, PID 1, first session' % (chip, rev))
 
 

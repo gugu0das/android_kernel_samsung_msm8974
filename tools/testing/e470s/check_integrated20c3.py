@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reopen the INT20-C3, --c4 or --c5 boot file and cross-check its ARM payload with the build and BOOT10 kit."""
+"""Reopen the INT20-C3, --c4, --c5 or --c6 boot file and cross-check its ARM payload with the build and BOOT10 kit."""
 import argparse
 from hashlib import sha256
 from pathlib import Path
@@ -17,10 +17,11 @@ def digest(data):
 
 
 def verify(args):
-    version = 5 if args.c5 else 4 if args.c4 else 3
+    version = 6 if args.c6 else 5 if args.c5 else 4 if args.c4 else 3
     previous_digest = {3: '16f6a75722a8ba3f79b9dbc3218594cb7b5e4b47511492d4c18b51668bc39253',
                        4: 'adc7d82bc30ce07dc7cdb4c4d16465c7d06f4a58465a0e085782838a55b68fb0',
-                       5: '17cbbd81c6b1005d35dfa1f0b1dbbcb02573478f9873aadc054467843915b86e'}
+                       5: '17cbbd81c6b1005d35dfa1f0b1dbbcb02573478f9873aadc054467843915b86e',
+                       6: 'd7f61787246c9db06f8eebef0b2ac2006b49a3e0b2e919aa2e2f4657877c78a5'}
     data = args.trial.read_bytes()
     rollback = args.rollback.read_bytes()
     assert digest(rollback) == 'c033d6cfdcf75597ec8f4be83e49949d3116012af12fd7aacd200c175821115f'
@@ -79,7 +80,7 @@ def verify(args):
     assert z == (boot/'zImage').read_bytes()
     image = arm.inflate(z, True)
     assert image == (boot/'Image').read_bytes()
-    for i in range(1, 6):
+    for i in range(1, 7):
         assert (f'I20C{i}_BUILD'.encode() in image) == (i == version)
     assert image == (args.build.parent/f'from-c{version}.elf.bin').read_bytes()
     markers = (b'X3_QUEUE_ERR', b'X3_PRE_LOCK', b'X3_MATCH', b'X3_REFS_LEFT', b'X3_WRITTEN',
@@ -88,10 +89,14 @@ def verify(args):
     if version >= 4:
         markers += (b'V4_SET_HZ', b'V4_OLD_HZ', b'V4_NEW_HZ', b'V4_PARENT_RET',
                     b'V4_RPM_ID', b'V4_A_RET', b'V4_S_RET')
-    if version == 5:
+    if version >= 5:
         markers += (b'E5_OPEN_RET', b'E5_EXEC_IN', b'E5_MAP_OK', b'E5_REGS', b'E5_ELF_RET',
                     b'E5_HANDLER_RET', b'INIT_EXEC', b'E5_INIT_OUT', b'U5_TID', b'U5_KMSG',
                     b'U5_EARLY', b'U5_MOUNT_IN', b'U5_MOUNT_OUT', b'PID1_MOUNT')
+    if version == 6:
+        markers += (b'S6_SCHED_IN', b'S6_SAME', b'S6_INACTIVE', b'S6_STOP_IN', b'S6_WORK_OUT',
+                    b'S6_STOP_RET', b'S6_SCHED_OUT', b'S6_MM_IN', b'S6_ALLOC_RET',
+                    b'S6_STACK_IN', b'S6_STACK_RET', b'E5_MM_RET', b'S6_LOG_LOST')
     for marker in markers:
         assert marker in image
     assert zlib.decompress(image.split(b'IKCFG_ST', 1)[1], 31) == (args.build/'.config').read_bytes()
@@ -118,6 +123,7 @@ if __name__ == '__main__':
     for key in ('build', 'trial', 'rollback', 'kit', 'int20', 'rd1'):
         parser.add_argument(key, type=Path)
     group = parser.add_mutually_exclusive_group()
+    group.add_argument('--c6', action='store_true', help='verify C6 with C5 as its reference')
     group.add_argument('--c5', action='store_true', help='verify C5 with C4 as its reference')
     group.add_argument('--c4', action='store_true', help='verify C4 with C3 as its reference')
     parser.add_argument('--enter', action='store_true', help='emulate ARM decompression and handoff')

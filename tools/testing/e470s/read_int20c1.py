@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Report late handoff milestones in INT20-C1, --c2, --c3, --c4 or --c5 sessions of a paired LogKit TAR."""
+"""Report late handoff milestones in INT20-C1, --c2, --c3, --c4, --c5 or --c6 sessions of a paired LogKit TAR."""
 import argparse
 from pathlib import Path
 
 from read_boot6 import MARK, SLOT, load
 
 
-def decode(data, *, c2=False, c3=False, c4=False, c5=False, first=False):
-    if sum((c2, c3, c4, c5)) > 1:
+def decode(data, *, c2=False, c3=False, c4=False, c5=False, c6=False, first=False):
+    if sum((c2, c3, c4, c5, c6)) > 1:
         raise ValueError('select a single build')
-    version = 5 if c5 else 4 if c4 else 3 if c3 else 2 if c2 else 1
+    version = 6 if c6 else 5 if c5 else 4 if c4 else 3 if c3 else 2 if c2 else 1
     tag = ('I20C%d_BUILD' % version).encode()
+    builds = {('I20C%d_BUILD' % i).encode() for i in range(1, 7)}
     started = seen_build = False
     ids = {'M2_QUEUE', 'M2_MATCH', 'M2_ORPHAN', 'M2_ACK_LOCK',
            'M2_ACK_WAIT', 'M2_WOKE', 'M2_NO_ENTRY', 'X3_QUEUE', 'X3_RX',
@@ -28,7 +29,7 @@ def decode(data, *, c2=False, c3=False, c4=False, c5=False, first=False):
             if current:
                 break
             started = True
-        if first and mark and mark[2] in (b'I20C1_BUILD', b'I20C2_BUILD', b'I20C3_BUILD', b'I20C4_BUILD', b'I20C5_BUILD'):
+        if first and mark and mark[2] in builds:
             if seen_build:
                 break
             started = seen_build = True
@@ -71,6 +72,12 @@ def decode(data, *, c2=False, c3=False, c4=False, c5=False, first=False):
             elif key in ('X3_A_REQ', 'X3_S_REQ'):
                 field = 'requested_value'
                 value &= 0xffffffff
+            elif key in ('S6_SCHED_IN', 'S6_SCHED_OUT', 'S6_WORK_OUT'):
+                field = 'observed_cpu'
+            elif key in ('S6_STOP_IN', 'S6_SAME', 'S6_INACTIVE'):
+                field = 'selected_cpu'
+            elif key == 'S6_LOG_LOST':
+                field = 'lost_samples'
             elif key in ('E5_MAP_IN', 'E5_MAP_OK'):
                 field = 'phdr_index'
             elif key == 'E5_PHNUM':
@@ -78,7 +85,7 @@ def decode(data, *, c2=False, c3=False, c4=False, c5=False, first=False):
             elif key == 'E5_READ_RET' and value >= 0:
                 field = 'bytes'
             last = '%d %s %s=%d' % (pos, key, field, value)
-            if key.startswith(('E5_', 'U5_', 'I20C5_', 'PID1_MOUNT', 'CALLS_OUT',
+            if key.startswith(('S6_', 'I20C6_', 'E5_', 'U5_', 'I20C5_', 'PID1_MOUNT', 'CALLS_OUT',
                                'BASIC_OUT', 'P7_SYNC_DONE', 'C20_', 'M2_', 'X3_',
                                'I20C1_', 'I20C2_', 'I20C3_', 'I20C4_', 'V4_',
                                'P7_DONE', 'P7_S1_VOTE_RET', 'INIT_', 'MOUNT_',
@@ -102,10 +109,11 @@ if __name__ == '__main__':
     parser.add_argument('capture', type=Path)
     parser.add_argument('--first', action='store_true', help='stop at the next loader, even if the first build differs')
     group = parser.add_mutually_exclusive_group()
+    group.add_argument('--c6', action='store_true', help='only INT20-C6 sessions')
     group.add_argument('--c5', action='store_true', help='only INT20-C5 sessions')
     group.add_argument('--c4', action='store_true', help='only INT20-C4 sessions')
     group.add_argument('--c3', action='store_true', help='only INT20-C3 sessions')
     group.add_argument('--c2', action='store_true', help='only INT20-C2 sessions')
     args = parser.parse_args()
-    for event in decode(load(args.capture), c2=args.c2, c3=args.c3, c4=args.c4, c5=args.c5, first=args.first):
+    for event in decode(load(args.capture), c2=args.c2, c3=args.c3, c4=args.c4, c5=args.c5, c6=args.c6, first=args.first):
         print(event)
