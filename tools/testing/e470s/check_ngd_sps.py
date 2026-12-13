@@ -150,7 +150,7 @@ class Paths(Startup):
     def event(self, handle, event, *_):
         kind = self.word(event)
         if not kind:
-            self.bound_events[handle].clear()
+            # sps_bam_pipe_reg_event updates only selected options.
             return 0
         assert kind in (16, 32) and self.word(event+16) == CTRL
         if self.live[handle] == RX and self.fail_at('error' if kind == 16 else 'eot'):
