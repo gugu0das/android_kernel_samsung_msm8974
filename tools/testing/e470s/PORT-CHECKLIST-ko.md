@@ -1,8 +1,61 @@
-# SHV-E470S · MagMa 3.10 포팅 점검표 08
+# SHV-E470S · MagMa 3.10 포팅 점검표 10
 
-2026년 12월 13일 KST · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
+2026년 12월 13일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
-**이번 결과** — r00 이어잭 초기화를 재시도할 때 기본 보정표를 중복 할당하는 문제를 수정했다. 수정 후 ARM 모의시험 348건과 커널·모듈·DTB 빌드가 통과했다. 새 BOOT10 실기기 로그는 확인되지 않았다. 검은 화면 및 부팅 정지와의 연관성은 미확인이다.
+**09·10차 결과** — ADSP 알림 등록·해제와 오디오 GPIO 오류 복구를 수정했다. 10차에는 조합당 ADSP 10개와 GPIO 15개 시나리오를 확인했다. 네 조합 100개와 보정표·SLIMbus·코덱 재시작 회귀 348개가 통과했다. 같은 경로를 여러 빌드에서 반복한 결과는 한 번만 셌다. 신규 BOOT10 실기기 로그는 없었다. 이 오류가 검은 화면이나 S1 인계 중단을 일으켰다는 근거는 확보되지 않았다.
+
+## 10 · 오디오 GPIO 소유권과 AUXPCM 재시도
+
+**수정 전** — 09차 `6f05150d0ab`의 ARM 코드를 대조했다. 두 보드 모두 MCLK는 GPIO15, 주 AUXPCM은 65~68, 보조 AUXPCM은 79~82다. US/EURO 전환용 핀은 DT에 없다. 삼성 3.4 `5cc10ab0`과 LG 계열 3.10 `e67186c69ef`의 `sound/soc/msm/msm8974.c`에도 AUXPCM 요청 실패 시 같은 핀을 반복 해제하는 루프가 있다.
+
+- `msm8974_asoc_machine_probe()`에서 GPIO15 요청이 `-EBUSY`로 끝나도 해제 함수가 호출됐다. 공급자 준비 지연은 `-ENODEV`로 바뀌었다. 제거 때는 존재하지 않는 US/EURO 핀 번호가 전달됐다. `drivers/gpio/gpiolib.c`의 `gpiod_free()`는 요청 비트만 확인하므로 요청에 실패한 쪽에서 해제를 호출하면 다른 사용자의 핀까지 풀릴 수 있다. 모의시험에서는 해제 함수에 전달한 번호까지만 관측했다.
+- `msm_aux_pcm_get_gpios()`는 실패한 핀을 반복 해제하고 앞서 확보한 핀을 남겼다. 네 번째 핀 실패 시 같은 핀에 해제 요청 4회, 앞의 3개에는 0회였다. 두 포트 모두 실패한 시작 요청이 사용자 수에 남았다. `sound/soc/soc-pcm.c`의 `machine_err` 경로는 시작에 실패한 보드의 종료 함수를 호출하지 않는다. 바로 재시도하면 GPIO 요청 없이 성공을 반환했다.
+- 수정 `46b6e9913b4`는 MCLK를 얻지 못했을 때 GPIO 해제를 건너뛰며 `-EPROBE_DEFER`를 유지한다. 제거 때 없는 핀을 해제하지 않는다. `9d86536644d`는 각 AUXPCM 포트에서 첫 요청과 마지막 종료를 같은 뮤텍스로 직렬화한다. 성공한 사용자만 세고, 실패한 경우 앞서 얻은 핀만 역순으로 반납하며 공급자의 오류를 전달한다. 핀 배치·주파수·MUX 설정값과 기존 설정 순서는 유지했다.
+- 시험 `1be4ac8548d`는 실제 ARM 보드 probe, `msm8974_dtparse_auxpcm()`, 두 포트의 startup/shutdown을 실행한다. 조합마다 MCLK 충돌·지연·카드 오류·선택 핀 부재 4개, 각 핀 실패와 재시도 8개, MUX 누락 후 복구 2개, 두 포트 독립 사용 1개를 확인했다. 첫 사용자와 마지막 종료에서만 GPIO 요청과 해제가 발생했다. 잠금 범위는 호출 시점에 확인했다. 동시 실행 스케줄링과 물리 MUX 전환은 모의하지 않았다.
+
+## 09 · ADSP 알림 등록, 종료와 재연결
+
+**수정 전** — 08차 `2257958fcad`에서 `subsys_notif_add_subsys()` 할당 실패가 반환한 오류 포인터가 수신 목록으로 전달되는 것을 SRCU 진입 직전에 차단해 확인했다. 잘못된 수신 목록을 읽거나 쓰기 전에 시험을 멈췄다. 삼성 3.4 `5cc10ab0`의 `arch/arm/mach-msm/subsystem_notif.c`와 3.10 `drivers/soc/qcom/subsystem_notif.c`는 모두 이 반환값에서 NULL만 확인했다. 오디오 보드도 오류 포인터를 성공으로 처리했다. `kernel/notifier.c`의 일반 등록 함수는 중복을 검사하지 않는다. 정상 종료 뒤에도 콜백이 호출됐고, 재등록 뒤 같은 블록이 자신을 가리켰다. 순환이 생긴 목록은 순회하지 않았다.
+
+- `0a4d22595d2`는 공유 Qualcomm 알림 등록 경로에서 새 서브시스템 생성 오류를 그대로 돌려준다. 기존 할당 실패 코드 `-EINVAL`은 유지했다. `81eca5d0c23`은 오디오 보드의 오류 전달을 고치고 카드 제거·다른 DAI 실패·등록 후 probe 실패 시 등록했던 리스너와 카드·클럭 참조를 정리한다. 다른 DAI에서 실패해 ASoC가 직접 정리한 카드는 중복 해제하지 않는다.
+- 시험 `6f05150d0ab`은 조합별 등록 실패 4종, 정상 등록부터 중복 호출·재시작·종료·재등록까지 1개, 후속 실패 5종을 확인한다. 할당 실패는 08차에서 공급자 경계까지, 수정본에서 보드 호출과 재시도까지 실행했다. `-EPROBE_DEFER`, NULL 및 SRCU의 `-ENOMEM`은 주입한 값이다. 실제 SRCU 등록 함수에서 자연적으로 이 오류들이 발생했다고 해석하지 않는다.
+- 후속 실패는 다른 DAI, 주·보조 AUXPCM 파싱, 선택 앰프 요청, MUX 속성 읽기다. 앰프는 두 보드에 없는 선택 핀을 가정한 분기다. 보드 및 알림 코드와 SRCU 목록 삽입·삭제·호출은 ARM으로 실행했다. 물리 IRQ·GPIO·클럭·ADC·메모리 할당기·ASoC 등록 경계·SRCU 대기 시간은 모의했다. 새 빌드의 실기기 부팅과 오디오 동작은 미확인이다.
+
+### 09·10차 재현과 빌드
+
+08차·09차·10차 소스는 각각 `2257958fcad`, `6f05150d0ab`, `1be4ac8548d`를 사용한다. 각 버전의 소스 루트는 $ROOTS/08, $ROOTS/09, $ROOTS/10으로 두고 10차 빌드 스크립트를 사용한다. BOOT10 빌드와 이미지 해시는 아래 표에 있다. 명령은 10차 `tools/testing/e470s`에서 실행한다. Python의 Unicorn 모듈과 ARM EABI GCC 4.8 도구가 필요하다.
+
+```sh
+for version in 08 09 10; do
+    python3 -B - "$ROOTS/$version" "$BUILD10" "$TMPDIR/adsp-$version.elf" <<'PY'
+from pathlib import Path
+import sys
+import build_r00_mbhc as helper
+helper.ROOT, build, out = (Path(p).resolve() for p in sys.argv[1:])
+helper.build_overlay(build, out, taiko=True, adsp=True)
+PY
+done
+python3 -B check_taiko_adsp.py "$BUILD10" "$IMG10" "$TMPDIR/adsp-09.elf" --before "$TMPDIR/adsp-08.elf"
+python3 -B check_taiko_adsp.py "$BUILD10" "$IMG10" "$TMPDIR/adsp-10.elf" --before "$TMPDIR/adsp-08.elf"
+python3 -B check_taiko_pins.py "$BUILD10" "$IMG10" "$TMPDIR/adsp-10.elf" --before "$TMPDIR/adsp-09.elf"
+python3 -B build_r00_mbhc.py "$BUILD10" "$TMPDIR/taiko-10.elf" --taiko
+for test in calibration channels reset; do
+    python3 -B "check_taiko_$test.py" "$BUILD10" "$IMG10" "$TMPDIR/taiko-10.elf"
+done
+```
+
+`jactivelteskt_defconfig`로 생성한 .config는 BOOT10의 .config와 일치하고 `CONFIG_MSM_SUBSYSTEM_RESTART`, `CONFIG_SND_SOC_MSM8974`, `CONFIG_GPIOLIB`, `CONFIG_GPIO_MSM_V3`가 켜져 있다. 두 단계에서 ARM 커널과 모듈 17개, r00·r03 DTB를 빌드했다. 최종 두 DTB는 08차와 바이트 단위로 동일하고 네 칩·보드 선택에서 BOOT10의 오디오 속성을 유지했다. BOOT10·RD1·3.4 원복본을 유지했다. 새 부팅 이미지는 만들지 않았다.
+
+검증에 사용한 최초 ELF는 아래 해시로 식별한다. 08·09·10차 소스를 Git에서 각각 별도 경로로 꺼내 위 명령을 다시 실행했다. ADSP ELF에는 소스 절대 경로가 포함되어 해시가 달라졌다. 경로를 통일한 9자 이상 문자열 목록과 ARM 코드 심볼 위치·크기, 회귀 결과를 대조해 모두 일치함을 확인했다. 커널의 기존 `return_address.c` 언와인드 경고는 유지됐다.
+
+| 파일 | SHA-256 |
+|---|---|
+| 08 ADSP 비교 ELF | `3dc39304737e7509c381185fc095829c6a1d79c02fabd61e6cebd106e788dfd7` |
+| 09 ADSP 비교 ELF | `b5a1f2fc2f4dc585f9c3b1488eaa3440bbf8383e9118e15a5525688e5c480d63` |
+| 10 ADSP 비교 ELF | `939daf7c527df5ace63bd517ca14ce03c75a302ae062d0c5b455d445233a1ea8` |
+| 10 Taiko 비교 ELF | `93982af9b3773a33b93aeb13e421c2731f747c5510faebf12d9f22af345d34b0` |
+| 09 ARM vmlinux | `e1cce046aa74b2a33a9b3a1c4b94d7e745285e8a1f6e3928d1748b6607f4da07` |
+| 10 ARM vmlinux | `f20cda91f4cfdbd1cb7015fe84f3198bdd37bc3b194f9abc85387ec18ee275c4` |
 
 ## 08 · Taiko 기본 보정표의 소유권
 
@@ -237,6 +290,8 @@
 | 06 오디오 채널 매핑 | `e470s/local-3.10-r00-buttons` · `7dbf60b7ee6`, `1032b602bf2` · 회귀 `38ed6db4d72` | SLIMbus 참조와 공유 버퍼 정리. 배포 이미지 없음 |
 | 07 MCLK | `e470s/local-3.10-r00-buttons` · `06c9cc0fe61` · 회귀 `f82c8d5cbd2` | 보드와 MBHC의 클럭 획득 오류 전달, 사용 요청과 반납 균형. 배포 이미지 없음 |
 | 08 보정표 | `e470s/3.10-magma-jactive` · `2a118cabcd4` · 회귀 `9cbc01d77d1` | 보드 기본 보정표 재사용. 배포 이미지 없음 |
+| 09 ADSP | `0a4d22595d2` · `81eca5d0c23` · 시험 `6f05150d0ab` | 공급자 오류 전달, 카드 해제·재등록 |
+| 10 오디오 GPIO | `46b6e9913b4` · `9d86536644d` · 시험 `1be4ac8548d` | MCLK 및 AUXPCM 소유권, 요청 실패 후 재시도 |
 
 ## 기능별 진척
 
@@ -247,6 +302,8 @@
 | zImage 진입, 초기 MMU, 보존 로그 | 수정·회귀 통과 | `a449831ceec`, `4d558ae2613`, `00c9b49fa38`, `b973db6fce5` · 네 DT 선택과 ARM 진입, 로그 경계 | BOOT10 현장 표식은 실기기 필요 |
 | PMIC 핀, USB 전원 참조, 오디오 MCLK | 수정·회귀 통과 | `453878a61d3`, `4ad8975991d`, `5bc15fee3f9`, `c7c25bf442e`, `ec8fe4553b6` · MPP1/5, MVS1, GPIO15와 공급자 | USB 호스트·오디오 전기 동작은 실기기 필요 |
 | Taiko MCLK 요청·반납 | 수정·회귀 통과 · 일부 보류 | `06c9cc0fe61`, `f82c8d5cbd2` · 조회·켜기 실패, 재시도와 정상 종료 | 실제 RPM과 오디오, 사용 중 제거 및 임피던스 실패의 동적 검증 |
+| ADSP 알림 | 수정 · ARM 회귀 통과 | `0a4d22595d2`, `81eca5d0c23`, `6f05150d0ab` · 생성 오류, 해제와 재등록 | 실제 ADSP 재시작, 병행 콜백 대기 미확인 |
+| 오디오 GPIO | 수정 · ARM 회귀 통과 | `46b6e9913b4`, `9d86536644d`, `1be4ac8548d` · GPIO15, 주·보조 AUXPCM 양쪽의 실패 복귀 | 실제 음성 경로·핀 전기 상태·동시 실행은 미확인 |
 | 이어잭 보정표 수명 | 수정 · ARM 회귀 통과 | `2a118cabcd4`, `9cbc01d77d1` · 중복 할당 제거, 값 보존 | 물리 버튼·ADC 실측 미확인 |
 | S1 AO 전원 인계 | 확인 · 실기기 필요 | `40aa367b964`, `10f2da9b044` · BOOT9 한 구간에서 ACK 및 S1 disable 반환 뒤 `P7_S1_VOTE_IN`까지 기록. `3411a23c853`, `b973db6fce5` · 후속 진단과 ARM 모의 | 후속 전압 요청 여부·반환, `-362`와 `+363` 미확인. 패닉·자동 리셋·물리 전압 강하를 확정할 수 없음 |
 | RD1, init, 파일시스템 | 확인 · 실기기 필요 | `334bc2ddef7`, `faaf8056d31`, `3411a23c853` · 램디스크 출처, init 표식과 해시 | 실제 PID 1, 마운트, Android 부팅 완료 미확인. 과거 TWRP의 I/O 오류는 별개 |
@@ -254,7 +311,7 @@
 | 터치, USB ACM, 외장 SD, NFC | 확인 | `2b6dda55911`, `2116455fbac`, `768fc8754ae`, `227db3c2170`, `efea6c44922` · 배선 또는 드라이버 경로 | 멀티터치, USB 열거, 카드 감지, NFC 태그는 실기기 필요 |
 | 배터리와 충전 상태 | 확인 · 일부 미검토 | `91036a32f9c`, `81ede049a1a`, `a676f75c7ae` · MAX17048과 MAX77803 읽기 | 온도·충전 제어 통합 미확인. 입력 제한값으로 방전량을 계산하지 않음 |
 | ICE4와 SDCC2 가상 감지 | 수정·회귀 통과 | `9370bbb06dd`, `5520b73515a`, `346607768da`, `a2f3292a5f0` · 공급자, 호스트, 감지 순서·실패 정리 | 물리 WLAN_EN과 SDIO 열거는 실기기 필요 |
-| Wi-Fi 전용 가지 | 수정·회귀 통과 · 일부 보류 | `ab234f463a7`, `ee23786cd9c` · 보드 콜백과 START 실패 전달, 정상 반복·재시도 | STOP은 `-EOPNOTSUPP` 유지. 실제 펌웨어, 재기동과 무선 연결은 실기기 필요 |
+| Wi-Fi 선택 기능 | 수정·회귀 통과 · 일부 보류 | `ab234f463a7`, `ee23786cd9c` · 보드 콜백과 START 실패 전달, 정상 반복·재시도 | STOP은 `-EOPNOTSUPP` 유지. 실제 펌웨어, 재기동과 무선 연결은 실기기 필요 |
 | Bluetooth UART8 | 확인 · 후속 보류 | `2f15dc961be`, `9d12db0ab88` · ttyHS0와 UART8 경로 | 별도 PM 작업은 미커밋·검증 미완료 상태로 보존. 이번 회차 재실행 없음 |
 | r03 유선 헤드셋 | 수정·회귀 통과 | `98377a8b49d`, `18f67aa3c31`, `5ca450e65c4` · 외부 sec_jack 경로, 1만 입력, 21개 초기화 실패 단계, ADC 경계·절전 복귀 | sec_jack은 연결 전에도 등록됨. 음성·마이크와 실제 버튼은 실기기 필요 |
 | r00 유선 헤드셋 | BOOT10 결함 → 실험 가지 수정·회귀 통과 | `66206761281`, `3411a23c853`에서 FSA8038과 키 누락 확인. `d9535645aae`, `5ca450e65c4`에서 키 연결과 중복 설정 검증. `9486c1ef4ad`, `89103d0a915`에서 분리·재연결 회귀 통과 | 실제 보정표 선택과 62mV 경계는 실기기 필요 |
@@ -322,4 +379,4 @@ E470S_ARM_HEADSET=1 python3 -B check_r03_headset.py
 | 08 ARM 회귀 ELF | `a92601f54626793dbcdc274ab1144023875565c6d59f967a1c2de8120b2a3034` |
 | BOOT10 ZIP | `889282c479947ba8f84b98bc4c662ebb0e59661cd2c0b71f7b9975738c070044` |
 
-**다음 한 가지** — ADSP 알림 등록 오류와 재등록을 확인한다. `drivers/soc/qcom/subsystem_notif.c`는 실패 시 오류 포인터를 반환할 수 있고 `msm_audrx_init()`은 NULL만 검사한다. 두 보드에서 실패가 성공으로 전달되는지, 제거·재시도 때 알림과 MBHC 참조가 남는지 ARM으로 검증한 뒤 수정 여부를 결정한다. 새 BOOT10 로그가 있으면 실행 빌드와 S1 인계 판독을 우선한다.
+**다음 한 가지** — 09차에서 다룬 알림 리스너 등록과 별도로 `drivers/soc/qcom/subsystem_restart.c`의 `subsys_register()`가 직접 `subsys_notif_add_subsys()`를 호출한다. 반환값을 저장한 뒤 알림을 전달하기까지의 검사와 등록 실패 시 자원 정리를 확인한다. 10차 기준 네 DT의 활성 PIL 장치와 연결되는 경로만 선별하고, 실제 오류를 모의 재현한 뒤 수정 여부를 결정한다. 새 BOOT10 로그가 들어오면 실행 빌드 및 S1 인계 분석을 우선한다.
