@@ -33,6 +33,8 @@ class Startup(Restart):
 
     def stubs(self):
         super().stubs()
+        self.hook('of_machine_is_compatible', lambda name, *_:
+                  int(self.string(name) == 'samsung,jactivelteskt'))
         self.hook('subsys_notif_register_notifier', self.subscribe)
         for name in ('ipc_log_context_create', 'sysfs_create_file',
                      '__pm_runtime_use_autosuspend', 'pm_runtime_set_autosuspend_delay',
@@ -191,7 +193,8 @@ class Startup(Restart):
 
     def alloc(self, cache, flags, size, unused):
         if self.task == 'probe':
-            return {3032: CTRL, 128: WR}[size]
+            ctrl_bytes = 3040 if 'msm_slim_ngd_release' in self.sym else 3032
+            return {ctrl_bytes: CTRL, 128: WR}[size]
         return super().alloc(cache, flags, size, unused)
 
     def start_thread(self, fn, data, *args):

@@ -1094,6 +1094,76 @@ void msm_slim_sps_exit(struct msm_slim_ctrl *dev, bool dereg)
 	dev->port_nums = 0;
 }
 
+/*
+ * Final NGD detach only. Unlike an ADSP restart, no later capability
+ * message will reclaim these handles. A failed disconnect still owns
+ * its DMA buffers. Once disconnected, retry only the unfinished free.
+ */
+static int msm_slim_finish_msgq(struct msm_slim_ctrl *dev,
+		struct msm_slim_endp *ep, enum msm_slim_msgq *state)
+{
+	int ret;
+
+	if (*state >= MSM_MSGQ_ENABLED) {
+		if (!ep->sps)
+			return -EINVAL;
+		ret = sps_disconnect(ep->sps);
+		if (ret)
+			return ret;
+		*state = MSM_MSGQ_RESET;
+	}
+
+	return msm_slim_reclaim_msgq(dev, ep);
+}
+
+int msm_slim_ngd_release(struct msm_slim_ctrl *dev)
+{
+	int i, ret, tx_ret;
+
+	ret = msm_slim_finish_msgq(dev, &dev->rx_msgq, &dev->use_rx_msgqs);
+	tx_ret = msm_slim_finish_msgq(dev, &dev->tx_msgq, &dev->use_tx_msgqs);
+	if (ret || tx_ret)
+		return ret ? ret : tx_ret;
+
+	if (dev->pipes) {
+		/* Restart can clear port_nums without freeing the array. */
+		int count = msm_slim_data_port_assign(dev);
+
+		for (i = 0; i < count; i++) {
+			struct msm_slim_endp *ep = &dev->pipes[i];
+
+			if (ep->connected) {
+				ret = sps_disconnect(ep->sps);
+				if (ret)
+					return ret;
+				ep->connected = false;
+			}
+			if (!ep->sps)
+				continue;
+			ret = sps_free_endpoint(ep->sps);
+			if (ret)
+				return ret;
+			ep->sps = NULL;
+			if (ep->config.desc.base)
+				msm_slim_sps_mem_free(dev, &ep->config.desc);
+		}
+	}
+
+	/* This is the registration made by msm_slim_sps_init(), never
+	 * a borrowed handle looked up by physical address.
+	 */
+	if (dev->bam.hdl) {
+		ret = sps_deregister_bam_device(dev->bam.hdl);
+		if (ret)
+			return ret;
+		dev->bam.hdl = 0;
+	}
+	kfree(dev->pipes);
+	dev->pipes = NULL;
+	dev->port_nums = 0;
+	return 0;
+}
+
 /* Slimbus QMI Messaging */
 #define SLIMBUS_QMI_SELECT_INSTANCE_REQ_V01 0x0020
 #define SLIMBUS_QMI_SELECT_INSTANCE_RESP_V01 0x0020

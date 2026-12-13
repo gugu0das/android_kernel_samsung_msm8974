@@ -284,6 +284,7 @@ struct msm_slim_ctrl {
 	bool			sysfs_created;
 	bool			retry_msgq_disconnect;
 	void			*ipc_slimbus_log;
+	struct list_head	final_release;
 };
 
 struct msm_sat_chan {
@@ -392,6 +393,7 @@ int msm_slim_rx_msgq_get(struct msm_slim_ctrl *dev, u32 *data, int offset);
 int msm_slim_sps_init(struct msm_slim_ctrl *dev, struct resource *bam_mem,
 			u32 pipe_reg, bool remote);
 void msm_slim_sps_exit(struct msm_slim_ctrl *dev, bool dereg);
+int msm_slim_ngd_release(struct msm_slim_ctrl *dev);
 
 int msm_slim_connect_endp(struct msm_slim_ctrl *dev,
 				struct msm_slim_endp *endpoint,

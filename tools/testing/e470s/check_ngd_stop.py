@@ -49,6 +49,17 @@ class Receiver(Startup):
         self.hook('default_wake_function', self.wake_waiter)
         self.hook('ngd_slim_rx', self.parse)
         self.hook('msm_slim_rx_msgq_get', self.read_sps)
+        # This receiver fixture models SPS via read_sps and mode only.
+        # No SPS handle or BAM is allocated. check_ngd_release exercises
+        # the linked final cleanup with both endpoints and DMA ownership.
+        if 'msm_slim_ngd_release' in self.sym:
+            self.hook('msm_slim_ngd_release', self.release_model)
+
+    def release_model(self, ctrl, *_):
+        from check_ngd_sps import BAM, PIPES, RX as RX_EP, TX as TX_EP
+        assert ctrl == CTRL and self.deleted and self.irq_off and self.pm_off
+        assert not any(self.word(x) for x in (BAM, PIPES, RX_EP, TX_EP))
+        return 0
 
     def prepare_probe(self, props, dt):
         super().prepare_probe(props, dt)

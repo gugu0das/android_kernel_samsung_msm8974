@@ -1423,6 +1423,53 @@ static void ngd_slim_stop_workers(struct msm_slim_ctrl *dev)
 		pm_runtime_put_noidle(dev->dev);
 }
 
+/*
+ * The driver core ignores remove errors. Keep a failed SPS owner alive
+ * (including its DMA device and mappings) and drain it before the same
+ * platform device can bind again. Only the built-in JACTIVE driver uses
+ * this list. Device locking serializes probe/remove for a given device.
+ */
+static LIST_HEAD(ngd_retained);
+static DEFINE_MUTEX(ngd_retained_lock);
+
+static bool ngd_final_cleanup(void)
+{
+	return IS_BUILTIN(CONFIG_SLIMBUS_MSM_NGD) &&
+		of_machine_is_compatible("samsung,jactivelteskt");
+}
+
+static void ngd_free_controller(struct msm_slim_ctrl *dev)
+{
+	iounmap(dev->bam.base);
+	iounmap(dev->base);
+	kfree(dev->wr_comp);
+	kfree(dev);
+}
+
+static int ngd_retry_release(struct device *device)
+{
+	struct msm_slim_ctrl *dev;
+	int ret;
+
+	mutex_lock(&ngd_retained_lock);
+	list_for_each_entry(dev, &ngd_retained, final_release) {
+		if (dev->dev != device)
+			continue;
+		mutex_unlock(&ngd_retained_lock);
+		ret = msm_slim_ngd_release(dev);
+		if (ret)
+			return ret;
+		mutex_lock(&ngd_retained_lock);
+		list_del(&dev->final_release);
+		mutex_unlock(&ngd_retained_lock);
+		ngd_free_controller(dev);
+		put_device(device);
+		return 0;
+	}
+	mutex_unlock(&ngd_retained_lock);
+	return 0;
+}
+
 static int ngd_slim_probe(struct platform_device *pdev)
 {
 	struct msm_slim_ctrl *dev;
@@ -1433,6 +1480,12 @@ static int ngd_slim_probe(struct platform_device *pdev)
 	bool			rxreg_access = false;
 	bool			slim_mdm = false;
 	const char		*ext_modem_id = NULL;
+
+	if (ngd_final_cleanup()) {
+		ret = ngd_retry_release(&pdev->dev);
+		if (ret)
+			return ret;
+	}
 
 	slim_mem = platform_get_resource_byname(pdev, IORESOURCE_MEM,
 						"slimbus_physical");
@@ -1663,6 +1716,7 @@ err_ioremap_failed:
 static int ngd_slim_remove(struct platform_device *pdev)
 {
 	struct msm_slim_ctrl *dev = platform_get_drvdata(pdev);
+	int ret;
 
 	ngd_slim_stop_workers(dev);
 	if (dev->sysfs_created)
@@ -1670,10 +1724,19 @@ static int ngd_slim_remove(struct platform_device *pdev)
 				&dev_attr_debug_mask.attr);
 	free_irq(dev->irq, dev);
 	slim_del_controller(&dev->ctrl);
-	iounmap(dev->bam.base);
-	iounmap(dev->base);
-	kfree(dev->wr_comp);
-	kfree(dev);
+	if (ngd_final_cleanup()) {
+		ret = msm_slim_ngd_release(dev);
+		if (ret) {
+			get_device(dev->dev);
+			mutex_lock(&ngd_retained_lock);
+			list_add_tail(&dev->final_release, &ngd_retained);
+			mutex_unlock(&ngd_retained_lock);
+			dev_err(&pdev->dev, "NGD SPS cleanup deferred to rebind: %d\n",
+				ret);
+			return ret;
+		}
+	}
+	ngd_free_controller(dev);
 	return 0;
 }
 
