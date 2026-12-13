@@ -47,10 +47,6 @@ struct wcd9xxx_slim_sch {
 
 static struct wcd9xxx_slim_sch sh_ch;
 
-static int wcd9xxx_alloc_slim_sh_ch(struct wcd9xxx *wcd9xxx,
-				    u8 wcd9xxx_pgd_la, u32 cnt,
-				    struct wcd9xxx_ch *channels, u32 path);
-
 static int wcd9xxx_dealloc_slim_sh_ch(struct slim_device *slim,
 				      u32 cnt, struct wcd9xxx_ch *channels);
 
@@ -73,68 +69,80 @@ static int wcd9xxx_configure_ports(struct wcd9xxx *wcd9xxx)
 }
 
 
+/* Channel storage belongs to the codec. Only the handles are ours. */
+static int wcd9xxx_alloc_slim_sh_ch(struct wcd9xxx *wcd9xxx, u8 la, u32 count,
+				    struct wcd9xxx_ch *channels,
+				    enum slim_port_flow flow)
+{
+	u32 i;
+	int ret;
+
+	for (i = 0; i < count; i++) {
+		ret = slim_get_slaveport(la, channels[i].port,
+					 &channels[i].sph, flow);
+		if (ret < 0)
+			goto err;
+
+		ret = slim_query_ch(wcd9xxx->slim, channels[i].ch_num,
+				    &channels[i].ch_h);
+		if (ret < 0)
+			goto err;
+	}
+	return 0;
+
+err:
+	pr_err("%s: channel %u setup failed: %d\n", __func__,
+	       channels[i].ch_num, ret);
+	/* The failed query did not take a reference. Handle zero is valid. */
+	wcd9xxx_dealloc_slim_sh_ch(wcd9xxx->slim, i, channels);
+	return ret;
+}
+
 int wcd9xxx_init_slimslave(struct wcd9xxx *wcd9xxx, u8 wcd9xxx_pgd_la,
 			   unsigned int tx_num, unsigned int *tx_slot,
 			   unsigned int rx_num, unsigned int *rx_slot)
 {
-	int ret = 0;
-	int i;
+	unsigned int i;
+	int ret;
+
+	wcd9xxx->num_rx_port = 0;
+	wcd9xxx->num_tx_port = 0;
+	if ((rx_num && (!rx_slot || !wcd9xxx->rx_chs)) ||
+	    (tx_num && (!tx_slot || !wcd9xxx->tx_chs)))
+		return -EINVAL;
 
 	ret = wcd9xxx_configure_ports(wcd9xxx);
+	if (ret)
+		return ret;
+
+	/* Keep both sets of list nodes valid even on early failure. */
+	for (i = 0; i < rx_num; i++) {
+		wcd9xxx->rx_chs[i].ch_num = rx_slot[i];
+		INIT_LIST_HEAD(&wcd9xxx->rx_chs[i].list);
+	}
+	for (i = 0; i < tx_num; i++) {
+		wcd9xxx->tx_chs[i].ch_num = tx_slot[i];
+		INIT_LIST_HEAD(&wcd9xxx->tx_chs[i].list);
+	}
+
+	ret = wcd9xxx_alloc_slim_sh_ch(wcd9xxx, wcd9xxx_pgd_la, rx_num,
+				       wcd9xxx->rx_chs, SLIM_SINK);
+	if (ret)
+		return ret;
+
+	ret = wcd9xxx_alloc_slim_sh_ch(wcd9xxx, wcd9xxx_pgd_la, tx_num,
+				       wcd9xxx->tx_chs, SLIM_SRC);
 	if (ret) {
-		pr_err("%s: Failed to configure register address offset\n",
-		       __func__);
-		goto err;
+		wcd9xxx_dealloc_slim_sh_ch(wcd9xxx->slim, rx_num,
+					  wcd9xxx->rx_chs);
+		return ret;
 	}
 
-	if (wcd9xxx->rx_chs) {
-		wcd9xxx->num_rx_port = rx_num;
-		for (i = 0; i < rx_num; i++) {
-			wcd9xxx->rx_chs[i].ch_num = rx_slot[i];
-			INIT_LIST_HEAD(&wcd9xxx->rx_chs[i].list);
-		}
-		ret = wcd9xxx_alloc_slim_sh_ch(wcd9xxx, wcd9xxx_pgd_la,
-						wcd9xxx->num_rx_port,
-						wcd9xxx->rx_chs,
-						SLIM_SINK);
-		if (ret) {
-			pr_err("%s: Failed to alloc %d rx slimbus channels\n",
-				__func__, wcd9xxx->num_rx_port);
-			kfree(wcd9xxx->rx_chs);
-			wcd9xxx->rx_chs = NULL;
-			wcd9xxx->num_rx_port = 0;
-		}
-	} else {
-		pr_err("Not able to allocate memory for %d slimbus rx ports\n",
-			wcd9xxx->num_rx_port);
-	}
-
-	if (wcd9xxx->tx_chs) {
-		wcd9xxx->num_tx_port = tx_num;
-		for (i = 0; i < tx_num; i++) {
-			wcd9xxx->tx_chs[i].ch_num = tx_slot[i];
-			INIT_LIST_HEAD(&wcd9xxx->tx_chs[i].list);
-		}
-		ret = wcd9xxx_alloc_slim_sh_ch(wcd9xxx, wcd9xxx_pgd_la,
-						wcd9xxx->num_tx_port,
-						wcd9xxx->tx_chs,
-						SLIM_SRC);
-		if (ret) {
-			pr_err("%s: Failed to alloc %d tx slimbus channels\n",
-				__func__, wcd9xxx->num_tx_port);
-			kfree(wcd9xxx->tx_chs);
-			wcd9xxx->tx_chs = NULL;
-			wcd9xxx->num_tx_port = 0;
-		}
-	} else {
-		pr_err("Not able to allocate memory for %d slimbus tx ports\n",
-			wcd9xxx->num_tx_port);
-	}
+	wcd9xxx->num_rx_port = rx_num;
+	wcd9xxx->num_tx_port = tx_num;
 	mutex_init(&slim_tx_master.lock);
 	init_completion(&slim_tx_master.slim_s.sb_comp);
 	return 0;
-err:
-	return ret;
 }
 
 int wcd9xxx_deinit_slimslave(struct wcd9xxx *wcd9xxx)
@@ -154,46 +162,6 @@ int wcd9xxx_deinit_slimslave(struct wcd9xxx *wcd9xxx)
 	return 0;
 }
 
-
-static int wcd9xxx_alloc_slim_sh_ch(struct wcd9xxx *wcd9xxx,
-				    u8 wcd9xxx_pgd_la, u32 cnt,
-				    struct wcd9xxx_ch *channels, u32 path)
-{
-	int ret = 0;
-	u32 ch_idx ;
-
-	/* The slimbus channel allocation seem take longer time
-	 * so do the allocation up front to avoid delay in start of
-	 * playback
-	 */
-	pr_debug("%s: pgd_la[%d]\n", __func__, wcd9xxx_pgd_la);
-	for (ch_idx = 0; ch_idx < cnt; ch_idx++) {
-		ret = slim_get_slaveport(wcd9xxx_pgd_la,
-					channels[ch_idx].port,
-					&channels[ch_idx].sph, path);
-		pr_debug("%s: pgd_la[%d] channels[%d].port[%d]\n"
-			"channels[%d].sph[%d] path[%d]\n",
-			__func__, wcd9xxx_pgd_la, ch_idx,
-			channels[ch_idx].port,
-			ch_idx, channels[ch_idx].sph, path);
-		if (ret < 0) {
-			pr_err("%s: slave port failure id[%d] ret[%d]\n",
-				__func__, channels[ch_idx].ch_num, ret);
-			goto err;
-		}
-
-		ret = slim_query_ch(wcd9xxx->slim,
-				    channels[ch_idx].ch_num,
-				    &channels[ch_idx].ch_h);
-		if (ret < 0) {
-			pr_err("%s: slim_query_ch failed ch-num[%d] ret[%d]\n",
-				__func__, channels[ch_idx].ch_num, ret);
-			goto err;
-		}
-	}
-err:
-	return ret;
-}
 
 static int wcd9xxx_dealloc_slim_sh_ch(struct slim_device *slim,
 			u32 cnt, struct wcd9xxx_ch *channels)

@@ -4718,6 +4718,9 @@ static int taiko_set_channel_map(struct snd_soc_dai *dai,
 	struct wcd9xxx_codec_dai_data *dai_data = NULL;
 	struct taiko_priv *taiko = snd_soc_codec_get_drvdata(dai->codec);
 	struct wcd9xxx *core = dev_get_drvdata(dai->codec->dev->parent);
+	unsigned int i;
+	int ret;
+
 	if (!tx_slot || !rx_slot) {
 		pr_err("%s: Invalid tx_slot=%p, rx_slot=%p\n", __func__,
 			tx_slot, rx_slot);
@@ -4729,16 +4732,35 @@ static int taiko_set_channel_map(struct snd_soc_dai *dai,
 		 taiko->intf_type);
 
 	if (taiko->intf_type == WCD9XXX_INTERFACE_TYPE_SLIMBUS) {
-		wcd9xxx_init_slimslave(core, core->slim->laddr,
-					   tx_num, tx_slot, rx_num, rx_slot);
-		/*Reserve tx11 and tx12 for VI feedback path*/
-		dai_data = &taiko->dai[AIF4_VIFEED];
-		if (dai_data) {
-			list_add_tail(&core->tx_chs[TAIKO_TX11].list,
-			&dai_data->wcd9xxx_ch_list);
-			list_add_tail(&core->tx_chs[TAIKO_TX12].list,
-			&dai_data->wcd9xxx_ch_list);
+		if (tx_num <= TAIKO_TX12 || tx_num > TAIKO_TX_MAX ||
+		    !rx_num || rx_num > TAIKO_RX_MAX)
+			return -EINVAL;
+
+		/* Reuse an identical map without relinking VI. */
+		if (core->num_rx_port || core->num_tx_port) {
+			if (rx_num != core->num_rx_port ||
+			    tx_num != core->num_tx_port)
+				return -EBUSY;
+			for (i = 0; i < rx_num; i++)
+				if (core->rx_chs[i].ch_num != rx_slot[i])
+					return -EBUSY;
+			for (i = 0; i < tx_num; i++)
+				if (core->tx_chs[i].ch_num != tx_slot[i])
+					return -EBUSY;
+			return 0;
 		}
+
+		ret = wcd9xxx_init_slimslave(core, core->slim->laddr,
+					    tx_num, tx_slot, rx_num, rx_slot);
+		if (ret)
+			return ret;
+
+		/* Reserve TX11 and TX12 only after setup succeeds. */
+		dai_data = &taiko->dai[AIF4_VIFEED];
+		list_add_tail(&core->tx_chs[TAIKO_TX11].list,
+			      &dai_data->wcd9xxx_ch_list);
+		list_add_tail(&core->tx_chs[TAIKO_TX12].list,
+			      &dai_data->wcd9xxx_ch_list);
 	}
 	return 0;
 }
@@ -7535,10 +7557,11 @@ static int taiko_codec_probe(struct snd_soc_codec *codec)
 	snd_soc_add_codec_controls(codec, impedance_detect_controls,
 				   ARRAY_SIZE(impedance_detect_controls));
 
-	control->num_rx_port = TAIKO_RX_MAX;
+	/* Port counts describe acquired handles, not allocation capacity. */
+	control->num_rx_port = 0;
 	control->rx_chs = ptr;
 	memcpy(control->rx_chs, taiko_rx_chs, sizeof(taiko_rx_chs));
-	control->num_tx_port = TAIKO_TX_MAX;
+	control->num_tx_port = 0;
 	control->tx_chs = ptr + sizeof(taiko_rx_chs);
 	memcpy(control->tx_chs, taiko_tx_chs, sizeof(taiko_tx_chs));
 
@@ -7592,6 +7615,7 @@ err_init:
 static int taiko_codec_remove(struct snd_soc_codec *codec)
 {
 	struct taiko_priv *taiko = snd_soc_codec_get_drvdata(codec);
+	struct wcd9xxx *control = codec->control_data;
 
 	WCD9XXX_BG_CLK_LOCK(&taiko->resmgr);
 	atomic_set(&kp_taiko_priv, 0);
@@ -7607,6 +7631,13 @@ static int taiko_codec_remove(struct snd_soc_codec *codec)
 	taiko_cleanup_mbhc(taiko);
 	/* cleanup resmgr */
 	wcd9xxx_resmgr_deinit(&taiko->resmgr);
+
+	/* Parent removal may already have dropped the channel references. */
+	if (taiko->intf_type == WCD9XXX_INTERFACE_TYPE_SLIMBUS)
+		wcd9xxx_deinit_slimslave(control);
+	kfree(control->rx_chs);
+	control->rx_chs = NULL;
+	control->tx_chs = NULL;
 
 	taiko->spkdrv_reg = NULL;
 
