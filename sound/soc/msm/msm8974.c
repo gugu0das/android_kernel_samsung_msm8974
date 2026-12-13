@@ -3018,13 +3018,14 @@ static int msm8974_asoc_machine_probe(struct platform_device *pdev)
 			"Looking up %s property in node %s failed %d\n",
 			"qcom, cdc-mclk-gpios", pdev->dev.of_node->full_name,
 			pdata->mclk_gpio);
-		ret = -ENODEV;
-		goto err;
+		ret = pdata->mclk_gpio == -EPROBE_DEFER ?
+			-EPROBE_DEFER : -ENODEV;
+		goto err_data;
 	}
 
 	ret = msm8974_prepare_codec_mclk(card);
 	if (ret)
-		goto err;
+		goto err_data;
 
 	ret = of_property_read_string(pdev->dev.of_node,
 		"qcom,mbhc-audio-jack-type", &mbhc_audio_jack_type);
@@ -3213,6 +3214,7 @@ err:
 		gpio_free(pdata->us_euro_gpio);
 		pdata->us_euro_gpio = 0;
 	}
+err_data:
 	devm_kfree(&pdev->dev, pdata);
 	return ret;
 }
@@ -3233,8 +3235,10 @@ static int msm8974_asoc_machine_remove(struct platform_device *pdev)
 	if (gpio_is_valid(ext_ult_lo_amp_gpio))
 		gpio_free(ext_ult_lo_amp_gpio);
 
-	gpio_free(pdata->mclk_gpio);
-	gpio_free(pdata->us_euro_gpio);
+	if (pdata->mclk_gpio > 0)
+		gpio_free(pdata->mclk_gpio);
+	if (gpio_is_valid(pdata->us_euro_gpio))
+		gpio_free(pdata->us_euro_gpio);
 	if (gpio_is_valid(ext_spk_amp_gpio))
 		gpio_free(ext_spk_amp_gpio);
 
