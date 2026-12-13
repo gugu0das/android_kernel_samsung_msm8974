@@ -645,17 +645,29 @@ static int pil_mss_driver_probe(struct platform_device *pdev)
 	init_completion(&drv->stop_ack);
 
 #ifdef FEATURE_LGE_MODEM_DEBUG_INFO
-    modem_debug.modem_ssr_queue = alloc_workqueue("modem_ssr_queue", 0, 0);
-    if (!modem_debug.modem_ssr_queue) {
-        printk("could not create modem_ssr_queue\n");
-    }
+	modem_debug.modem_ssr_queue = alloc_workqueue("modem_ssr_queue", 0, 0);
+	if (!modem_debug.modem_ssr_queue) {
+		ret = -ENOMEM;
+		goto err_desc;
+	}
 
-    modem_debug.modem_ssr_event = 0;
-    modem_debug.modem_ssr_level = RESET_SOC;
-    INIT_WORK(&modem_debug.modem_ssr_report_work, modem_ssr_report_work_fn);
+	modem_debug.modem_ssr_event = 0;
+	modem_debug.modem_ssr_level = RESET_SOC;
+	INIT_WORK(&modem_debug.modem_ssr_report_work, modem_ssr_report_work_fn);
 #endif
 
-	return pil_subsys_init(drv, pdev);
+	ret = pil_subsys_init(drv, pdev);
+	if (!ret)
+		return 0;
+
+#ifdef FEATURE_LGE_MODEM_DEBUG_INFO
+	destroy_workqueue(modem_debug.modem_ssr_queue);
+	modem_debug.modem_ssr_queue = NULL;
+err_desc:
+#endif
+	if (drv->q6)
+		pil_desc_release(&drv->q6->desc);
+	return ret;
 }
 
 static int pil_mss_driver_exit(struct platform_device *pdev)
