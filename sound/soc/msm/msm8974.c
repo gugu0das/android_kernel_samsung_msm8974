@@ -147,6 +147,8 @@ struct msm_auxpcm_ctrl {
 	struct msm_auxpcm_gpio *pin_data;
 	u32 cnt;
 	void __iomem *mux;
+	unsigned int users;
+	struct mutex lock;
 };
 
 struct msm8974_asoc_mach_data {
@@ -216,8 +218,6 @@ static struct clk *codec_clk;
 /* MBHC and DAPM can release independently after a failed power-up. */
 static unsigned int mbhc_clk_users;
 static unsigned int dapm_clk_users;
-static atomic_t prim_auxpcm_rsc_ref;
-static atomic_t sec_auxpcm_rsc_ref;
 
 
 static int msm8974_liquid_ext_spk_power_amp_init(void)
@@ -1140,7 +1140,6 @@ static int msm_aux_pcm_get_gpios(struct msm_auxpcm_ctrl *auxpcm_ctrl)
 	struct msm_auxpcm_gpio *pin_data = NULL;
 	int ret = 0;
 	int i;
-	int j;
 
 	pin_data = auxpcm_ctrl->pin_data;
 	for (i = 0; i < auxpcm_ctrl->cnt; i++, pin_data++) {
@@ -1154,9 +1153,9 @@ static int msm_aux_pcm_get_gpios(struct msm_auxpcm_ctrl *auxpcm_ctrl)
 		if (ret) {
 			pr_err("%s: Failed to request gpio %d\n",
 				__func__, pin_data->gpio_no);
-			/* Release all GPIOs on failure */
-			for (j = i; j >= 0; j--)
-				gpio_free(pin_data->gpio_no);
+			/* The failed pin may belong to a different driver. */
+			while (i)
+				gpio_free(auxpcm_ctrl->pin_data[--i].gpio_no);
 			return ret;
 		}
 	}
@@ -1186,58 +1185,57 @@ err:
 	return ret;
 }
 
+/* RX and TX of each port share one set of GPIOs. */
+static int msm_auxpcm_start(struct msm_auxpcm_ctrl *ctrl)
+{
+	int ret = 0;
+
+	if (!ctrl || !ctrl->pin_data || !ctrl->mux)
+		return -EINVAL;
+
+	mutex_lock(&ctrl->lock);
+	if (!ctrl->users) {
+		iowrite32(I2S_PCM_SEL << I2S_PCM_SEL_OFFSET, ctrl->mux);
+		ret = msm_aux_pcm_get_gpios(ctrl);
+	}
+	if (!ret)
+		ctrl->users++;
+	mutex_unlock(&ctrl->lock);
+	return ret;
+}
+
+static void msm_auxpcm_stop(struct msm_auxpcm_ctrl *ctrl)
+{
+	if (!ctrl)
+		return;
+
+	mutex_lock(&ctrl->lock);
+	if (ctrl->users) {
+		ctrl->users--;
+		if (!ctrl->users)
+			msm_aux_pcm_free_gpios(ctrl);
+	}
+	mutex_unlock(&ctrl->lock);
+}
+
 static int msm_prim_auxpcm_startup(struct snd_pcm_substream *substream)
 {
 	struct snd_soc_pcm_runtime *rtd = substream->private_data;
-	struct snd_soc_card *card = rtd->card;
-	struct msm8974_asoc_mach_data *pdata = snd_soc_card_get_drvdata(card);
-	struct msm_auxpcm_ctrl *auxpcm_ctrl = NULL;
-	int ret = 0;
+	struct msm8974_asoc_mach_data *pdata;
 
-	pr_debug("%s(): substream = %s, prim_auxpcm_rsc_ref counter = %d\n",
-		__func__, substream->name, atomic_read(&prim_auxpcm_rsc_ref));
-
-	auxpcm_ctrl = pdata->pri_auxpcm_ctrl;
-
-	if (auxpcm_ctrl == NULL || auxpcm_ctrl->pin_data == NULL) {
-		pr_err("%s: Ctrl pointers are NULL\n", __func__);
-		ret = -EINVAL;
-		goto err;
-	}
-	if (atomic_inc_return(&prim_auxpcm_rsc_ref) == 1) {
-		if (auxpcm_ctrl->mux != NULL) {
-			iowrite32(I2S_PCM_SEL << I2S_PCM_SEL_OFFSET,
-				  auxpcm_ctrl->mux);
-		} else {
-			pr_err("%s: Pri AUXPCM MUX addr is NULL\n", __func__);
-			ret = -EINVAL;
-			goto err;
-		}
-		ret = msm_aux_pcm_get_gpios(auxpcm_ctrl);
-	}
-	if (ret < 0) {
-		pr_err("%s: Aux PCM GPIO request failed\n", __func__);
-		return -EINVAL;
-	}
-err:
-	return ret;
+	pdata = snd_soc_card_get_drvdata(rtd->card);
+	return msm_auxpcm_start(pdata->pri_auxpcm_ctrl);
 }
 
 static void msm_prim_auxpcm_shutdown(struct snd_pcm_substream *substream)
 {
 	struct snd_soc_pcm_runtime *rtd = substream->private_data;
-	struct snd_soc_card *card = rtd->card;
-	struct msm8974_asoc_mach_data *pdata = snd_soc_card_get_drvdata(card);
-	struct msm_auxpcm_ctrl *auxpcm_ctrl = NULL;
+	struct msm8974_asoc_mach_data *pdata;
 
-	pr_debug("%s(): substream = %s, prim_auxpcm_rsc_ref counter = %d\n",
-		__func__, substream->name, atomic_read(&prim_auxpcm_rsc_ref));
-
-	auxpcm_ctrl = pdata->pri_auxpcm_ctrl;
-
-	if (atomic_dec_return(&prim_auxpcm_rsc_ref) == 0)
-		msm_aux_pcm_free_gpios(auxpcm_ctrl);
+	pdata = snd_soc_card_get_drvdata(rtd->card);
+	msm_auxpcm_stop(pdata->pri_auxpcm_ctrl);
 }
+
 static struct snd_soc_ops msm_pri_auxpcm_be_ops = {
 	.startup = msm_prim_auxpcm_startup,
 	.shutdown = msm_prim_auxpcm_shutdown,
@@ -1246,54 +1244,19 @@ static struct snd_soc_ops msm_pri_auxpcm_be_ops = {
 static int msm_sec_auxpcm_startup(struct snd_pcm_substream *substream)
 {
 	struct snd_soc_pcm_runtime *rtd = substream->private_data;
-	struct snd_soc_card *card = rtd->card;
-	struct msm8974_asoc_mach_data *pdata = snd_soc_card_get_drvdata(card);
-	struct msm_auxpcm_ctrl *auxpcm_ctrl = NULL;
-	int ret = 0;
+	struct msm8974_asoc_mach_data *pdata;
 
-	pr_debug("%s(): substream = %s, sec_auxpcm_rsc_ref counter = %d\n",
-		__func__, substream->name, atomic_read(&sec_auxpcm_rsc_ref));
-
-	auxpcm_ctrl = pdata->sec_auxpcm_ctrl;
-
-	if (auxpcm_ctrl == NULL || auxpcm_ctrl->pin_data == NULL) {
-		pr_err("%s: Ctrl pointers are NULL\n", __func__);
-		ret = -EINVAL;
-		goto err;
-	}
-	if (atomic_inc_return(&sec_auxpcm_rsc_ref) == 1) {
-		if (auxpcm_ctrl->mux != NULL) {
-			iowrite32(I2S_PCM_SEL << I2S_PCM_SEL_OFFSET,
-				  auxpcm_ctrl->mux);
-		} else {
-			pr_err("%s Sec AUXPCM MUX addr is NULL\n", __func__);
-			ret = -EINVAL;
-			goto err;
-		}
-		ret = msm_aux_pcm_get_gpios(auxpcm_ctrl);
-	}
-	if (ret < 0) {
-		pr_err("%s: Aux PCM GPIO request failed\n", __func__);
-		return -EINVAL;
-	}
-err:
-	return ret;
+	pdata = snd_soc_card_get_drvdata(rtd->card);
+	return msm_auxpcm_start(pdata->sec_auxpcm_ctrl);
 }
 
 static void msm_sec_auxpcm_shutdown(struct snd_pcm_substream *substream)
 {
 	struct snd_soc_pcm_runtime *rtd = substream->private_data;
-	struct snd_soc_card *card = rtd->card;
-	struct msm8974_asoc_mach_data *pdata = snd_soc_card_get_drvdata(card);
-	struct msm_auxpcm_ctrl *auxpcm_ctrl = NULL;
+	struct msm8974_asoc_mach_data *pdata;
 
-	pr_debug("%s(): substream = %s, sec_auxpcm_rsc_ref counter = %d\n",
-		__func__, substream->name, atomic_read(&sec_auxpcm_rsc_ref));
-
-	auxpcm_ctrl = pdata->sec_auxpcm_ctrl;
-
-	if (atomic_dec_return(&sec_auxpcm_rsc_ref) == 0)
-		msm_aux_pcm_free_gpios(auxpcm_ctrl);
+	pdata = snd_soc_card_get_drvdata(rtd->card);
+	msm_auxpcm_stop(pdata->sec_auxpcm_ctrl);
 }
 
 static struct snd_soc_ops msm_sec_auxpcm_be_ops = {
@@ -2867,6 +2830,7 @@ static int msm8974_dtparse_auxpcm(struct platform_device *pdev,
 		goto err;
 	}
 
+	mutex_init(&ctrl->lock);
 	ctrl->pin_data = pin_data;
 	ctrl->cnt = auxpcm_cnt;
 	*auxpcm_ctrl = ctrl;
@@ -3074,8 +3038,6 @@ static int msm8974_asoc_machine_probe(struct platform_device *pdev)
 		card->num_links	= ARRAY_SIZE(msm8974_common_dai_links);
 	}
 	mutex_init(&cdc_mclk_mutex);
-	atomic_set(&prim_auxpcm_rsc_ref, 0);
-	atomic_set(&sec_auxpcm_rsc_ref, 0);
 	spdev = pdev;
 	ext_spk_amp_regulator = NULL;
 	msm8974_liquid_dock_dev = NULL;
