@@ -125,9 +125,14 @@ static int rpm_clk_prepare(struct clk *clk)
 
 	rc = clk_rpmrs_set_rate_sleep(r, value);
 	if (rc) {
-		/* Undo the active set vote and restore it to peer_khz */
-		value = peer_khz;
-		rc = clk_rpmrs_set_rate_active(r, value);
+		int undo_rc;
+
+		/* A successful rollback cannot make the sleep vote valid. */
+		value = r->branch ? !!peer_khz : peer_khz;
+		undo_rc = clk_rpmrs_set_rate_active(r, value);
+		if (undo_rc)
+			pr_err_ratelimited("%s: active rollback failed (%d), sleep vote failed (%d)\n",
+					   clk->dbg_name, undo_rc, rc);
 	}
 
 out:
