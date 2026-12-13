@@ -2,8 +2,8 @@
 /*
  * JACTIVE SKT r00/r03. Samsung LPG indices are zero based, the
  * PM8941 PWM labels are one based. The panel itself uses DCS.
- * Flash needs the Samsung external charger integration. Do not
- * connect the reference board charger or create orphan triggers.
+ * Samsung camera flash uses MAX77803 LED control and sensor GPIOs.
+ * Leave the reference QPNP flash block disabled.
  */
 &pm8941_lsid1 {
 
