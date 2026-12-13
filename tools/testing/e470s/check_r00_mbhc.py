@@ -88,16 +88,17 @@ class Replay:
                                  str(overlay)], text=True)
             linked = {s: int(a, 16) for a, s in re.findall(
                 r'^([0-9a-f]{8}) [Ttd] (\S+)$', meta, re.M)}
-            # Verified BOOT10 overlay layouts, through 05, 06, 07 and 08.
+            # Verified BOOT10 overlay layouts, through 09, including optional ADSP code.
             layout = (linked['msm_audrx_init'], linked['wcd9xxx_mbhc_init'])
             self.selector = {(0xc1802e44, 0xc180453c): 0x448,
                              (0xc1802e44, 0xc1804568): 0x454,
                              (0xc1802ea0, 0xc18045e0): 0x488,
-                             (0xc1802004, 0xc1804584): 0x4a4}[layout]
+                             (0xc1802004, 0xc1804584): 0x4a4,
+                             (0xc1801f70, 0xc1804614): 0x4a4}[layout]
             if self.selector == 0x4a4:
                 addr, = re.findall(r'^([0-9a-f]{8}) b taiko_cal\.\d+$', meta, re.M)
                 self.cal = int(addr, 16)
-                assert self.cal == 0xc19070d0 and linked['mbhc_cfg'] == 0xc1900098
+                assert self.cal in (0xc19070d0, 0xc1907150) and linked['mbhc_cfg'] == 0xc1900098
             else:
                 assert linked['mbhc_cfg'] == 0xc190027c
             self.sym.update(linked)
@@ -229,10 +230,12 @@ class Replay:
             if self.cal != CAL:
                 # Selector-only slice skips the section base load and mov r4,r8.
                 # check_taiko_calibration also runs the complete board function.
-                assert self.word(entry+0xe8) == 0xe59f8678
+                insn = self.word(entry+0xe8)
+                assert insn in (0xe59f8678, 0xe59f8694)
+                literal = entry + 0xe8 + 8 + (insn & 0xfff)
                 assert self.word(entry+0x114) == 0xe1a04008
-                assert self.word(entry+0x768) == self.cal-80
-                u.reg_write(UC_ARM_REG_R0+4, self.word(entry+0x768))
+                assert self.word(literal) == self.cal-80
+                u.reg_write(UC_ARM_REG_R0+4, self.word(literal))
             self.run(select, select+8 if rev else self.sym['taiko_hs_detect'])
             assert not self.warnings
         else:

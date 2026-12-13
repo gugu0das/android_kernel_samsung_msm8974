@@ -10,7 +10,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def build_overlay(build, output, taiko=False):
+def build_overlay(build, output, taiko=False, adsp=False):
     prefix = os.getenv('CROSS_COMPILE', 'arm-eabi-')
 
     def symbols(binary, *args):
@@ -25,6 +25,8 @@ def build_overlay(build, output, taiko=False):
             sources.extend(('sound/soc/codecs/wcd9320.c',
                             'sound/soc/codecs/wcd9xxx-resmgr.c',
                             'drivers/mfd/wcd9xxx-slimslave.c'))
+        if adsp:
+            sources.append('drivers/soc/qcom/subsystem_notif.c')
         for name in sources:
             rel = Path(name)
             target = Path(tmp)/(rel.stem+'.o')
@@ -55,5 +57,7 @@ if __name__ == '__main__':
     parser.add_argument('output', type=Path)
     parser.add_argument('--taiko', action='store_true',
                         help='include the codec, resource manager and SLIMbus channel code')
+    parser.add_argument('--adsp', action='store_true',
+                        help='also include the Qualcomm subsystem notifier')
     args = parser.parse_args()
-    build_overlay(args.build.resolve(), args.output, args.taiko)
+    build_overlay(args.build.resolve(), args.output, args.taiko or args.adsp, args.adsp)

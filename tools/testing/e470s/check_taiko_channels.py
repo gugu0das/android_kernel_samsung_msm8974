@@ -46,6 +46,7 @@ class Channels(Codec):
         self.stub('taiko_get_afe_config', lambda *_: 0)
         self.stub('afe_set_config', lambda *_: 0)
         self.stub('subsys_notif_register_notifier', lambda *_: TYPE+128)
+        self.stub('subsys_notif_unregister_notifier', lambda *_: 0)
         for name in ('snd_soc_dai_set_channel_map', 'taiko_set_channel_map',
                      'wcd9xxx_init_slimslave', 'slim_query_ch', 'slim_dealloc_ch'):
             addr = self.sym[name]
@@ -87,7 +88,7 @@ class Channels(Codec):
     def board(self, chip, rev):
         entry = self.sym['msm_audrx_init']
         # Split the previously executed function again at the board probes.
-        self.u.ctl_remove_cache(entry, entry+0x810)
+        self.u.ctl_remove_cache(entry, entry+0x830)
         super().board(chip, rev)
 
     def begin_map(self, chip, rev, free, shared=()):
