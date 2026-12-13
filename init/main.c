@@ -859,8 +859,10 @@ static int __ref kernel_init(void *unused)
 	flush_delayed_fput();
 
 	if (ramdisk_execute_command) {
-		if (!run_init_process(ramdisk_execute_command))
+		if (!run_init_process(ramdisk_execute_command)) {
+			e470s_diag_step("E5_INIT_OUT", 0);
 			return 0;
+		}
 		pr_err("Failed to execute %s\n", ramdisk_execute_command);
 	}
 
@@ -911,7 +913,7 @@ static noinline void __init kernel_init_freeable(void)
 
 	do_pre_smp_initcalls();
 	e470s_diag_step("P10_BUILD", 0);
-	e470s_diag_step("I20C4_BUILD", 0);
+	e470s_diag_step("I20C5_BUILD", 0);
 	e470s_diag_step("LOCKUP_IN", 0);
 	lockup_detector_init();
 	e470s_diag_step("LOCKUP_OUT", 0);

@@ -2,6 +2,9 @@
 /* Bounded boot milestones in the Samsung sec_log ABI used by E470S recovery. */
 #include <linux/e470s_bootdiag.h>
 #include <linux/fs.h>
+#include <linux/sched.h>
+#include <linux/ptrace.h>
+#include <linux/uaccess.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/memblock.h>
@@ -176,6 +179,72 @@ void e470s_diag_mark(enum e470s_stage stage, int result)
 		__set_bit(stage, &seen[failed]);
 out:
 	raw_spin_unlock_irqrestore(&ring_lock, flags);
+}
+
+/* Only the kernel's first /init attempt, never a subsequent re-exec. */
+bool e470s_pid1_loading(void)
+{
+	return ring && is_global_init(current) &&
+		test_bit(E470S_INIT_TRY, &seen[0]) &&
+		!test_bit(E470S_INIT_EXEC, &seen[0]) &&
+		!test_bit(E470S_INIT_EXEC, &seen[1]);
+}
+
+static unsigned long user_seen;
+
+static bool pid1_user(void)
+{
+	return ring && is_global_init(current) &&
+		segment_eq(get_fs(), USER_DS) && user_mode(current_pt_regs()) &&
+		test_bit(E470S_INIT_TRY, &seen[0]);
+}
+
+/* All callers run synchronously in PID 1. Retry on ring contention. */
+static void pid1_once(unsigned int bit, const char *tag)
+{
+	char buf[80];
+	unsigned int len;
+
+	if (test_bit(bit, &user_seen))
+		return;
+	len = scnprintf(buf, sizeof(buf), "\nE470D1 " UTS_RELEASE
+			" id=%08x %s rc=0\n", session_start, tag);
+	if (boot_append(buf, len))
+		__set_bit(bit, &user_seen);
+}
+
+void e470s_pid1_tid(void)
+{
+	if (pid1_user())
+		pid1_once(0, "U5_TID");
+}
+
+/* Only compare the three fixed RD1 tokens after devkmsg has copied and
+ * emitted the record. No user strings or syscall arguments enter sec_log.
+ */
+void e470s_pid1_kmsg(const char *line, size_t len)
+{
+	static const struct {
+		const char *token;
+		const char *tag;
+	} rd1[] = {
+		{ "E470D1 pce-r1 early-init", "U5_EARLY" },
+		{ "E470D1 pce-r1 mount_all enter", "U5_MOUNT_IN" },
+		{ "E470D1 pce-r1 mount_all returned", "U5_MOUNT_OUT" },
+	};
+	unsigned int i;
+
+	if (!pid1_user())
+		return;
+	pid1_once(1, "U5_KMSG");
+	if (len && line[len - 1] == '\n')
+		len--;
+	for (i = 0; i < ARRAY_SIZE(rd1); i++) {
+		if (len == strlen(rd1[i].token) && !memcmp(line, rd1[i].token, len)) {
+			pid1_once(i + 2, rd1[i].tag);
+			break;
+		}
+	}
 }
 
 static int e470s_diag_panic(struct notifier_block *nb, unsigned long code,

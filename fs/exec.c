@@ -22,6 +22,7 @@
  * formats. 
  */
 
+#include <linux/e470s_bootdiag.h>
 #include <linux/slab.h>
 #include <linux/file.h>
 #include <linux/fdtable.h>
@@ -1484,6 +1485,10 @@ static int do_execve_common(const char *filename,
 	bool clear_in_exec;
 	int retval;
 	const struct cred *cred = current_cred();
+	bool trace_init = e470s_pid1_loading();
+
+	if (trace_init)
+		e470s_diag_step("E5_EXEC_IN", 0);
 
 	/*
 	 * We move the actual failure in case of RLIMIT_NPROC excess from
@@ -1520,7 +1525,11 @@ static int do_execve_common(const char *filename,
 	clear_in_exec = retval;
 	current->in_execve = 1;
 
+	if (trace_init)
+		e470s_diag_step("E5_OPEN_IN", 0);
 	file = open_exec(filename);
+	if (trace_init)
+		e470s_diag_step("E5_OPEN_RET", IS_ERR(file) ? PTR_ERR(file) : 0);
 	retval = PTR_ERR(file);
 	if (IS_ERR(file))
 		goto out_unmark;
@@ -1532,6 +1541,8 @@ static int do_execve_common(const char *filename,
 	bprm->interp = filename;
 
 	retval = bprm_mm_init(bprm);
+	if (trace_init)
+		e470s_diag_step("E5_MM_RET", retval);
 	if (retval)
 		goto out_file;
 
@@ -1544,6 +1555,8 @@ static int do_execve_common(const char *filename,
 		goto out;
 
 	retval = prepare_binprm(bprm);
+	if (trace_init)
+		e470s_diag_step("E5_READ_RET", retval);
 	if (retval < 0)
 		goto out;
 
@@ -1560,7 +1573,11 @@ static int do_execve_common(const char *filename,
 	if (retval < 0)
 		goto out;
 
+	if (trace_init)
+		e470s_diag_step("E5_HANDLER_IN", 0);
 	retval = search_binary_handler(bprm);
+	if (trace_init)
+		e470s_diag_step("E5_HANDLER_RET", retval);
 	if (retval < 0)
 		goto out;
 

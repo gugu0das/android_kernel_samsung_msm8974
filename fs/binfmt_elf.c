@@ -9,6 +9,7 @@
  * Copyright 1993, 1994: Eric Youngdale (ericy@cais.com).
  */
 
+#include <linux/e470s_bootdiag.h>
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/fs.h>
@@ -589,6 +590,10 @@ static int load_elf_binary(struct linux_binprm *bprm)
 		struct elfhdr elf_ex;
 		struct elfhdr interp_elf_ex;
 	} *loc;
+	bool trace_init = e470s_pid1_loading();
+
+	if (trace_init)
+		e470s_diag_step("E5_ELF_IN", 0);
 
 	loc = kmalloc(sizeof(*loc), GFP_KERNEL);
 	if (!loc) {
@@ -631,6 +636,8 @@ static int load_elf_binary(struct linux_binprm *bprm)
 		goto out_free_ph;
 	}
 
+	if (trace_init)
+		e470s_diag_step("E5_PHNUM", loc->elf_ex.e_phnum);
 	elf_ppnt = elf_phdata;
 	elf_bss = 0;
 	elf_brk = 0;
@@ -719,7 +726,11 @@ static int load_elf_binary(struct linux_binprm *bprm)
 	}
 
 	/* Flush all traces of the currently running executable */
+	if (trace_init)
+		e470s_diag_step("E5_FLUSH_IN", 0);
 	retval = flush_old_exec(bprm);
+	if (trace_init)
+		e470s_diag_step("E5_FLUSH_RET", retval);
 	if (retval)
 		goto out_free_dentry;
 
@@ -741,6 +752,8 @@ static int load_elf_binary(struct linux_binprm *bprm)
 	   change some of these later */
 	retval = setup_arg_pages(bprm, randomize_stack_top(STACK_TOP),
 				 executable_stack);
+	if (trace_init)
+		e470s_diag_step("E5_STACK_RET", retval);
 	if (retval < 0) {
 		send_sig(SIGKILL, current, 0);
 		goto out_free_dentry;
@@ -827,6 +840,8 @@ static int load_elf_binary(struct linux_binprm *bprm)
 			}
 		}
 
+		if (trace_init)
+			e470s_diag_step("E5_MAP_IN", i);
 		error = elf_map(bprm->file, load_bias + vaddr, elf_ppnt,
 				elf_prot, elf_flags, total_size);
 		if (BAD_ADDR(error)) {
@@ -836,6 +851,8 @@ static int load_elf_binary(struct linux_binprm *bprm)
 			goto out_free_dentry;
 		}
 
+		if (trace_init)
+			e470s_diag_step("E5_MAP_OK", i);
 		if (!load_addr_set) {
 			load_addr_set = 1;
 			load_addr = (elf_ppnt->p_vaddr - elf_ppnt->p_offset);
@@ -879,6 +896,8 @@ static int load_elf_binary(struct linux_binprm *bprm)
 			elf_brk = k;
 	}
 
+	if (trace_init)
+		e470s_diag_step("E5_LOADS_OUT", 0);
 	loc->elf_ex.e_entry += load_bias;
 	elf_bss += load_bias;
 	elf_brk += load_bias;
@@ -953,6 +972,8 @@ static int load_elf_binary(struct linux_binprm *bprm)
 	install_exec_creds(bprm);
 	retval = create_elf_tables(bprm, &loc->elf_ex,
 			  load_addr, interp_load_addr);
+	if (trace_init)
+		e470s_diag_step("E5_TABLES_RET", retval);
 	if (retval < 0) {
 		send_sig(SIGKILL, current, 0);
 		goto out;
@@ -998,10 +1019,14 @@ static int load_elf_binary(struct linux_binprm *bprm)
 #endif
 
 	start_thread(regs, elf_entry, bprm->p);
+	if (trace_init)
+		e470s_diag_step("E5_REGS", 0);
 	retval = 0;
 out:
 	kfree(loc);
 out_ret:
+	if (trace_init)
+		e470s_diag_step("E5_ELF_RET", retval);
 	return retval;
 
 	/* error cleanup */

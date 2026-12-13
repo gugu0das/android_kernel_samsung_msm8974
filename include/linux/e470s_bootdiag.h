@@ -41,6 +41,9 @@ int __init e470s_s1_unvote(struct regulator *reg);
 bool e470s_s1_tracing(struct regulator_dev *rdev);
 void e470s_rpm_watch(struct msm_rpm_request *handle);
 bool e470s_rpm_releasing(void);
+bool e470s_pid1_loading(void);
+void e470s_pid1_tid(void);
+void e470s_pid1_kmsg(const char *line, size_t len);
 void e470s_diag_step(const char *name, int value);
 bool __init e470s_diag_slot(unsigned int slot, bool done, int rc);
 void __init e470s_diag_reserve(void);
@@ -60,6 +63,9 @@ static inline bool e470s_s1_tracing(struct regulator_dev *rdev)
 }
 static inline void e470s_rpm_watch(struct msm_rpm_request *handle) {}
 static inline bool e470s_rpm_releasing(void) { return false; }
+static inline bool e470s_pid1_loading(void) { return false; }
+static inline void e470s_pid1_tid(void) {}
+static inline void e470s_pid1_kmsg(const char *line, size_t len) {}
 static inline void e470s_diag_step(const char *name, int value) {}
 static inline bool e470s_diag_slot(unsigned int slot, bool done, int rc)
 {

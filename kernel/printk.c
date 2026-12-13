@@ -16,6 +16,7 @@
  *	01Mar01 Andrew Morton
  */
 
+#include <linux/e470s_bootdiag.h>
 #include <linux/kernel.h>
 #include <linux/mm.h>
 #include <linux/tty.h>
@@ -590,6 +591,7 @@ static ssize_t devkmsg_writev(struct kiocb *iocb, const struct iovec *iv,
 	line[len] = '\0';
 
 	printk_emit(facility, level, NULL, 0, "%s", line);
+	e470s_pid1_kmsg(line, len);
 out:
 	kfree(buf);
 	return ret;

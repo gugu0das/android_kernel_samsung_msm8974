@@ -11,6 +11,7 @@
  * management can be a bitch. See 'mm/memory.c': 'copy_page_range()'
  */
 
+#include <linux/e470s_bootdiag.h>
 #include <linux/slab.h>
 #include <linux/init.h>
 #include <linux/unistd.h>
@@ -1190,6 +1191,7 @@ static void copy_seccomp(struct task_struct *p)
 SYSCALL_DEFINE1(set_tid_address, int __user *, tidptr)
 {
 	current->clear_child_tid = tidptr;
+	e470s_pid1_tid();
 
 	return task_pid_vnr(current);
 }
