@@ -148,8 +148,13 @@ out:
 static void rpm_clk_unprepare(struct clk *clk)
 {
 	struct rpm_clk *r = to_rpm_clk(clk);
+	bool ahb = e470s_mmss_clock(clk);
 
+	if (ahb)
+		e470s_diag_step("M2_RPM_IN", 0);
 	rt_mutex_lock(&rpm_clock_lock);
+	if (ahb)
+		e470s_diag_step("M2_PEER_EN", r->peer->enabled);
 
 	if (r->c.rate) {
 		uint32_t value;
@@ -164,15 +169,21 @@ static void rpm_clk_unprepare(struct clk *clk)
 
 		value = r->branch ? !!peer_khz : peer_khz;
 		rc = clk_rpmrs_set_rate_active(r, value);
+		if (ahb)
+			e470s_diag_step("M2_A_RET", rc);
 		if (rc)
 			goto out;
 
 		value = r->branch ? !!peer_sleep_khz : peer_sleep_khz;
 		rc = clk_rpmrs_set_rate_sleep(r, value);
+		if (ahb)
+			e470s_diag_step("M2_S_RET", rc);
 	}
 	r->enabled = false;
 out:
 	rt_mutex_unlock(&rpm_clock_lock);
+	if (ahb)
+		e470s_diag_step("M2_RPM_OUT", 0);
 
 	return;
 }

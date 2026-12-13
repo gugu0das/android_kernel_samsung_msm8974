@@ -437,12 +437,18 @@ EXPORT_SYMBOL(clk_disable);
 void clk_unprepare(struct clk *clk)
 {
 	const char *name;
+	bool ahb;
 
 	if (IS_ERR_OR_NULL(clk))
 		return;
 	name = clk->dbg_name;
 
+	ahb = e470s_mmss_clock(clk);
+	if (ahb)
+		e470s_diag_step("M2_UNPREP_IN", 0);
 	mutex_lock(&clk->prepare_lock);
+	if (ahb)
+		e470s_diag_step("M2_REFS", clk->prepare_count);
 	if (WARN(!clk->prepare_count, "%s is unbalanced (prepare)", name))
 		goto out;
 	if (clk->prepare_count == 1) {
@@ -461,6 +467,8 @@ void clk_unprepare(struct clk *clk)
 	clk->prepare_count--;
 out:
 	mutex_unlock(&clk->prepare_lock);
+	if (ahb)
+		e470s_diag_step("M2_UNPREP_OUT", 0);
 }
 EXPORT_SYMBOL(clk_unprepare);
 
