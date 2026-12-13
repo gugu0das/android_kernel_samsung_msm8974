@@ -1139,7 +1139,7 @@ static int __init clock_late_init(void)
 	struct handoff_clk *h, *h_temp;
 	struct handoff_vdd *v, *v_temp;
 	struct clock_init_data *initdata, *initdata_temp;
-	int ret = 0;
+	int ret = 0, owner_rc;
 #ifdef CONFIG_E470S_BOOTDIAG
 	unsigned int clocks = 0, supplies = 0;
 #endif
@@ -1148,6 +1148,7 @@ static int __init clock_late_init(void)
 
 	pr_info("%s: Removing enables held for handed-off clocks\n", __func__);
 
+	owner_rc = e470s_mmss_late();
 	e470s_diag_step("C20_LOCK_IN", 0);
 	mutex_lock(&msm_clock_init_lock);
 	e470s_diag_step("C20_LOCKED", 0);
@@ -1201,6 +1202,8 @@ static int __init clock_late_init(void)
 		kfree(v);
 	}
 
+	if (!ret)
+		ret = owner_rc;
 	e470s_diag_step("C20_UNLOCK", ret);
 	mutex_unlock(&msm_clock_init_lock);
 	e470s_diag_step("C20_DONE", ret);

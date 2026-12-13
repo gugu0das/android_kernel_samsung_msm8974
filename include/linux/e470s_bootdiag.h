@@ -14,6 +14,17 @@ enum e470s_stage {
 	E470S_DSI_TRY, E470S_DSI_DEFER, E470S_DSI_RET,
 	E470S_PID1_MOUNT, E470S_STAGE_COUNT
 };
+struct clk;
+#ifdef CONFIG_ARCH_MSM8974
+int __init e470s_mmss_late(void);
+bool e470s_mmss_clock(struct clk *clk);
+bool e470s_mmss_rpm(u32 type, u32 id, u32 key);
+#else
+static inline int e470s_mmss_late(void) { return 0; }
+static inline bool e470s_mmss_clock(struct clk *clk) { return false; }
+static inline bool e470s_mmss_rpm(u32 type, u32 id, u32 key) { return false; }
+#endif
+
 struct regulator;
 struct regulator_dev;
 struct msm_rpm_request;

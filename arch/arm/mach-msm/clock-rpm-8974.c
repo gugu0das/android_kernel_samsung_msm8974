@@ -16,6 +16,9 @@
 #include <linux/ctype.h>
 #include <linux/io.h>
 #include <linux/clk.h>
+#include <linux/e470s_bootdiag.h>
+#include <linux/of.h>
+#include <linux/mutex.h>
 #include <linux/regulator/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/module.h>
@@ -300,6 +303,72 @@ static struct of_device_id msm_clock_rpm_match_table[] = {
 	{}
 };
 
+/*
+ * The active-only owner is private to this provider. The ordinary clock
+ * has a separate boot handoff reference. Never consume that reference
+ * when setting up the owner or unwinding an unsuccessful attempt.
+ */
+static DEFINE_MUTEX(e470s_ahb_lock);
+static bool e470s_ahb_board, e470s_ahb_ready;
+static int e470s_ahb_status;
+
+bool e470s_mmss_clock(struct clk *clk)
+{
+	return clk == &mmssnoc_ahb_clk.c && ACCESS_ONCE(e470s_ahb_board) &&
+		system_state == SYSTEM_BOOTING;
+}
+
+bool e470s_mmss_rpm(u32 type, u32 id, u32 key)
+{
+	return type == RPM_BUS_CLK_TYPE && id == MMSSNOC_AHB_ID &&
+		key == RPM_SMD_KEY_RATE && ACCESS_ONCE(e470s_ahb_board) &&
+		system_state == SYSTEM_BOOTING;
+}
+
+static int e470s_ahb_acquire(void)
+{
+	struct clk *clk = &mmssnoc_ahb_a_clk.c;
+	int rc;
+
+	rc = clk_set_rate(clk, 40000000);
+	e470s_diag_step("M2_RATE_RET", rc);
+	if (rc)
+		return rc;
+
+	rc = clk_prepare(clk);
+	e470s_diag_step("M2_PREP_RET", rc);
+	if (rc)
+		return rc;
+
+	rc = clk_enable(clk);
+	e470s_diag_step("M2_ENABLE_RET", rc);
+	if (rc)
+		clk_unprepare(clk);
+	return rc;
+}
+
+/* Only retry local allocation/temporary failures, once, before release.
+ * Propagate outstanding owner errors without unbinding a live provider.
+ */
+int __init e470s_mmss_late(void)
+{
+	int rc;
+
+	if (!ACCESS_ONCE(e470s_ahb_board))
+		return 0;
+	mutex_lock(&e470s_ahb_lock);
+	rc = e470s_ahb_status;
+	if (e470s_ahb_ready && (rc == -ENOMEM || rc == -EAGAIN)) {
+		e470s_diag_step("M2_RETRY", rc);
+		rc = e470s_ahb_acquire();
+		e470s_ahb_status = rc;
+	}
+	if (e470s_ahb_ready)
+		e470s_diag_step("M2_OWNER_RET", rc);
+	mutex_unlock(&e470s_ahb_lock);
+	return rc;
+}
+
 static int msm_rpmcc_8974_probe(struct platform_device *pdev)
 {
 	struct resource *res;
@@ -320,6 +389,9 @@ static int msm_rpmcc_8974_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	}
 
+	if (of_machine_is_compatible("samsung,jactivelteskt"))
+		ACCESS_ONCE(e470s_ahb_board) = true;
+
 	ret = of_msm_clock_register(pdev->dev.of_node, msm_clocks_rpm_8974,
 			   ARRAY_SIZE(msm_clocks_rpm_8974));
 	if (ret)
@@ -335,8 +407,22 @@ static int msm_rpmcc_8974_probe(struct platform_device *pdev)
 	 * Hold an active set vote at a rate of 40MHz for the MMSS NOC AHB
 	 * source. Sleep set vote is 0.
 	 */
-	clk_set_rate(&mmssnoc_ahb_a_clk.c, 40000000);
-	clk_prepare_enable(&mmssnoc_ahb_a_clk.c);
+	if (ACCESS_ONCE(e470s_ahb_board)) {
+		/* of_msm_clock_register() has already published the table. */
+		mutex_lock(&e470s_ahb_lock);
+		if (!e470s_ahb_ready) {
+			e470s_ahb_status = e470s_ahb_acquire();
+			e470s_ahb_ready = true;
+		}
+		ret = e470s_ahb_status;
+		mutex_unlock(&e470s_ahb_lock);
+		if (ret)
+			dev_err(&pdev->dev, "MMSS AHB active vote failed: %d\n",
+				ret);
+	} else {
+		clk_set_rate(&mmssnoc_ahb_a_clk.c, 40000000);
+		clk_prepare_enable(&mmssnoc_ahb_a_clk.c);
+	}
 
 	/*
 	 * Hold an active set vote for CXO; this is because CXO is expected
