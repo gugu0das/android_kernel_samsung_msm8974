@@ -1134,26 +1134,28 @@ static int32_t msm_cci_init_gpio_params(struct cci_device *cci_dev)
 {
 	int32_t rc = 0, i = 0;
 	uint32_t *val_array = NULL;
-	uint8_t tbl_size = 0;
+	int tbl_size;
 	struct device_node *of_node = cci_dev->pdev->dev.of_node;
 	struct gpio *gpio_tbl = NULL;
 
-	cci_dev->cci_gpio_tbl_size = tbl_size = of_gpio_count(of_node);
-	CDBG("%s gpio count %d\n", __func__, tbl_size);
-	if (!tbl_size) {
-		pr_err("%s:%d gpio count 0\n", __func__, __LINE__);
+	tbl_size = of_gpio_count(of_node);
+	/* Boards without a GPIO table use the legacy pin setup. */
+	if (!tbl_size || tbl_size == -ENOENT)
 		return 0;
-	}
+	if (tbl_size < 0)
+		return tbl_size;
+	if (tbl_size > 0xff)
+		return -EINVAL;
 
-	gpio_tbl = cci_dev->cci_gpio_tbl =
-		kzalloc(sizeof(struct gpio) * tbl_size, GFP_KERNEL);
-	if (!gpio_tbl) {
-		pr_err("%s failed %d\n", __func__, __LINE__);
-		return 0;
-	}
+	gpio_tbl = kcalloc(tbl_size, sizeof(*gpio_tbl), GFP_KERNEL);
+	if (!gpio_tbl)
+		return -ENOMEM;
 
 	for (i = 0; i < tbl_size; i++) {
-		gpio_tbl[i].gpio = of_get_gpio(of_node, i);
+		rc = of_get_gpio(of_node, i);
+		if (rc < 0)
+			goto ERROR1;
+		gpio_tbl[i].gpio = rc;
 		CDBG("%s gpio_tbl[%d].gpio = %d\n", __func__, i,
 			gpio_tbl[i].gpio);
 	}
@@ -1188,15 +1190,15 @@ static int32_t msm_cci_init_gpio_params(struct cci_device *cci_dev)
 		}
 	}
 
+	cci_dev->cci_gpio_tbl = gpio_tbl;
+	cci_dev->cci_gpio_tbl_size = tbl_size;
 	kfree(val_array);
-	return rc;
+	return 0;
 
 ERROR2:
 	kfree(val_array);
 ERROR1:
-	kfree(cci_dev->cci_gpio_tbl);
-	cci_dev->cci_gpio_tbl = NULL;
-	cci_dev->cci_gpio_tbl_size = 0;
+	kfree(gpio_tbl);
 	return rc;
 }
 
@@ -1330,7 +1332,7 @@ struct v4l2_subdev *msm_cci_get_subdev(void)
 static int msm_cci_get_clk_info(struct cci_device *cci_dev,
 	struct platform_device *pdev)
 {
-	uint32_t count;
+	int count;
 	uint32_t count_r;
 	int i, j, rc;
 	const uint32_t *p;
@@ -1340,6 +1342,8 @@ static int msm_cci_get_clk_info(struct cci_device *cci_dev,
 	of_node = pdev->dev.of_node;
 
 	count = of_property_count_strings(of_node, "clock-names");
+	if (count < 0)
+		return count;
 	cci_dev->num_clk = count;
 
 	CDBG("%s: count = %d\n", __func__, count);
@@ -1356,7 +1360,7 @@ static int msm_cci_get_clk_info(struct cci_device *cci_dev,
 	}
 
 	p = of_get_property(of_node, "qcom,clock-rates", &count_r);
-	if (!p || !count_r) {
+	if (!p || !count_r || count_r % (sizeof(*p) * count)) {
 		pr_err("failed\n");
 		return -EINVAL;
 	}
@@ -1399,7 +1403,7 @@ static int msm_cci_get_clk_info(struct cci_device *cci_dev,
 static int msm_cci_probe(struct platform_device *pdev)
 {
 	struct cci_device *new_cci_dev;
-	int rc = 0;
+	int rc, i;
 	CDBG("%s: pdev %p device id = %d\n", __func__, pdev, pdev->id);
 	new_cci_dev = kzalloc(sizeof(struct cci_device), GFP_KERNEL);
 	if (!new_cci_dev) {
@@ -1411,7 +1415,6 @@ static int msm_cci_probe(struct platform_device *pdev)
 	snprintf(new_cci_dev->msm_sd.sd.name,
 			ARRAY_SIZE(new_cci_dev->msm_sd.sd.name), "msm_cci");
 	v4l2_set_subdevdata(&new_cci_dev->msm_sd.sd, new_cci_dev);
-	platform_set_drvdata(pdev, &new_cci_dev->msm_sd.sd);
 	CDBG("%s sd %p\n", __func__, &new_cci_dev->msm_sd.sd);
 	if (pdev->dev.of_node)
 		of_property_read_u32((&pdev->dev)->of_node,
@@ -1421,8 +1424,7 @@ static int msm_cci_probe(struct platform_device *pdev)
 	rc = msm_cci_get_clk_info(new_cci_dev, pdev);
 	if (rc < 0) {
 		pr_err("%s: msm_cci_get_clk_info() failed", __func__);
-		kfree(new_cci_dev);
-		return -EFAULT;
+		goto cci_no_resource;
 	}
 
 	new_cci_dev->ref_count = 0;
@@ -1458,35 +1460,48 @@ static int msm_cci_probe(struct platform_device *pdev)
 		rc = -ENOMEM;
 		goto cci_release_mem;
 	}
-	rc = request_irq(new_cci_dev->irq->start, msm_cci_irq,
-		IRQF_TRIGGER_RISING, "cci", new_cci_dev);
-	if (rc < 0) {
-		CDBG("%s: irq request fail\n", __func__);
-		rc = -EBUSY;
-		goto cci_release_mem;
-	}
-	disable_irq(new_cci_dev->irq->start);
-	new_cci_dev->msm_sd.close_seq = MSM_SD_CLOSE_2ND_CATEGORY | 0x6;
-	msm_sd_register(&new_cci_dev->msm_sd);
 	new_cci_dev->pdev = pdev;
 	msm_cci_init_cci_params(new_cci_dev);
+	rc = msm_cci_init_gpio_params(new_cci_dev);
+	if (rc)
+		goto cci_destroy_params;
+
+	rc = request_irq(new_cci_dev->irq->start, msm_cci_irq,
+		IRQF_TRIGGER_RISING, "cci", new_cci_dev);
+	if (rc < 0)
+		goto cci_free_gpio;
+
+	disable_irq(new_cci_dev->irq->start);
 	msm_cci_init_clk_params(new_cci_dev);
-	msm_cci_init_gpio_params(new_cci_dev);
+	new_cci_dev->cci_state = CCI_STATE_DISABLED;
+	new_cci_dev->msm_sd.close_seq = MSM_SD_CLOSE_2ND_CATEGORY | 0x6;
+	rc = msm_sd_register(&new_cci_dev->msm_sd);
+	if (rc)
+		goto cci_free_irq;
+
+	platform_set_drvdata(pdev, &new_cci_dev->msm_sd.sd);
 	rc = of_platform_populate(pdev->dev.of_node, NULL, NULL, &pdev->dev);
 	if (rc)
 		pr_err("%s: failed to add child nodes, rc=%d\n", __func__, rc);
-	new_cci_dev->cci_state = CCI_STATE_DISABLED;
 	g_cci_subdev = &new_cci_dev->msm_sd.sd;
 	CDBG("%s cci subdev %p\n", __func__, &new_cci_dev->msm_sd.sd);
 	CDBG("%s line %d\n", __func__, __LINE__);
 	return 0;
 
+cci_free_irq:
+	free_irq(new_cci_dev->irq->start, new_cci_dev);
+cci_free_gpio:
+	kfree(new_cci_dev->cci_gpio_tbl);
+cci_destroy_params:
+	for (i = 0; i < NUM_MASTERS; i++)
+		mutex_destroy(&new_cci_dev->cci_master_info[i].mutex);
+	iounmap(new_cci_dev->base);
 cci_release_mem:
 	release_mem_region(new_cci_dev->mem->start,
 		resource_size(new_cci_dev->mem));
 cci_no_resource:
 	kfree(new_cci_dev);
-	return 0;
+	return rc;
 }
 
 static int msm_cci_exit(struct platform_device *pdev)

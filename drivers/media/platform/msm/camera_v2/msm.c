@@ -321,6 +321,8 @@ static void msm_add_sd_in_position(struct msm_sd_subdev *msm_subdev,
 
 int msm_sd_register(struct msm_sd_subdev *msm_subdev)
 {
+	int rc;
+
 	if (WARN_ON(!msm_subdev))
 		return -EINVAL;
 
@@ -328,7 +330,10 @@ int msm_sd_register(struct msm_sd_subdev *msm_subdev)
 		return -EIO;
 
 	msm_add_sd_in_position(msm_subdev, &ordered_sd_list);
-	return __msm_sd_register_subdev(&msm_subdev->sd);
+	rc = __msm_sd_register_subdev(&msm_subdev->sd);
+	if (rc)
+		list_del_init(&msm_subdev->list);
+	return rc;
 }
 
 int msm_sd_unregister(struct msm_sd_subdev *msm_subdev)
