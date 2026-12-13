@@ -213,7 +213,9 @@ static int hdmi_rx_sample_rate = SAMPLING_RATE_48KHZ;
 
 static struct mutex cdc_mclk_mutex;
 static struct clk *codec_clk;
-static int clk_users;
+/* MBHC and DAPM can release independently after a failed power-up. */
+static unsigned int mbhc_clk_users;
+static unsigned int dapm_clk_users;
 static atomic_t prim_auxpcm_rsc_ref;
 static atomic_t sec_auxpcm_rsc_ref;
 
@@ -624,47 +626,55 @@ static int msm_ext_spkramp_ultrasound_event(struct snd_soc_dapm_widget *w,
 static int msm_snd_enable_codec_ext_clk(struct snd_soc_codec *codec, int enable,
 					bool dapm)
 {
+	unsigned int *users = dapm ? &dapm_clk_users : &mbhc_clk_users;
 	int ret = 0;
-	pr_debug("%s: enable = %d clk_users = %d\n",
-		__func__, enable, clk_users);
 
 	mutex_lock(&cdc_mclk_mutex);
 	if (enable) {
 		if (!codec_clk) {
-			dev_err(codec->dev, "%s: did not get Taiko MCLK\n",
-				__func__);
 			ret = -EINVAL;
 			goto exit;
 		}
-
-		clk_users++;
-		if (clk_users != 1)
-			goto exit;
-
-		if (codec_clk) {
-			clk_prepare_enable(codec_clk);
-			taiko_mclk_enable(codec, 1, dapm);
-		} else {
-			pr_err("%s: Error setting Taiko MCLK\n", __func__);
-			clk_users--;
-			goto exit;
-		}
-	} else {
-		if (clk_users > 0) {
-			clk_users--;
-			if (clk_users == 0) {
-				taiko_mclk_enable(codec, 0, dapm);
+		if (!mbhc_clk_users && !dapm_clk_users) {
+			ret = clk_prepare_enable(codec_clk);
+			if (ret)
+				goto exit;
+			ret = taiko_mclk_enable(codec, 1, dapm);
+			if (ret) {
 				clk_disable_unprepare(codec_clk);
+				goto exit;
 			}
-		} else {
-			pr_err("%s: Error releasing Taiko MCLK\n", __func__);
+		}
+		(*users)++;
+	} else {
+		/* DAPM may deliver POST_PMD even after PRE_PMU failed. */
+		if (!*users) {
 			ret = -EINVAL;
 			goto exit;
 		}
+		if (*users == 1 && !(dapm ? mbhc_clk_users : dapm_clk_users)) {
+			ret = taiko_mclk_enable(codec, 0, dapm);
+			if (ret)
+				goto exit;
+			clk_disable_unprepare(codec_clk);
+		}
+		(*users)--;
 	}
 exit:
 	mutex_unlock(&cdc_mclk_mutex);
 	return ret;
+}
+
+static void msm8974_put_codec_clk(void)
+{
+	mutex_lock(&cdc_mclk_mutex);
+	if (mbhc_clk_users || dapm_clk_users) {
+		pr_err("%s: codec clock still in use\n", __func__);
+	} else if (codec_clk) {
+		clk_put(codec_clk);
+		codec_clk = NULL;
+	}
+	mutex_unlock(&cdc_mclk_mutex);
 }
 
 static int msm8974_mclk_event(struct snd_soc_dapm_widget *w,
@@ -1566,6 +1576,7 @@ static int msm_audrx_init(struct snd_soc_pcm_runtime *rtd)
 	struct snd_soc_dapm_context *dapm = &codec->dapm;
 	struct snd_soc_dai *cpu_dai = rtd->cpu_dai;
 	struct snd_soc_dai *codec_dai = rtd->codec_dai;
+	struct clk *mclk;
 
 	/* Taiko SLIMBUS configuration
 	 * RX1, RX2, RX3, RX4, RX5, RX6, RX7, RX8, RX9, RX10, RX11, RX12, RX13
@@ -1620,7 +1631,19 @@ static int msm_audrx_init(struct snd_soc_pcm_runtime *rtd)
 
 	snd_soc_dapm_sync(dapm);
 
-	codec_clk = clk_get(cpu_dai->dev, "osr_clk");
+	mclk = clk_get(cpu_dai->dev, "osr_clk");
+	if (IS_ERR(mclk))
+		return PTR_ERR(mclk);
+	if (!mclk)
+		return -ENODEV;
+	mutex_lock(&cdc_mclk_mutex);
+	if (codec_clk) {
+		mutex_unlock(&cdc_mclk_mutex);
+		clk_put(mclk);
+		return -EBUSY;
+	}
+	codec_clk = mclk;
+	mutex_unlock(&cdc_mclk_mutex);
 
 	err = snd_soc_dai_set_channel_map(codec_dai, ARRAY_SIZE(tx_ch),
 					  tx_ch, ARRAY_SIZE(rx_ch), rx_ch);
@@ -1648,7 +1671,7 @@ static int msm_audrx_init(struct snd_soc_pcm_runtime *rtd)
 		if (err) {
 			pr_err("%s: Failed to set clip registers %d\n",
 				__func__, err);
-			return err;
+			goto out;
 		}
 	}
 	config_data = taiko_get_afe_config(codec, AFE_CLIP_BANK_SEL);
@@ -1657,7 +1680,7 @@ static int msm_audrx_init(struct snd_soc_pcm_runtime *rtd)
 		if (err) {
 			pr_err("%s: Failed to set AFE bank selection %d\n",
 				__func__, err);
-			return err;
+			goto out;
 		}
 	}
 	if (!external_headset) {
@@ -1693,9 +1716,7 @@ static int msm_audrx_init(struct snd_soc_pcm_runtime *rtd)
 	taiko_event_register(msm8974_taiko_event_cb, rtd->codec);
 	return 0;
 out:
-	if (!IS_ERR_OR_NULL(codec_clk))
-		clk_put(codec_clk);
-	codec_clk = NULL;
+	msm8974_put_codec_clk();
 	return err;
 }
 
@@ -3045,6 +3066,7 @@ static int msm8974_asoc_machine_probe(struct platform_device *pdev)
 	if (ret) {
 		dev_err(&pdev->dev, "snd_soc_register_card failed (%d)\n",
 			ret);
+		msm8974_put_codec_clk();
 		goto err;
 	}
 
@@ -3208,6 +3230,7 @@ static int msm8974_asoc_machine_remove(struct platform_device *pdev)
 	iounmap(pdata->pri_auxpcm_ctrl->mux);
 	iounmap(pdata->sec_auxpcm_ctrl->mux);
 	snd_soc_unregister_card(card);
+	msm8974_put_codec_clk();
 
 	return 0;
 }

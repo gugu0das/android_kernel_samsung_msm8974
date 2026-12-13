@@ -3071,7 +3071,7 @@ static void wcd9xxx_mbhc_calc_thres(struct wcd9xxx_mbhc *mbhc)
 	pr_debug("%s: leave\n", __func__);
 }
 
-static void wcd9xxx_onoff_ext_mclk(struct wcd9xxx_mbhc *mbhc, bool on)
+static int wcd9xxx_onoff_ext_mclk(struct wcd9xxx_mbhc *mbhc, bool on)
 {
 	/*
 	 * XXX: {codec}_mclk_enable holds WCD9XXX_BCL_LOCK,
@@ -3079,7 +3079,8 @@ static void wcd9xxx_onoff_ext_mclk(struct wcd9xxx_mbhc *mbhc, bool on)
 	 * WCD9XXX_BCL_LOCK when it calls wcd9xxx_onoff_ext_mclk()
 	 */
 	if (mbhc && mbhc->mbhc_cfg && mbhc->mbhc_cfg->mclk_cb_fn)
-		mbhc->mbhc_cfg->mclk_cb_fn(mbhc->codec, on, false);
+		return mbhc->mbhc_cfg->mclk_cb_fn(mbhc->codec, on, false);
+	return 0;
 }
 
 /*
@@ -3145,7 +3146,10 @@ static void wcd9xxx_correct_swch_plug(struct work_struct *work)
 		     (!(snd_soc_read(codec,
 				     mbhc->mbhc_bias_regs.ctl_reg) & 0x80)));
 
-	wcd9xxx_onoff_ext_mclk(mbhc, true);
+	if (wcd9xxx_onoff_ext_mclk(mbhc, true)) {
+		wcd9xxx_unlock_sleep(mbhc->resmgr->core_res);
+		return;
+	}
 
 	/*
 	 * Keep override on during entire plug type correction work.
@@ -4294,7 +4298,9 @@ static int wcd9xxx_init_and_calibrate(struct wcd9xxx_mbhc *mbhc)
 	pr_debug("%s: enter\n", __func__);
 
 	/* Enable MCLK during calibration */
-	wcd9xxx_onoff_ext_mclk(mbhc, true);
+	ret = wcd9xxx_onoff_ext_mclk(mbhc, true);
+	if (ret)
+		return ret;
 	wcd9xxx_mbhc_setup(mbhc);
 	wcd9xxx_mbhc_cal(mbhc);
 	wcd9xxx_mbhc_calc_thres(mbhc);
@@ -5236,7 +5242,11 @@ static int wcd9xxx_detect_impedance(struct wcd9xxx_mbhc *mbhc, uint32_t *zl,
 	 */
 	mutex_lock(&codec->mutex);
 
-	wcd9xxx_onoff_ext_mclk(mbhc, true);
+	ret = wcd9xxx_onoff_ext_mclk(mbhc, true);
+	if (ret) {
+		mutex_unlock(&codec->mutex);
+		return ret;
+	}
 
 	/*
 	 * For impedance detection, make sure to disable micbias from
