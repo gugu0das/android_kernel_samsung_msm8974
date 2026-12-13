@@ -634,6 +634,8 @@ static int qpnp_wled_set(struct qpnp_led_data *led)
 {
 	int rc, duty, level, tries = 0;
 	u8 val, i, num_wled_strings, sink_val, ilim_val, ovp_val;
+	bool restore_sinks = false, restore_ilim = false;
+	int err;
 
 	num_wled_strings = led->wled_cfg->num_strings;
 
@@ -685,6 +687,7 @@ static int qpnp_wled_set(struct qpnp_led_data *led)
 		} else if (led->wled_cfg->pmic_version == PMIC_VER_8941) {
 			if (led->wled_cfg->num_physical_strings <=
 					WLED_THREE_STRINGS) {
+				restore_sinks = true;
 				val = WLED_DISABLE_1_2_SINKS;
 				rc = spmi_ext_register_writel(
 					led->spmi_dev->ctrl,
@@ -693,7 +696,7 @@ static int qpnp_wled_set(struct qpnp_led_data *led)
 				if (rc) {
 					dev_err(&led->spmi_dev->dev,
 						"WLED write sink reg failed");
-					return rc;
+					goto restore;
 				}
 
 				rc = spmi_ext_register_readl(
@@ -704,7 +707,9 @@ static int qpnp_wled_set(struct qpnp_led_data *led)
 				if (rc) {
 					dev_err(&led->spmi_dev->dev,
 						"Unable to read boost reg");
+					goto restore;
 				}
+				restore_ilim = true;
 				val = WLED_SET_ILIM_CODE;
 				rc = spmi_ext_register_writel(
 					led->spmi_dev->ctrl,
@@ -714,7 +719,7 @@ static int qpnp_wled_set(struct qpnp_led_data *led)
 				if (rc) {
 					dev_err(&led->spmi_dev->dev,
 						"WLED write sink reg failed");
-					return rc;
+					goto restore;
 				}
 				usleep(WLED_OVP_DELAY);
 			} else {
@@ -758,7 +763,7 @@ static int qpnp_wled_set(struct qpnp_led_data *led)
 		if (rc) {
 			dev_err(&led->spmi_dev->dev,
 				"WLED write ctrl reg failed(%d)\n", rc);
-			return rc;
+			goto restore;
 		}
 
 		for (i = 0; i < num_wled_strings; i++) {
@@ -769,7 +774,7 @@ static int qpnp_wled_set(struct qpnp_led_data *led)
 				dev_err(&led->spmi_dev->dev,
 					"Write max current failure (%d)\n",
 					rc);
-				return rc;
+				goto restore;
 			}
 		}
 
@@ -777,7 +782,7 @@ static int qpnp_wled_set(struct qpnp_led_data *led)
 		if (rc) {
 			dev_err(&led->spmi_dev->dev,
 				"WLED sync failed(%d)\n", rc);
-			return rc;
+			goto restore;
 		}
 
 		if (led->wled_cfg->pmic_version == PMIC_VER_8941) {
@@ -791,8 +796,9 @@ static int qpnp_wled_set(struct qpnp_led_data *led)
 				if (rc) {
 					dev_err(&led->spmi_dev->dev,
 						"WLED write sink reg failed");
-					return rc;
+					goto restore;
 				}
+				restore_ilim = false;
 			} else {
 				/* restore OVP to original value */
 				rc = spmi_ext_register_writel(
@@ -803,7 +809,7 @@ static int qpnp_wled_set(struct qpnp_led_data *led)
 				if (rc) {
 					dev_err(&led->spmi_dev->dev,
 						"WLED write sink reg failed");
-					return rc;
+					goto restore;
 				}
 			}
 		}
@@ -815,7 +821,7 @@ static int qpnp_wled_set(struct qpnp_led_data *led)
 		if (rc) {
 			dev_err(&led->spmi_dev->dev,
 				"WLED write sink reg failed(%d)\n", rc);
-			return rc;
+			goto restore;
 		}
 
 	} else {
@@ -859,6 +865,30 @@ static int qpnp_wled_set(struct qpnp_led_data *led)
 		return rc;
 	}
 	return 0;
+
+restore:
+	/* PM8941, up to three strings. Keep the original error and never
+	 * restore the sinks before the saved current limit is back.
+	 */
+	if (restore_ilim) {
+		err = spmi_ext_register_writel(led->spmi_dev->ctrl,
+			led->spmi_dev->sid, WLED_BOOST_LIMIT_REG(led->base),
+			&ilim_val, 1);
+		if (err) {
+			dev_err(&led->spmi_dev->dev,
+				"WLED limit restore failed (%d)\n", err);
+			return rc;
+		}
+	}
+	if (restore_sinks) {
+		err = spmi_ext_register_writel(led->spmi_dev->ctrl,
+			led->spmi_dev->sid, WLED_CURR_SINK_REG(led->base),
+			&sink_val, 1);
+		if (err)
+			dev_err(&led->spmi_dev->dev,
+				"WLED sink restore failed (%d)\n", err);
+	}
+	return rc;
 }
 
 static int qpnp_mpp_set(struct qpnp_led_data *led)
