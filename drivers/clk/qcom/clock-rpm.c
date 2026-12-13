@@ -14,6 +14,7 @@
 #define pr_fmt(fmt) "%s: " fmt, __func__
 
 #include <linux/err.h>
+#include <linux/e470s_bootdiag.h>
 #include <linux/rtmutex.h>
 #include <linux/clk/msm-clk-provider.h>
 #include <soc/qcom/clock-rpm.h>
@@ -261,8 +262,10 @@ static enum handoff rpm_clk_handoff(struct clk *clk)
 	 * of directly using the RPM driver APIs.
 	 */
 	rc = rpm_clk_prepare(clk);
-	if (rc < 0)
+	if (rc < 0) {
+		e470s_diag_step("C20_RPM_FAIL", rc);
 		return HANDOFF_DISABLED_CLK;
+	}
 
 	return HANDOFF_ENABLED_CLK;
 }

@@ -15,6 +15,7 @@
  */
 
 #include <linux/kernel.h>
+#include <linux/e470s_bootdiag.h>
 #include <linux/err.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
@@ -1108,38 +1109,101 @@ int __init msm_clock_init(struct clock_init_data *data)
 	return 0;
 }
 
+#ifdef CONFIG_E470S_BOOTDIAG
+/* Keep at most 512 clock triples and 64 supply pairs in the existing ring.
+ * D/U/F carry an ordinal. V carries an ordinal, R the unvote return code.
+ * Use only clock provider labels, never pointers or hardware register values.
+ */
+static void __init handoff_step(char phase, const char *name, int value)
+{
+	char tag[32] = "C20_D_";
+	unsigned int i = 6;
+
+	tag[4] = phase;
+	while (name && *name && i < sizeof(tag) - 1) {
+		char c = *name++;
+
+		if (c >= 'a' && c <= 'z')
+			c -= 'a' - 'A';
+		if ((c < 'A' || c > 'Z') && (c < '0' || c > '9'))
+			c = '_';
+		tag[i++] = c;
+	}
+	tag[i] = 0;
+	e470s_diag_step(tag, value);
+}
+#endif
+
 static int __init clock_late_init(void)
 {
 	struct handoff_clk *h, *h_temp;
 	struct handoff_vdd *v, *v_temp;
 	struct clock_init_data *initdata, *initdata_temp;
 	int ret = 0;
+#ifdef CONFIG_E470S_BOOTDIAG
+	unsigned int clocks = 0, supplies = 0;
+#endif
+
+	e470s_diag_step("C20_ENTER", 0);
 
 	pr_info("%s: Removing enables held for handed-off clocks\n", __func__);
 
+	e470s_diag_step("C20_LOCK_IN", 0);
 	mutex_lock(&msm_clock_init_lock);
+	e470s_diag_step("C20_LOCKED", 0);
 
 	list_for_each_entry_safe(initdata, initdata_temp,
 					&initdata_list, list) {
+		e470s_diag_step("C20_CB_IN", 0);
 		ret = initdata->late_init();
+		e470s_diag_step("C20_CB_RET", ret);
 		if (ret)
 			pr_err("%s: %pS failed late_init.\n", __func__,
 				initdata);
 	}
 
 	list_for_each_entry_safe(h, h_temp, &handoff_list, list) {
+#ifdef CONFIG_E470S_BOOTDIAG
+		/* Same order as the clk_disable_unprepare() inline. */
+		if (++clocks <= 512)
+			handoff_step('D', h->clk->dbg_name, clocks);
+		else if (clocks == 513)
+			e470s_diag_step("C20_CLK_LIMIT", clocks);
+		clk_disable(h->clk);
+		if (clocks <= 512)
+			handoff_step('U', h->clk->dbg_name, clocks);
+		clk_unprepare(h->clk);
+		if (clocks <= 512)
+			handoff_step('F', h->clk->dbg_name, clocks);
+#else
 		clk_disable_unprepare(h->clk);
+#endif
 		list_del(&h->list);
 		kfree(h);
 	}
 
 	list_for_each_entry_safe(v, v_temp, &handoff_vdd_list, list) {
+#ifdef CONFIG_E470S_BOOTDIAG
+		int rc;
+
+		if (++supplies <= 64)
+			handoff_step('V', v->vdd_class->class_name, supplies);
+		else if (supplies == 65)
+			e470s_diag_step("C20_VDD_LIMIT", supplies);
+		rc = unvote_vdd_level(v->vdd_class,
+				      v->vdd_class->num_levels - 1);
+		if (supplies <= 64)
+			handoff_step('R', v->vdd_class->class_name, rc);
+#else
 		unvote_vdd_level(v->vdd_class, v->vdd_class->num_levels - 1);
+#endif
 		list_del(&v->list);
 		kfree(v);
 	}
 
+	e470s_diag_step("C20_UNLOCK", ret);
 	mutex_unlock(&msm_clock_init_lock);
+	e470s_diag_step("C20_DONE", ret);
 
 	return ret;
 }
