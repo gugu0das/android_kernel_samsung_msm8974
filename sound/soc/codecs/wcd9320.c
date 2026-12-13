@@ -7311,9 +7311,9 @@ static int wcd9xxx_ssr_register(struct wcd9xxx *control,
 				int (*device_up_cb)(struct wcd9xxx *wcd9xxx),
 				void *priv)
 {
+	control->ssr_priv = priv;
 	control->dev_down = device_down_cb;
 	control->post_reset = device_up_cb;
-	control->ssr_priv = priv;
 	return 0;
 }
 
@@ -7398,9 +7398,6 @@ static int taiko_codec_probe(struct snd_soc_codec *codec)
 	codec->control_data = dev_get_drvdata(codec->dev->parent);
 	control = codec->control_data;
 
-	wcd9xxx_ssr_register(control, taiko_device_down,
-			     taiko_post_reset_cb, (void *)codec);
-
 	dev_info(codec->dev, "%s()\n", __func__);
 
 	taiko = kzalloc(sizeof(struct taiko_priv), GFP_KERNEL);
@@ -7447,7 +7444,7 @@ static int taiko_codec_probe(struct snd_soc_codec *codec)
 				rco_clk_rate, true);
 	if (ret) {
 		pr_err("%s: mbhc init failed %d\n", __func__, ret);
-		goto err_init;
+		goto err_mbhc;
 	}
 	taiko->mbhc_initialized = true;
 
@@ -7564,15 +7561,32 @@ static int taiko_codec_probe(struct snd_soc_codec *codec)
 	snd_soc_dapm_sync(dapm);
 
 	codec->ignore_pmdown_time = 1;
+	/* Publish reset callbacks only after all IRQs are owned. */
+	wcd9xxx_ssr_register(control, taiko_device_down,
+			    taiko_post_reset_cb, codec);
 	return ret;
 
 err_irq:
-	taiko_cleanup_irqs(taiko);
-err_pdata:
+	/* Both channel arrays are views of one allocation. */
+	control->num_rx_port = 0;
+	control->num_tx_port = 0;
+	control->rx_chs = NULL;
+	control->tx_chs = NULL;
 	kfree(ptr);
 err_nomem_slimch:
-	kfree(taiko);
+	if (spkr_drv_wrnd > 0) {
+		WCD9XXX_BG_CLK_LOCK(&taiko->resmgr);
+		wcd9xxx_resmgr_put_bandgap(&taiko->resmgr,
+					   WCD9XXX_BANDGAP_AUDIO_MODE);
+		WCD9XXX_BG_CLK_UNLOCK(&taiko->resmgr);
+	}
+err_pdata:
+	taiko_cleanup_mbhc(taiko);
+err_mbhc:
+	wcd9xxx_resmgr_deinit(&taiko->resmgr);
 err_init:
+	snd_soc_codec_set_drvdata(codec, NULL);
+	kfree(taiko);
 	return ret;
 }
 static int taiko_codec_remove(struct snd_soc_codec *codec)
