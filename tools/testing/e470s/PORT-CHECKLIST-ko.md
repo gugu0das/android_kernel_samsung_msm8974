@@ -1,8 +1,44 @@
-# SHV-E470S · MagMa 3.10 포팅 점검표 04
+# SHV-E470S · MagMa 3.10 포팅 점검표 05
 
 2026년 12월 13일 KST · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
-**이번 결과** — 코덱 종료와 이어잭 알림 처리가 겹칠 때 잠금을 너무 일찍 파기하는 문제를 ARM에서 재현하고 수정했다. 두 칩 ID의 52개 시험에서 수정 후 잠금 경고가 없었다. BOOT10의 새 실기기 로그는 확인되지 않았다. 이번 결과로 검은 화면이나 부팅 정지의 원인을 판단할 수 없다.
+**이번 결과** — r00의 이어잭 감지기가 코덱 재시작 중 초기화에 실패하면 성공을 반환하고, 종료 시 이미 소유하지 않는 IRQ 6개를 해제하려 했다. r03에서도 별도의 SLIMbus IRQ 요청 실패 후 미등록 IRQ 해제가 재현됐다. 세 가지 수정과 ARM 회귀를 독립 로컬 가지에 남겼다. 새 BOOT10 실기기 로그는 확인되지 않았다. 이 결과로 부팅 정지나 검은 화면의 원인을 확정할 수 없다.
+
+## 05 · 코덱 등록 실패와 다음 재시작
+
+**검증 기준** · 04차 `c1934d062b3`과 수정 후 코드를 같은 BOOT10 설정으로 비교했다. 대상은 `e470s/local-3.10-r00-buttons`다. 두 칩 ID 각각 r00은 내부 이어잭 감지기(MBHC)를 시작하고 r03은 외부 감지기를 사용한다. 3.10의 r03도 코덱 등록 때 MBHC 기본 IRQ 6개를 요청한다. 따라서 감지 시작 여부만으로 종료를 결정하면 r03에 자원이 남는다.
+
+| 경로 | 04차에서 확인한 문제 | 05차 수정 |
+|---|---|---|
+| r00 재시작, 기본 IRQ 6곳 중 하나가 `-EBUSY` | 이미 오류 정리로 알림과 잠금을 해제했다. SLIMbus IRQ 등록에 성공하면 0을 반환했다. 이어서 종료하면 미소유 IRQ 6개와 알림·잠금을 다시 해제하려 했다. | `bd92730f6d4` · 초기화 완료, 감지 시작, 다음 재시작 때 복구할 필요를 나눠 관리한다. 초기화 성공 뒤에만 debugfs 항목을 만든다. |
+| r00 기본 등록 성공 후 스위치 IRQ 28 실패 | 기본 6개는 유지됐지만 감지 시작 실패가 가려지고 이후 재시작에서도 감지를 건너뛰었다. | 같은 커밋에서 기본 자원을 한 번만 정리한다. 다음 재시작 때 기존 감지를 복구한다. 명시적으로 종료하면 재시도하지 않는다. |
+| 양쪽 보드의 SLIMbus IRQ 0 실패 | 다음 재시작 또는 제거 시 등록되지 않은 IRQ를 해제하려 했다. | `84b26287378` · SLIMbus IRQ를 실제로 얻었을 때만 해제한다. 표의 IRQ 번호는 코덱 내부 번호다. |
+| 최초 코덱 등록 중 메모리, 보드 설정, IRQ 실패 | 등록 전부터 재시작 콜백을 노출했다. 실패 위치에 따라 IRQ나 알림이 남거나 이미 해제한 상태를 가리켰다. ASoC는 실패한 probe에 대해 remove를 호출하지 않는다. | `16e51a27de2` · 등록 성공 후 콜백을 연결한다. 실패 지점까지 얻은 자원을 역순으로 정리하고, 한 번 할당한 채널 배열의 두 참조를 비운다. 획득한 기준 전원 참조만 반납한다. |
+
+**오류 전달과 복구 범위** · 보드 설정, MBHC, 기기별 오디오 설정, SLIMbus IRQ 복원 순서에서 처음 발생한 오류를 `wcd9xxx_slim_device_up`까지 유지한다. 다른 복원 단계도 실행한다. 상위 `drivers/slimbus/slimbus.c`의 `slim_report`는 현재 반환값에 따라 재시도하지 않는다. 후속으로 정상적인 하위 시스템 재시작(SSR)이 들어온 경우에만 재등록을 확인했다. 즉시 복구나 Android 알림 전달은 보장하지 않는다.
+
+### 다른 기기와 원본 대조
+
+- [삼성 LeeG 3.4 소스 기준](https://github.com/gugu0das/android_kernel_samsung_msm8974/blob/54ec8a5e8bac69f5bf0629abd61ab0e284f3a839/sound/soc/codecs/wcd9320.c)과 부팅 확인 로컬 `5cc10ab0`에서 JACTIVE의 보드별 감지 분기와 재시작 순서를 대조했다. 3.4의 리비전 조건을 3.10 종료 코드에 그대로 넣으면 r03 기본 등록을 놓친다.
+- [LG G2 공통 DT](https://github.com/CAFans/android_kernel_lge_msm8974/blob/251c5495f8380c0d8d6c21282a83cb394fcbc41f/arch/arm/boot/dts/lge/msm8974-lge-g2-common/msm8974-lge-sound.dtsi)와 [한국형 G2 설정](https://github.com/CAFans/android_kernel_lge_msm8974/blob/251c5495f8380c0d8d6c21282a83cb394fcbc41f/arch/arm/boot/dts/lge/msm8974-g2-kr/msm8974-g2-kr-sound.dtsi)은 Taiko와 Maxim 외부 감지기를 기술한다. [이식 기반의 공통 코덱](https://github.com/CAFans/android_kernel_lge_msm8974/blob/251c5495f8380c0d8d6c21282a83cb394fcbc41f/sound/soc/codecs/wcd9320.c#L7154-L7226)에서 재시작 뒤 IRQ 결과가 앞선 오류를 덮는 순서를 확인했다. LG의 핀·전압·감지 설정은 옮기지 않았다.
+- Qualcomm의 [기존 중복 해제 수정](https://github.com/CAFans/android_kernel_lge_msm8974/commit/a3e60bb734aef2ef33d402236e97c32e38af20f2)과 [재시작 뒤 IRQ 재등록](https://github.com/CAFans/android_kernel_lge_msm8974/commit/40d755d8b27f0458c04becf791cd8250d6efcb68)은 모두 현재 가지의 조상 커밋이다. 버튼 IRQ 중복 해제 수정과 정상 재등록은 유지했고, 실패 경로의 소유권과 반환값을 보완했다.
+- Nexus 5에서 확인한 [LineageOS hammerhead 기준](https://github.com/LineageOS/android_kernel_lge_hammerhead/blob/c5a14cf7a454abdf91515526b6b5c24e066f932b/Makefile#L1-L3)은 3.4.0이다. [재시작 콜백](https://github.com/LineageOS/android_kernel_lge_hammerhead/blob/c5a14cf7a454abdf91515526b6b5c24e066f932b/sound/soc/codecs/wcd9320.c#L6350-L6380)은 감지 시작 성공 시에만 시작 상태를 기록한다. 이후 SLIMbus 등록 결과로 오류를 덮는 문제는 남아 있어 그대로 적용하지 않았다. 이 자료로 다른 Nexus 5 포팅본의 버전까지 판단하지 않았다.
+
+### ARM 검증
+
+`82f0bbba9fe`의 시험은 배포본 네 DT의 보드 분기를 읽고, 같은 코덱 인스턴스에서 `taiko_codec_probe` → `wcd9xxx_slim_device_down/up` → `taiko_post_reset_cb` → `taiko_codec_remove`를 실행한다. 재시도는 다음 down/up을 호출해 드라이버가 수행하도록 했다. 물리 IRQ, 할당, debugfs, 잠금과 레지스터, 클럭·보정, ADSP 준비와 오디오 설정 결과는 모의 입력이다. 알림 목록 및 기존 04차 잠금 경합 시험은 별도로 확인했다.
+
+| 각 칩 ID에 적용한 시나리오 | r00 | r03 |
+|---|---:|---:|
+| 최초 등록 실패 10곳 × 코덱 버전 2종 | 20 | 20 |
+| IRQ 실패 후 직접 제거 또는 다음 SSR을 거쳐 제거 | 16 | 2 |
+| 정상 및 복수 오류의 우선순위 | 6 | 4 |
+| 반복 실패 후 명시적 중단 또는 두 번의 정상 SSR | 4 | 0 |
+| 합계 | 46 | 26 |
+
+- 수정 전에는 정상 대조를 포함해 136건을 실행했다. 수정 후에는 공통 136건과 반복 실패 8건을 더해 **144건 모두 통과**했다. 04차의 52개 알림·잠금 순서와 기존 키 입력, 재판정, 분리·재연결, r03 1만 입력 및 21개 등록 실패 검사도 통과했다.
+- ARM GCC 4.8로 관련 소스 네 개를 두 번 빌드해 동일한 시험 ELF를 확인했다. `git diff --check`와 커널 C 변경 대상 `checkpatch.pl --no-tree --no-signoff`를 통과했다. BOOT10 ZIP을 다시 열어 CRC, boot.img, 네 DT, RD1, 3.4 원복본 SHA-256을 확인했다.
+- **검증 한계** · 정상 등록 뒤 채널 할당과 실제 오디오 신호, 제거와 별도 콜백이 동시에 진행되는 모든 순서는 미검증이다. 전체 커널이나 새 부팅 이미지는 만들지 않았다. 실기기·PC 접근, 원격 게시와 전압·클럭·보호 설정 변경은 없었다.
 
 ## 04 · 이어잭 알림 처리와 코덱 종료 순서
 
@@ -88,6 +124,7 @@
 | 02 이어잭 분리 | `e470s/local-3.10-r00-buttons` · 수정 `9486c1ef4ad` · 회귀 `89103d0a915` | 01 후속. 두 ARM 오브젝트와 호스트 회귀만 검증 |
 | 03 코덱 재시작 | `e470s/local-3.10-r00-buttons` · `666d4401a42`, `ca2619bc386`, `b71be2ad5ac`, `16933cee880` · 회귀 `6e5450bdfd2` | Taiko 종료·재등록, 잭 감지 IRQ 소유권, 입력 코어 검증. 로컬 전용 |
 | 04 코덱 알림 | `e470s/local-3.10-r00-buttons` · `6178e76812e`, `e12a8fe12fd` · 회귀 `b96db45dcfe` | 알림 해제와 잠금 수명. 로컬 전용 |
+| 05 코덱 오류 복구 | `e470s/local-3.10-r00-buttons` · `bd92730f6d4`, `84b26287378`, `16e51a27de2` · 회귀 `82f0bbba9fe` | 초기화 실패와 다음 SSR, 제거 검증. 로컬 전용 |
 
 ## 기능별 진척
 
@@ -108,7 +145,8 @@
 | r03 유선 헤드셋 | 수정·회귀 통과 | `98377a8b49d`, `18f67aa3c31`, `5ca450e65c4` · 외부 sec_jack 경로, 1만 입력, 21개 초기화 실패 단계, ADC 경계·절전 복귀 | sec_jack은 연결 전에도 등록됨. 음성·마이크와 실제 버튼은 실기기 필요 |
 | r00 유선 헤드셋 | BOOT10 결함 → 실험 가지 수정·회귀 통과 | `66206761281`, `3411a23c853`에서 FSA8038과 키 누락 확인. `d9535645aae`, `5ca450e65c4`에서 키 연결과 중복 설정 검증. `9486c1ef4ad`, `89103d0a915`에서 분리·재연결 회귀 통과 | 실제 보정표 선택과 62mV 경계는 실기기 필요 |
 | 코덱 재시작과 제거 | 실험 가지 수정·회귀 통과 | `6e5450bdfd2` · r00 작업과 키 상태, r03 내부 감지 미시작, r00 IRQ 등록 실패, 네 DT | 알림과 종료가 겹치는 순서는 04에서 검증 |
-| 코덱 알림과 잠금 | 실험 가지 수정·회귀 통과 | `b96db45dcfe` · 종료·오류 정리·등록 해제·상태 전환 52건 | 재시작 콜백 자체의 오류 전달과 후속 제거는 미검토 |
+| 코덱 알림과 잠금 | 실험 가지 수정·회귀 통과 | `b96db45dcfe` · 종료·오류 정리·등록 해제·상태 전환 52건 | 재시작 실패와 후속 제거는 05에서 확인 |
+| 코덱 등록·복구 실패 | 실험 가지 수정·회귀 통과 | `82f0bbba9fe` · 네 DT 144건 | 실제 SLIMbus 채널 할당과 오디오 출력은 미검증 |
 | 카메라 HAL, SSP 센서허브, 모뎀·통화 | 미검토 | `703a65b9a0a`의 PIL·SMD 부분 검증 및 `b973db6fce5` 기준 잔여 범위 | 각 HAL과 끝까지 연결되는지는 미확인 |
 
 ## 01 · r00의 볼륨 키 연결과 보정표
@@ -134,7 +172,7 @@
 
 `tools/testing/e470s`에서 다음과 같이 재현한다. 기존 두 빌드, 배포본에서 꺼낸 원본 파일, 쓰기 가능한 임시 경로 TMPDIR, ARM GCC 4.8, Unicorn 2.1.4가 필요하다. ELF 주소는 해시가 일치하는 빌드에 한정한다. 출력 ELF는 호스트 회귀 전용이다.
 
-이전 버전 대조용 ELF는 해당 커밋의 `build_r00_mbhc.py`로 만든다. 01 `33ec44de770`과 02 `994e473f28a`는 기본 옵션으로, 03 `c8fa410c16b`는 `--taiko`로 만들고 각각 BEFORE, BEFORE02, BEFORE03에 지정한다. 수정 후만 확인할 때는 `--before`와 그 인자를 생략한다. 04에서 `--taiko`는 코덱과 자원 관리자를 모두 연결한다. 소스 경로 문자열이 ELF 해시에 영향을 줄 수 있다.
+이전 버전 대조용 ELF는 해당 커밋의 `build_r00_mbhc.py`로 만든다. 01 `33ec44de770`과 02 `994e473f28a`는 기본 옵션으로, 03 `c8fa410c16b`는 `--taiko`로 만들고 각각 BEFORE, BEFORE02, BEFORE03에 지정한다. 수정 후만 확인할 때는 `--before`와 그 인자를 생략한다. 04 `c1934d062b3`은 `--taiko`로 만들어 BEFORE04에 지정한다. 04부터 `--taiko`는 코덱과 자원 관리자를 모두 연결한다. 소스 경로 문자열이 ELF 해시에 영향을 줄 수 있다.
 
 ```sh
 python3 -B build_r00_mbhc.py "$BUILD10" "$TMPDIR/r00.elf" --taiko
@@ -144,6 +182,7 @@ python3 -B check_r00_unplug.py "$BUILD10" "$IMG10" "$TMPDIR/r00.elf" --before "$
 python3 -B check_r00_restart.py "$BUILD10" "$IMG10" "$TMPDIR/r00.elf" --before "$BEFORE02"
 python3 -B check_r00_correction.py "$BUILD10" "$IMG10" "$TMPDIR/r00.elf" --before "$BEFORE02"
 python3 -B check_mbhc_notify.py "$BUILD10" "$IMG10" "$TMPDIR/r00.elf" --before "$BEFORE03"
+python3 -B check_taiko_reset.py "$BUILD10" "$IMG10" "$TMPDIR/r00.elf" --before "$BEFORE04"
 E470S_ARM_HEADSET=1 python3 -B check_r03_headset.py
 ```
 
@@ -159,5 +198,6 @@ E470S_ARM_HEADSET=1 python3 -B check_r03_headset.py
 | 02 ARM 회귀 ELF | `76673b33cb02e4d624285715af26f71e96a0365a7b84d2ffd4a4c7196e930b82` |
 | 03 ARM 회귀 ELF | `e4317a3af30a812769d9dd4215df6f501fa34c78018c605da25bb78bfa1d95ff` |
 | 04 ARM 회귀 ELF | `b1aeefe5d9ae5cd68d4e7b2100c18c2c0e9b33ef2f1304f65ca0c70a637fd7fc` |
+| 05 ARM 회귀 ELF | `da3d246acc8e3e33cf01cf8e6245d23be8bd6b4ee6cc6fac85e1f99888896fc7` |
 
-**다음 한 가지** — 새 BOOT10 로그가 없으면 `taiko_post_reset_cb`에서 내부 감지기 재초기화가 실패한 뒤 `taiko_codec_remove`까지 이어지는 경로를 검사한다. 실패가 호출자에게 전달되는지, 이미 정리한 IRQ와 알림을 다시 해제하는지 확인한다. 이번에 시험 코드가 직접 재등록한 결과와 드라이버의 자동 복구는 구분한다. 새 로그가 들어오면 실행 빌드와 S1 인계를 우선 확인한다.
+**다음 한 가지** — 새 BOOT10 로그가 없으면 `msm_audrx_init`에서 `taiko_set_channel_map`과 `wcd9xxx_init_slimslave`까지 추적한다. Taiko가 RX와 TX 배열을 한 번에 할당하는데 공통 코드의 할당 실패 처리에서는 두 포인터를 개별 해제한다. 반대쪽 참조가 남는지, 일부 채널을 얻은 뒤 실패해도 상위 초기화가 계속되는지 ARM에서 먼저 확인한다. 05차는 실제 채널 할당 전까지의 코덱 등록과 재시작에 한정했다. 새 부팅 로그가 확인되면 실행 빌드와 S1 인계 판독을 우선한다.
