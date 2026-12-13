@@ -1226,8 +1226,11 @@ static int ngd_slim_rx_msgq_thread(void *data)
 	u8 msg_len = 0;
 
 	while (!kthread_should_stop()) {
-		set_current_state(TASK_INTERRUPTIBLE);
-		wait_for_completion(notify);
+		/* Check for stop on every wake, even without RX data. */
+		wait_event(notify->wait, kthread_should_stop() ||
+			   try_wait_for_completion(notify));
+		if (kthread_should_stop())
+			break;
 		/* 1 irq notification per message */
 		if (dev->use_rx_msgqs != MSM_MSGQ_ENABLED) {
 			msm_slim_rx_dequeue(dev, (u8 *)buffer);
@@ -1644,9 +1647,9 @@ static int ngd_slim_remove(struct platform_device *pdev)
 		sysfs_remove_file(&dev->dev->kobj,
 				&dev_attr_debug_mask.attr);
 	pm_runtime_disable(&pdev->dev);
+	kthread_stop(dev->rx_msgq_thread);
 	free_irq(dev->irq, dev);
 	slim_del_controller(&dev->ctrl);
-	kthread_stop(dev->rx_msgq_thread);
 	iounmap(dev->bam.base);
 	iounmap(dev->base);
 	kfree(dev->wr_comp);
