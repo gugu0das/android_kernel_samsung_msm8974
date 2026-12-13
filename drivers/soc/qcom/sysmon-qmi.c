@@ -78,8 +78,10 @@ struct sysmon_qmi_data {
 };
 
 static LIST_HEAD(sysmon_list);
-static DEFINE_MUTEX(sysmon_list_lock);
+/* Serialize list membership, synchronous requests and handle changes. */
 static DEFINE_MUTEX(sysmon_lock);
+/* Notification runs in atomic context. RX must not wait on a sender. */
+static DEFINE_SPINLOCK(sysmon_rx_lock);
 
 static void sysmon_clnt_recv_msg(struct work_struct *work);
 static void sysmon_clnt_svc_arrive(struct work_struct *work);
@@ -95,16 +97,7 @@ static const int notif_map[SUBSYS_NOTIF_TYPE_COUNT] = {
 static void sysmon_ind_cb(struct qmi_handle *handle, unsigned int msg_id,
 			void *msg, unsigned int msg_len, void *ind_cb_priv)
 {
-	struct sysmon_qmi_data *data = NULL, *temp;
-
-	mutex_lock(&sysmon_list_lock);
-	list_for_each_entry(temp, &sysmon_list, list)
-		if (!strcmp(temp->name, (char *)ind_cb_priv))
-			data = temp;
-	mutex_unlock(&sysmon_list_lock);
-
-	if (!data)
-		return;
+	struct sysmon_qmi_data *data = ind_cb_priv;
 
 	pr_debug("%s: Indication received from subsystem\n", data->name);
 	complete(&data->ind_recv);
@@ -135,46 +128,73 @@ static void sysmon_clnt_notify(struct qmi_handle *handle,
 {
 	struct sysmon_qmi_data *data = container_of(notify_priv,
 					struct sysmon_qmi_data, svc_arrive);
+	unsigned long flags;
 
-	switch (event) {
-	case QMI_RECV_MSG:
+	if (event != QMI_RECV_MSG)
+		return;
+
+	spin_lock_irqsave(&sysmon_rx_lock, flags);
+	if (handle == data->clnt_handle)
 		schedule_work(&data->svc_rcv_msg);
-		break;
-	default:
-		break;
+	spin_unlock_irqrestore(&sysmon_rx_lock, flags);
+}
+
+/*
+ * Caller holds sysmon_lock. Stop submissions before draining the system
+ * workqueue item. Destroying the QMI handle drains only its own workqueue.
+ */
+static void sysmon_disconnect(struct sysmon_qmi_data *data)
+{
+	struct qmi_handle *handle;
+	unsigned long flags;
+
+	spin_lock_irqsave(&sysmon_rx_lock, flags);
+	handle = data->clnt_handle;
+	data->clnt_handle = NULL;
+	spin_unlock_irqrestore(&sysmon_rx_lock, flags);
+
+	if (handle) {
+		cancel_work_sync(&data->svc_rcv_msg);
+		qmi_handle_destroy(handle);
 	}
 }
 
 static void sysmon_clnt_svc_arrive(struct work_struct *work)
 {
-	int rc;
 	struct sysmon_qmi_data *data = container_of(work,
 					struct sysmon_qmi_data, svc_arrive);
+	struct qmi_handle *handle;
+	unsigned long flags;
+	int rc;
 
-	/* Create a Local client port for QMI communication */
-	data->clnt_handle = qmi_handle_create(sysmon_clnt_notify, work);
-	if (!data->clnt_handle) {
+	mutex_lock(&sysmon_lock);
+	sysmon_disconnect(data);
+	handle = qmi_handle_create(sysmon_clnt_notify, work);
+	if (!handle) {
 		pr_err("QMI client handle alloc failed for %s\n", data->name);
-		return;
+		goto out;
 	}
 
-	rc = qmi_connect_to_service(data->clnt_handle, SSCTL_SERVICE_ID,
+	rc = qmi_connect_to_service(handle, SSCTL_SERVICE_ID,
 					SSCTL_VER_2, data->instance_id);
 	if (rc < 0) {
-		pr_err("%s: Could not connect handle to service\n",
-								data->name);
-		qmi_handle_destroy(data->clnt_handle);
-		data->clnt_handle = NULL;
-		return;
+		pr_err("%s: Could not connect handle to service\n", data->name);
+		qmi_handle_destroy(handle);
+		goto out;
 	}
-	pr_info("Connection established between QMI handle and %s's SSCTL service\n"
-								, data->name);
 
-	rc = qmi_register_ind_cb(data->clnt_handle, sysmon_ind_cb,
-							(void *)data->name);
+	rc = qmi_register_ind_cb(handle, sysmon_ind_cb, data);
 	if (rc < 0)
 		pr_warn("%s: Could not register the indication callback\n",
 								data->name);
+
+	spin_lock_irqsave(&sysmon_rx_lock, flags);
+	data->clnt_handle = handle;
+	spin_unlock_irqrestore(&sysmon_rx_lock, flags);
+	pr_info("Connection established between QMI handle and %s's SSCTL service\n"
+								, data->name);
+out:
+	mutex_unlock(&sysmon_lock);
 }
 
 static void sysmon_clnt_svc_exit(struct work_struct *work)
@@ -182,22 +202,41 @@ static void sysmon_clnt_svc_exit(struct work_struct *work)
 	struct sysmon_qmi_data *data = container_of(work,
 					struct sysmon_qmi_data, svc_exit);
 
-	qmi_handle_destroy(data->clnt_handle);
-	data->clnt_handle = NULL;
+	mutex_lock(&sysmon_lock);
+	sysmon_disconnect(data);
+	mutex_unlock(&sysmon_lock);
 }
 
 static void sysmon_clnt_recv_msg(struct work_struct *work)
 {
-	int ret;
 	struct sysmon_qmi_data *data = container_of(work,
 					struct sysmon_qmi_data, svc_rcv_msg);
+	struct qmi_handle *handle;
+	unsigned long flags;
+	int ret;
 
 	do {
-		pr_debug("%s: Notified about a Receive event\n", data->name);
-	} while ((ret = qmi_recv_msg(data->clnt_handle)) == 0);
+		spin_lock_irqsave(&sysmon_rx_lock, flags);
+		handle = data->clnt_handle;
+		spin_unlock_irqrestore(&sysmon_rx_lock, flags);
+		if (!handle)
+			return;
+		ret = qmi_recv_msg(handle);
+	} while (!ret);
 
 	if (ret != -ENOMSG)
 		pr_err("%s: Error receiving message\n", data->name);
+}
+
+/* The caller keeps sysmon_lock until the request completes. */
+static struct sysmon_qmi_data *sysmon_find_locked(const char *name)
+{
+	struct sysmon_qmi_data *data;
+
+	list_for_each_entry(data, &sysmon_list, list)
+		if (!strcmp(data->name, name))
+			return data;
+	return NULL;
 }
 
 struct qmi_ssctl_subsys_event_req_msg {
@@ -305,7 +344,7 @@ int sysmon_send_event(struct subsys_desc *dest_desc,
 	struct qmi_ssctl_subsys_event_req_msg req;
 	struct msg_desc req_desc, resp_desc;
 	struct qmi_ssctl_subsys_event_resp_msg resp = { { 0, 0 } };
-	struct sysmon_qmi_data *data = NULL, *temp;
+	struct sysmon_qmi_data *data;
 	const char *event_ss = event_desc->name;
 	const char *dest_ss = dest_desc->name;
 	int ret;
@@ -314,16 +353,15 @@ int sysmon_send_event(struct subsys_desc *dest_desc,
 		|| dest_ss == NULL)
 		return -EINVAL;
 
-	mutex_lock(&sysmon_list_lock);
-	list_for_each_entry(temp, &sysmon_list, list)
-		if (!strcmp(temp->name, dest_desc->name))
-			data = temp;
-	mutex_unlock(&sysmon_list_lock);
-
-	if (!data)
+	mutex_lock(&sysmon_lock);
+	data = sysmon_find_locked(dest_ss);
+	if (!data) {
+		mutex_unlock(&sysmon_lock);
 		return -EINVAL;
+	}
 
 	if (!data->clnt_handle) {
+		mutex_unlock(&sysmon_lock);
 		pr_debug("No SSCTL_V2 support for %s. Revert to SSCTL_V0\n",
 								dest_ss);
 		ret = sysmon_send_event_no_qmi(dest_desc, event_desc, notif);
@@ -347,7 +385,6 @@ int sysmon_send_event(struct subsys_desc *dest_desc,
 	resp_desc.max_msg_len = QMI_SSCTL_RESP_MSG_LENGTH;
 	resp_desc.ei_array = qmi_ssctl_subsys_event_resp_msg_ei;
 
-	mutex_lock(&sysmon_lock);
 	ret = qmi_send_req_wait(data->clnt_handle, &req_desc, &req,
 		sizeof(req), &resp_desc, &resp, sizeof(resp), SERVER_TIMEOUT);
 	if (ret < 0) {
@@ -411,7 +448,7 @@ int sysmon_send_shutdown(struct subsys_desc *dest_desc)
 {
 	struct msg_desc req_desc, resp_desc;
 	struct qmi_ssctl_shutdown_resp_msg resp = { { 0, 0 } };
-	struct sysmon_qmi_data *data = NULL, *temp;
+	struct sysmon_qmi_data *data;
 	const char *dest_ss = dest_desc->name;
 	char req = 0;
 	int ret;
@@ -419,16 +456,15 @@ int sysmon_send_shutdown(struct subsys_desc *dest_desc)
 	if (dest_ss == NULL)
 		return -EINVAL;
 
-	mutex_lock(&sysmon_list_lock);
-	list_for_each_entry(temp, &sysmon_list, list)
-		if (!strcmp(temp->name, dest_desc->name))
-			data = temp;
-	mutex_unlock(&sysmon_list_lock);
-
-	if (!data)
+	mutex_lock(&sysmon_lock);
+	data = sysmon_find_locked(dest_ss);
+	if (!data) {
+		mutex_unlock(&sysmon_lock);
 		return -EINVAL;
+	}
 
 	if (!data->clnt_handle) {
+		mutex_unlock(&sysmon_lock);
 		pr_debug("No SSCTL_V2 support for %s. Revert to SSCTL_V0\n",
 								dest_ss);
 		ret = sysmon_send_shutdown_no_qmi(dest_desc);
@@ -447,7 +483,6 @@ int sysmon_send_shutdown(struct subsys_desc *dest_desc)
 	resp_desc.ei_array = qmi_ssctl_shutdown_resp_msg_ei;
 
 	INIT_COMPLETION(data->ind_recv);
-	mutex_lock(&sysmon_lock);
 	ret = qmi_send_req_wait(data->clnt_handle, &req_desc, &req,
 		sizeof(req), &resp_desc, &resp, sizeof(resp), SERVER_TIMEOUT);
 	if (ret < 0) {
@@ -557,7 +592,7 @@ int sysmon_get_reason(struct subsys_desc *dest_desc, char *buf, size_t len)
 {
 	struct msg_desc req_desc, resp_desc;
 	struct qmi_ssctl_get_failure_reason_resp_msg resp;
-	struct sysmon_qmi_data *data = NULL, *temp;
+	struct sysmon_qmi_data *data;
 	const char *dest_ss = dest_desc->name;
 	const char expect[] = "ssr:return:";
 	char req = 0;
@@ -566,16 +601,15 @@ int sysmon_get_reason(struct subsys_desc *dest_desc, char *buf, size_t len)
 	if (dest_ss == NULL || buf == NULL || len == 0)
 		return -EINVAL;
 
-	mutex_lock(&sysmon_list_lock);
-	list_for_each_entry(temp, &sysmon_list, list)
-		if (!strcmp(temp->name, dest_desc->name))
-			data = temp;
-	mutex_unlock(&sysmon_list_lock);
-
-	if (!data)
+	mutex_lock(&sysmon_lock);
+	data = sysmon_find_locked(dest_ss);
+	if (!data) {
+		mutex_unlock(&sysmon_lock);
 		return -EINVAL;
+	}
 
 	if (!data->clnt_handle) {
+		mutex_unlock(&sysmon_lock);
 		pr_debug("No SSCTL_V2 support for %s. Revert to SSCTL_V0\n",
 								dest_ss);
 		ret = sysmon_get_reason_no_qmi(dest_desc, buf, len);
@@ -593,7 +627,6 @@ int sysmon_get_reason(struct subsys_desc *dest_desc, char *buf, size_t len)
 	resp_desc.max_msg_len = QMI_SSCTL_ERROR_MSG_LENGTH;
 	resp_desc.ei_array = qmi_ssctl_get_failure_reason_resp_msg_ei;
 
-	mutex_lock(&sysmon_lock);
 	ret = qmi_send_req_wait(data->clnt_handle, &req_desc, &req,
 		sizeof(req), &resp_desc, &resp, sizeof(resp), SERVER_TIMEOUT);
 	if (ret < 0) {
@@ -666,10 +699,10 @@ int sysmon_notifier_register(struct subsys_desc *desc)
 		return rc;
 	}
 add_list:
-	mutex_lock(&sysmon_list_lock);
+	mutex_lock(&sysmon_lock);
 	INIT_LIST_HEAD(&data->list);
 	list_add_tail(&data->list, &sysmon_list);
-	mutex_unlock(&sysmon_list_lock);
+	mutex_unlock(&sysmon_lock);
 
 	return rc;
 }
@@ -685,22 +718,27 @@ EXPORT_SYMBOL(sysmon_notifier_register);
  */
 void sysmon_notifier_unregister(struct subsys_desc *desc)
 {
-	struct sysmon_qmi_data *data = NULL, *sysmon_data, *tmp;
+	struct sysmon_qmi_data *data;
 
-	mutex_lock(&sysmon_list_lock);
-	list_for_each_entry_safe(sysmon_data, tmp, &sysmon_list, list)
-		if (!strcmp(sysmon_data->name, desc->name)) {
-			data = sysmon_data;
-			list_del(&data->list);
-		}
-	mutex_unlock(&sysmon_list_lock);
+	mutex_lock(&sysmon_lock);
+	data = sysmon_find_locked(desc->name);
+	if (data)
+		list_del(&data->list);
+	mutex_unlock(&sysmon_lock);
 
-	if (data == NULL)
+	if (!data)
 		return;
 
-	if (data->instance_id > 0)
+	if (data->instance_id > 0) {
 		qmi_svc_event_notifier_unregister(SSCTL_SERVICE_ID,
 			SSCTL_VER_2, data->instance_id, &data->notifier);
+		/* Both workers take sysmon_lock. Drain them outside it. */
+		cancel_work_sync(&data->svc_arrive);
+		cancel_work_sync(&data->svc_exit);
+		mutex_lock(&sysmon_lock);
+		sysmon_disconnect(data);
+		mutex_unlock(&sysmon_lock);
+	}
 	kfree(data);
 }
 EXPORT_SYMBOL(sysmon_notifier_unregister);
