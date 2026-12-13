@@ -21,11 +21,13 @@ bool e470s_mmss_clock(struct clk *clk);
 bool e470s_rpm_source(struct clk *clk);
 bool e470s_mmss_rpm(u32 type, u32 id, u32 key);
 bool e470s_a2_rpm(u32 type, u32 id, u32 key);
+bool e470s_cnoc_rpm(u32 type, u32 id, u32 key);
 #else
 static inline int e470s_mmss_late(void) { return 0; }
 static inline bool e470s_mmss_clock(struct clk *clk) { return false; }
 static inline bool e470s_rpm_source(struct clk *clk) { return false; }
 static inline bool e470s_a2_rpm(u32 type, u32 id, u32 key) { return false; }
+static inline bool e470s_cnoc_rpm(u32 type, u32 id, u32 key) { return false; }
 static inline bool e470s_mmss_rpm(u32 type, u32 id, u32 key) { return false; }
 #endif
 

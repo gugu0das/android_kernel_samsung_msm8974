@@ -332,6 +332,14 @@ bool e470s_mmss_rpm(u32 type, u32 id, u32 key)
 		system_state == SYSTEM_BOOTING;
 }
 
+/* Both CNOC voters share one bus resource, including the active-only peer. */
+bool e470s_cnoc_rpm(u32 type, u32 id, u32 key)
+{
+	return type == RPM_BUS_CLK_TYPE && id == CNOC_ID &&
+		key == RPM_SMD_KEY_RATE && ACCESS_ONCE(e470s_ahb_board) &&
+		system_state == SYSTEM_BOOTING;
+}
+
 /* SW enable and pin control share the XO index, but not the RPM key. */
 bool e470s_a2_rpm(u32 type, u32 id, u32 key)
 {

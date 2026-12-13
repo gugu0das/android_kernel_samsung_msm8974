@@ -1214,7 +1214,7 @@ static int msm_rpm_send_data(struct msm_rpm_request *cdata,
 	uint32_t i;
 	uint32_t msg_size;
 	int req_hdr_sz, msg_hdr_sz;
-	bool ahb = false, a2 = false;
+	bool ahb = false, tracked = false;
 	bool late = !noirq && e470s_rpm_releasing();
 
 	if (probe_status)
@@ -1302,13 +1302,14 @@ static int msm_rpm_send_data(struct msm_rpm_request *cdata,
 		u32 key = cdata->kvp[0].key;
 
 		ahb = e470s_mmss_rpm(type, id, key);
-		a2 = e470s_a2_rpm(type, id, key);
+		tracked = ahb || e470s_a2_rpm(type, id, key) ||
+			e470s_cnoc_rpm(type, id, key);
 	}
 	ret = msm_rpm_add_wait_list(cdata->msg_hdr.msg_id);
 	/* ID zero reports send failure to wait_for_ack(). Never issue a
 	 * tracked boot vote if its completion could not be allocated.
 	 */
-	if (ret && (ahb || a2)) {
+	if (ret && tracked) {
 		e470s_diag_step(ahb ? "M2_QUEUE_ERR" : "X3_QUEUE_ERR", ret);
 		return 0;
 	}
@@ -1339,7 +1340,7 @@ static int msm_rpm_send_data(struct msm_rpm_request *cdata,
 			cdata->kvp[i].valid = false;
 		cdata->msg_hdr.data_len = 0;
 		ret = cdata->msg_hdr.msg_id;
-	} else if (ret < msg_size || ((ahb || a2) && ret < 0)) {
+	} else if (ret < msg_size || (tracked && ret < 0)) {
 		struct msm_rpm_wait_data *rc;
 
 		/* msg_size is unsigned. A negative transport result must
@@ -1347,7 +1348,7 @@ static int msm_rpm_send_data(struct msm_rpm_request *cdata,
 		 */
 		if (ahb)
 			ACCESS_ONCE(e470s_ahb_id) = 0;
-		if (ahb || a2)
+		if (tracked)
 			e470s_diag_step(ahb ? "M2_WRITE_ERR" : "X3_WRITE_ERR", ret);
 		ret = 0;
 		pr_err("Failed to write data msg_size:%d ret:%d\n",
