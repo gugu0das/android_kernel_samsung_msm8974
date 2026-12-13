@@ -3895,6 +3895,21 @@ err_config_gpio:
 	return rc;
 }
 
+static void qpnp_wled_release(struct qpnp_led_data *led, bool registered)
+{
+	if (registered) {
+		if (led->dwork.work.func)
+			cancel_delayed_work_sync(&led->dwork);
+		/* LED_OFF during unregister can queue another brightness job. */
+		led_classdev_unregister(&led->cdev);
+		flush_work(&led->work);
+	}
+	if (led->workqueue)
+		destroy_workqueue(led->workqueue);
+	if (led->work.func)
+		mutex_destroy(&led->lock);
+}
+
 /* A provider can defer after earlier siblings have been registered. */
 static void qpnp_rgb_release(struct qpnp_led_data *led, bool registered)
 {
@@ -4194,6 +4209,10 @@ fail_id_check:
 			qpnp_rgb_release(&led_array[i], i < parsed_leds);
 			continue;
 		}
+		if (led_array[i].wled_cfg) {
+			qpnp_wled_release(&led_array[i], i < parsed_leds);
+			continue;
+		}
 		if (i >= parsed_leds)
 			continue;
 		led_classdev_unregister(&led_array[i].cdev);
@@ -4230,6 +4249,10 @@ static int qpnp_leds_remove(struct spmi_device *spmi)
 			qpnp_rgb_release(&led_array[i], true);
 			continue;
 		}
+		if (led_array[i].wled_cfg) {
+			qpnp_wled_release(&led_array[i], true);
+			continue;
+		}
 		cancel_work_sync(&led_array[i].work);
 		if (led_array[i].id != QPNP_ID_FLASH1_LED0 &&
 				led_array[i].id != QPNP_ID_FLASH1_LED1)
@@ -4239,8 +4262,6 @@ static int qpnp_leds_remove(struct spmi_device *spmi)
 			destroy_workqueue(led_array[i].workqueue);
 		led_classdev_unregister(&led_array[i].cdev);
 		switch (led_array[i].id) {
-		case QPNP_ID_WLED:
-			break;
 		case QPNP_ID_FLASH1_LED0:
 		case QPNP_ID_FLASH1_LED1:
 			if (led_array[i].flash_cfg->flash_reg_get)
