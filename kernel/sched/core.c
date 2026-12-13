@@ -83,6 +83,7 @@
 #include <asm/paravirt.h>
 #endif
 
+#include <linux/e470s_bootdiag.h>
 #include "sched.h"
 #include "../workqueue_internal.h"
 #include "../smpboot.h"
@@ -2746,6 +2747,9 @@ void set_task_cpu(struct task_struct *p, unsigned int new_cpu)
 struct migration_arg {
 	struct task_struct *task;
 	int dest_cpu;
+#ifdef CONFIG_E470S_BOOTDIAG
+	bool trace_exec;
+#endif
 };
 
 static int migration_cpu_stop(void *data);
@@ -4464,25 +4468,42 @@ void sched_exec(void)
 {
 	struct task_struct *p = current;
 	unsigned long flags;
-	int dest_cpu;
+	int dest_cpu, src_cpu;
+	bool trace_exec;
 
 	if (sched_enable_hmp)
 		return;
 
+	trace_exec = is_global_init(p) && e470s_pid1_loading();
+	if (trace_exec)
+		e470s_exec_step("S6_SCHED_IN", raw_smp_processor_id());
+
 	raw_spin_lock_irqsave(&p->pi_lock, flags);
 	dest_cpu = p->sched_class->select_task_rq(p, SD_BALANCE_EXEC, 0);
-	if (dest_cpu == smp_processor_id())
+	src_cpu = smp_processor_id();
+	if (dest_cpu == src_cpu)
 		goto unlock;
 
 	if (likely(cpu_active(dest_cpu))) {
 		struct migration_arg arg = { p, dest_cpu };
+		int rc;
 
 		raw_spin_unlock_irqrestore(&p->pi_lock, flags);
-		stop_one_cpu(task_cpu(p), migration_cpu_stop, &arg);
+#ifdef CONFIG_E470S_BOOTDIAG
+		arg.trace_exec = trace_exec;
+#endif
+		if (trace_exec)
+			e470s_exec_step("S6_STOP_IN", dest_cpu);
+		rc = stop_one_cpu(task_cpu(p), migration_cpu_stop, &arg);
+		if (trace_exec)
+			e470s_exec_step("S6_STOP_RET", rc);
 		return;
 	}
 unlock:
 	raw_spin_unlock_irqrestore(&p->pi_lock, flags);
+	if (trace_exec)
+		e470s_exec_step(dest_cpu == src_cpu ? "S6_SAME" : "S6_INACTIVE",
+				dest_cpu);
 }
 
 #endif
@@ -6993,6 +7014,13 @@ static int migration_cpu_stop(void *data)
 	local_irq_disable();
 	__migrate_task(arg->task, raw_smp_processor_id(), arg->dest_cpu);
 	local_irq_enable();
+#ifdef CONFIG_E470S_BOOTDIAG
+	/* No rq or pi lock held. The observed CPU can differ from the pick.
+	 * The caller records completion separately after stop_one_cpu().
+	 */
+	if (arg->trace_exec)
+		e470s_exec_step("S6_WORK_OUT", task_cpu(arg->task));
+#endif
 	return 0;
 }
 

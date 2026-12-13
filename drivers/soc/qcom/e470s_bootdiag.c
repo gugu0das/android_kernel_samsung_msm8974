@@ -125,16 +125,42 @@ static bool boot_append(const char *line, unsigned int len)
 	return ok;
 }
 
-void e470s_diag_step(const char *name, int value)
+static bool try_diag_step(const char *name, int value)
 {
 	char line[96];
 	unsigned int len;
 
 	if (!ring || !test_bit(E470S_BEGIN, &seen[0]))
-		return;
+		return false;
 	len = scnprintf(line, sizeof(line), "\nE470D1 " UTS_RELEASE
 			" id=%08x %s rc=%d\n", session_start, name, value);
-	boot_append(line, len);
+	return boot_append(line, len);
+}
+
+void e470s_diag_step(const char *name, int value)
+{
+	try_diag_step(name, value);
+}
+
+/* Only PID 1's first exec window and its synchronous migration callback.
+ * A missed sample never blocks or retries. The loss report is best effort.
+ */
+static atomic_t exec_lost = ATOMIC_INIT(0);
+
+void e470s_exec_step(const char *name, int value)
+{
+	if (!try_diag_step(name, value))
+		atomic_inc(&exec_lost);
+}
+
+void e470s_exec_mm_done(int rc)
+{
+	int lost;
+
+	e470s_exec_step("E5_MM_RET", rc);
+	lost = atomic_read(&exec_lost);
+	if (lost)
+		e470s_diag_step("S6_LOG_LOST", lost);
 }
 
 /* One-based link order. The paired table travels with this exact image.

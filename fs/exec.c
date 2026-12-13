@@ -356,12 +356,16 @@ static bool valid_arg_len(struct linux_binprm *bprm, long len)
  * flags, permissions, and offset, so we use temporary values.  We'll update
  * them later in setup_arg_pages().
  */
-static int bprm_mm_init(struct linux_binprm *bprm)
+static int bprm_mm_init(struct linux_binprm *bprm, bool trace_init)
 {
 	int err;
 	struct mm_struct *mm = NULL;
 
+	if (trace_init)
+		e470s_exec_step("S6_MM_IN", 0);
 	bprm->mm = mm = mm_alloc();
+	if (trace_init)
+		e470s_exec_step("S6_ALLOC_RET", mm ? 0 : -ENOMEM);
 	err = -ENOMEM;
 	if (!mm)
 		goto err;
@@ -370,7 +374,11 @@ static int bprm_mm_init(struct linux_binprm *bprm)
 	if (err)
 		goto err;
 
+	if (trace_init)
+		e470s_exec_step("S6_STACK_IN", 0);
 	err = __bprm_mm_init(bprm);
+	if (trace_init)
+		e470s_exec_step("S6_STACK_RET", err);
 	if (err)
 		goto err;
 
@@ -1535,14 +1543,16 @@ static int do_execve_common(const char *filename,
 		goto out_unmark;
 
 	sched_exec();
+	if (trace_init)
+		e470s_exec_step("S6_SCHED_OUT", raw_smp_processor_id());
 
 	bprm->file = file;
 	bprm->filename = filename;
 	bprm->interp = filename;
 
-	retval = bprm_mm_init(bprm);
+	retval = bprm_mm_init(bprm, trace_init);
 	if (trace_init)
-		e470s_diag_step("E5_MM_RET", retval);
+		e470s_exec_mm_done(retval);
 	if (retval)
 		goto out_file;
 
