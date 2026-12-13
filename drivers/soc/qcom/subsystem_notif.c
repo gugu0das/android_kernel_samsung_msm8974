@@ -71,6 +71,8 @@ void *subsys_notif_register_notifier(
 		subsys = (struct subsys_notif_info *)
 				subsys_notif_add_subsys(subsys_name);
 
+		if (IS_ERR(subsys))
+			return subsys;
 		if (!subsys)
 			return ERR_PTR(-EINVAL);
 	}
