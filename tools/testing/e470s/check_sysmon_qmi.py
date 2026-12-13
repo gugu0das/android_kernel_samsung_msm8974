@@ -166,7 +166,9 @@ class Monitor(Driver):
     def submit(self, cpu, queue, work, *_):
         assert self.spins and self.mutexes
         if self.callback == 'ngd_qmi_available':
-            assert work == PEER+60+28
+            # The combined ADSP work item occupies the former down slot.
+            offset = 12 if 'ngd_adsp_work' in self.sym else 28
+            assert work == PEER+60+offset
             self.submitted.append(PEER)
         elif work-24 in self.sizes:
             self.exits.append(work-24)

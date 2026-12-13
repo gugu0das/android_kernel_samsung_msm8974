@@ -190,6 +190,13 @@ class SlimRx(Connection):
             assert isinstance(rc, int) and self.held is None
             self.busy = False
 
+    def start_close(self):
+        # Check 16 drives the combined worker, including its event flags.
+        # Keep testing the standalone receive teardown at its direct entry.
+        if 'ngd_adsp_work' in self.sym:
+            return self.step('close', 'msm_slim_qmi_exit', CTRL)
+        return self.step('close', 'ngd_adsp_down', DOWN)
+
     def start_case(self, props, failed, state):
         self.setup(props)
         self.fault = 'select' if failed else None
@@ -201,7 +208,7 @@ class SlimRx(Connection):
         if state == 'callback':
             # Exit competes with an in-flight notification before queue insertion.
             self.deliver(pause=True)
-            assert self.step('close', 'ngd_adsp_down', DOWN) == 'notify lock'
+            assert self.start_close() == 'notify lock'
             assert self.word(QMI) == handle and not self.barrier
             self.step('notice')
             self.balanced()
@@ -216,7 +223,7 @@ class SlimRx(Connection):
             self.deliver()
             self.deliver()
             assert self.queued and self.enqueues == 2 and self.notices == 3
-        rc = self.step('close') if failed else self.step('close', 'ngd_adsp_down', DOWN)
+        rc = self.step('close') if failed else self.start_close()
         return handle, rc
 
     def finished_rx(self):
