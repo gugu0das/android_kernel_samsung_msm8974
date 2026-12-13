@@ -212,9 +212,11 @@ struct msm_slim_qmi {
 	struct kthread_worker		kworker;
 	struct completion		qmi_comp;
 	struct notifier_block		nb;
-	struct work_struct		ssr_down;
-	struct work_struct		ssr_up;
+	struct work_struct		ssr_work;
+	unsigned long			ssr_events;
+	struct mutex			ssr_lock;
 	bool			rx_enabled; /* handle->notify_lock */
+	bool			online; /* ssr_lock */
 };
 
 struct msm_slim_ss {

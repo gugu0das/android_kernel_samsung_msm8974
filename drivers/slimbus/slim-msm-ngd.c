@@ -155,6 +155,11 @@ static irqreturn_t ngd_slim_interrupt(int irq, void *d)
 	return IRQ_HANDLED;
 }
 
+enum ngd_adsp_event {
+	NGD_ADSP_DOWN,
+	NGD_ADSP_UP,
+};
+
 static int ngd_qmi_available(struct notifier_block *n, unsigned long code,
 				void *_cmd)
 {
@@ -164,7 +169,8 @@ static int ngd_qmi_available(struct notifier_block *n, unsigned long code,
 	SLIM_INFO(dev, "Slimbus QMI NGD CB received event:%ld\n", code);
 	switch (code) {
 	case QMI_SERVER_ARRIVE:
-		schedule_work(&qmi->ssr_up);
+		set_bit(NGD_ADSP_UP, &qmi->ssr_events);
+		schedule_work(&qmi->ssr_work);
 		break;
 	default:
 		break;
@@ -182,10 +188,16 @@ static int dsp_ssr_notify_cb(struct notifier_block *n, unsigned long code,
 	switch (code) {
 	case SUBSYS_BEFORE_SHUTDOWN:
 		SLIM_INFO(dev, "SLIM DSP SSR notify cb:%lu\n", code);
-		/* wait for current transaction */
+		/* Serialize BAM shutdown with publishing a new client. */
+		mutex_lock(&dev->qmi.ssr_lock);
 		mutex_lock(&dev->tx_lock);
-		/* make sure autosuspend is not called until ADSP comes up*/
-		pm_runtime_get_noresume(dev->dev);
+		clear_bit(NGD_ADSP_UP, &dev->qmi.ssr_events);
+		set_bit(NGD_ADSP_DOWN, &dev->qmi.ssr_events);
+		/* Probe or a previous shutdown holds the vote until success. */
+		if (dev->qmi.online) {
+			pm_runtime_get_noresume(dev->dev);
+			dev->qmi.online = false;
+		}
 		dev->state = MSM_CTRL_DOWN;
 		/* Reset ctrl_up completion */
 		init_completion(&dev->ctrl_up);
@@ -195,8 +207,9 @@ static int dsp_ssr_notify_cb(struct notifier_block *n, unsigned long code,
 		if (dev->use_tx_msgqs == MSM_MSGQ_ENABLED)
 			dev->use_tx_msgqs = MSM_MSGQ_DOWN;
 		msm_slim_sps_exit(dev, false);
-		schedule_work(&dev->qmi.ssr_down);
 		mutex_unlock(&dev->tx_lock);
+		mutex_unlock(&dev->qmi.ssr_lock);
+		schedule_work(&dev->qmi.ssr_work);
 		break;
 	default:
 		break;
@@ -1150,8 +1163,14 @@ static int ngd_slim_enable(struct msm_slim_ctrl *dev, bool enable)
 	int ret = 0;
 	if (enable) {
 		ret = msm_slim_qmi_init(dev, false);
-		/* controller state should be in sync with framework state */
 		if (!ret) {
+			mutex_lock(&dev->qmi.ssr_lock);
+			if (test_bit(NGD_ADSP_DOWN, &dev->qmi.ssr_events)) {
+				/* Shutdown overtook instance selection. */
+				mutex_unlock(&dev->qmi.ssr_lock);
+				msm_slim_qmi_exit(dev);
+				return -ENETRESET;
+			}
 			complete(&dev->qmi.qmi_comp);
 			if (!pm_runtime_enabled(dev->dev) ||
 					!pm_runtime_suspended(dev->dev))
@@ -1160,6 +1179,8 @@ static int ngd_slim_enable(struct msm_slim_ctrl *dev, bool enable)
 				pm_runtime_resume(dev->dev);
 			pm_runtime_mark_last_busy(dev->dev);
 			pm_runtime_put(dev->dev);
+			dev->qmi.online = true;
+			mutex_unlock(&dev->qmi.ssr_lock);
 		} else
 			SLIM_ERR(dev, "qmi init fail, ret:%d, state:%d\n",
 					ret, dev->state);
@@ -1286,29 +1307,33 @@ static int ngd_notify_slaves(void *data)
 	return 0;
 }
 
-static void ngd_adsp_down(struct work_struct *work)
+static void ngd_adsp_work(struct work_struct *work)
 {
 	struct msm_slim_qmi *qmi =
-		container_of(work, struct msm_slim_qmi, ssr_down);
+		container_of(work, struct msm_slim_qmi, ssr_work);
 	struct msm_slim_ctrl *dev =
 		container_of(qmi, struct msm_slim_ctrl, qmi);
-	struct slim_controller *ctrl = &dev->ctrl;
 	struct slim_device *sbdev;
+	bool start;
 
-	ngd_slim_enable(dev, false);
-	/* device up should be called again after SSR */
-	list_for_each_entry(sbdev, &ctrl->devs, dev_list)
-		slim_report_absent(sbdev);
-	SLIM_INFO(dev, "SLIM ADSP SSR (DOWN) done\n");
-}
+	/*
+	 * A replacement service can arrive while the old client is still
+	 * draining. Always retire it first, even if both events coalesced.
+	 */
+	mutex_lock(&qmi->ssr_lock);
+	if (test_and_clear_bit(NGD_ADSP_DOWN, &qmi->ssr_events)) {
+		ngd_slim_enable(dev, false);
+		list_for_each_entry(sbdev, &dev->ctrl.devs, dev_list)
+			slim_report_absent(sbdev);
+		SLIM_INFO(dev, "SLIM ADSP SSR (DOWN) done\n");
+	}
+	start = test_and_clear_bit(NGD_ADSP_UP, &qmi->ssr_events) &&
+		!qmi->handle;
+	mutex_unlock(&qmi->ssr_lock);
 
-static void ngd_adsp_up(struct work_struct *work)
-{
-	struct msm_slim_qmi *qmi =
-		container_of(work, struct msm_slim_qmi, ssr_up);
-	struct msm_slim_ctrl *dev =
-		container_of(qmi, struct msm_slim_ctrl, qmi);
-	ngd_slim_enable(dev, true);
+	/* A slow QMI selection must not hold up BEFORE_SHUTDOWN. */
+	if (start)
+		ngd_slim_enable(dev, true);
 }
 
 static ssize_t show_mask(struct device *device, struct device_attribute *attr,
@@ -1505,6 +1530,11 @@ static int ngd_slim_probe(struct platform_device *pdev)
 	pm_runtime_set_suspended(dev->dev);
 	pm_runtime_enable(dev->dev);
 
+	mutex_init(&dev->qmi.ssr_lock);
+	INIT_WORK(&dev->qmi.ssr_work, ngd_adsp_work);
+	dev->qmi.nb.notifier_call = ngd_qmi_available;
+	pm_runtime_get_noresume(dev->dev);
+
 	dev->dsp.nb.notifier_call = dsp_ssr_notify_cb;
 	dev->dsp.ssr = subsys_notif_register_notifier("adsp",
 						&dev->dsp.nb);
@@ -1521,11 +1551,6 @@ static int ngd_slim_probe(struct platform_device *pdev)
 				"subsys_notif_register_notifier failed %p",
 				dev->ext_mdm.ssr);
 	}
-
-	INIT_WORK(&dev->qmi.ssr_down, ngd_adsp_down);
-	INIT_WORK(&dev->qmi.ssr_up, ngd_adsp_up);
-	dev->qmi.nb.notifier_call = ngd_qmi_available;
-	pm_runtime_get_noresume(dev->dev);
 
 	/* Fire up the Rx message queue thread */
 	dev->rx_msgq_thread = kthread_run(ngd_slim_rx_msgq_thread, dev,
