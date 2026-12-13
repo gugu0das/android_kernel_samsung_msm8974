@@ -690,6 +690,11 @@ int msm_rpm_add_kvp_data_noirq(struct msm_rpm_request *handle,
 }
 EXPORT_SYMBOL(msm_rpm_add_kvp_data_noirq);
 
+enum late_point {
+	LATE_DATA, LATE_TASK, LATE_RX, LATE_IRQ, LATE_EVENT, LATE_PACKET,
+	LATE_OTHER, LATE_EMPTY, LATE_AGAIN, LATE_POINTS
+};
+
 #ifdef CONFIG_E470S_BOOTDIAG
 /*
  * The serialized proxy loop owns each handle until wait returns.
@@ -704,7 +709,7 @@ static atomic_t s1_events[3];
  * activity is not an ACK. Only a matching packet consumes the RX sample.
  */
 static u32 late_id;
-static atomic_t late_sample[3];
+static atomic_t late_sample[LATE_POINTS];
 
 static void late_arm(u32 id)
 {
@@ -729,6 +734,19 @@ static void late_channel(unsigned int bit, const char *name)
 
 	if (late_take(bit, id))
 		e470s_diag_step(name, id);
+}
+
+/* Only the actual RPM edge handler calls here. A rescan can still
+ * deliver DATA without this edge. Neither identifies the reply.
+ */
+void e470s_rpm_irq_step(void)
+{
+	late_channel(LATE_IRQ, "R7_IRQ");
+}
+
+static inline u32 late_watch(void)
+{
+	return ACCESS_ONCE(late_id);
 }
 
 static void late_end(void)
@@ -787,6 +805,7 @@ static bool s1_rx(u32 id)
 static inline void late_arm(u32 id) {}
 static inline bool late_take(unsigned int bit, u32 id) { return false; }
 static inline void late_channel(unsigned int bit, const char *name) {}
+static inline u32 late_watch(void) { return 0; }
 static inline void late_end(void) {}
 static inline void s1_queue(struct msm_rpm_request *req, int rc) {}
 static inline bool s1_match(u32 id) { return false; }
@@ -805,9 +824,10 @@ static void msm_rpm_notify(void *data, unsigned event)
 
 	switch (event) {
 	case SMD_EVENT_DATA:
+		late_channel(LATE_EVENT, "R7_EVENT");
 		tasklet_schedule(&data_tasklet);
 		s1_channel(0, "P9_DATA");
-		late_channel(0, "X3_DATA");
+		late_channel(LATE_DATA, "X3_DATA");
 		break;
 	case SMD_EVENT_OPEN:
 		complete(&pdata->smd_open);
@@ -916,7 +936,7 @@ static void msm_rpm_process_ack(uint32_t msg_id, int errno)
 	struct msm_rpm_wait_data *elem = NULL;
 	unsigned long flags;
 	bool trace = s1_rx(msg_id);
-	bool late = late_take(2, msg_id);
+	bool late = late_take(LATE_RX, msg_id);
 	bool ahb = ahb_match(msg_id);
 	bool matched;
 
@@ -1030,17 +1050,32 @@ static void data_fn_tasklet(unsigned long data)
 	char buf[MAX_ERR_BUFFER_SIZE] = {0};
 
 
+	u32 watch = late_watch();
+	bool empty = true, again = false;
+
 	s1_channel(1, "P9_TASK");
-	late_channel(1, "X3_TASK");
+	if (late_take(LATE_TASK, watch))
+		e470s_diag_step("X3_TASK", watch);
 	spin_lock(&msm_rpm_data.smd_lock_read);
 	while (smd_is_pkt_avail(msm_rpm_data.ch_info)) {
-		if (msm_rpm_read_smd_data(buf))
+		empty = false;
+		if (msm_rpm_read_smd_data(buf)) {
+			again = true;
 			break;
+		}
+		if (late_take(LATE_PACKET, watch))
+			e470s_diag_step("R7_PACKET", watch);
 		msg_id = msm_rpm_get_msg_id_from_ack(buf);
+		if (msg_id != watch && late_take(LATE_OTHER, watch))
+			e470s_diag_step("R7_OTHER", watch);
 		errno = msm_rpm_get_error_from_ack(buf);
 		msm_rpm_process_ack(msg_id, errno);
 	}
 	spin_unlock(&msm_rpm_data.smd_lock_read);
+	if (empty && late_take(LATE_EMPTY, watch))
+		e470s_diag_step("R7_EMPTY", watch);
+	if (again && late_take(LATE_AGAIN, watch))
+		e470s_diag_step("R7_AGAIN", watch);
 }
 
 static void msm_rpm_log_request(struct msm_rpm_request *cdata)
@@ -1438,6 +1473,8 @@ int msm_rpm_wait_for_ack(uint32_t msg_id)
 	if (trace)
 		e470s_diag_step("P9_LOCKED", msg_id);
 	wait_for_completion(&elem->ack);
+	if (late)
+		e470s_diag_step("R7_WAKE", msg_id);
 	rt_mutex_unlock(&msm_rpm_smd_lock);
 	if (late)
 		e470s_diag_step("X3_WOKE", msg_id);

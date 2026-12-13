@@ -137,9 +137,28 @@ static bool try_diag_step(const char *name, int value)
 	return boot_append(line, len);
 }
 
+/* Count failed X3/R7 appends only. Report on a later successful sample
+ * in this boot, never spin or retry a lost record. This cannot detect
+ * reset truncation or a lost final sample.
+ */
+static atomic_t rpm_lost = ATOMIC_INIT(0);
+
 void e470s_diag_step(const char *name, int value)
 {
-	try_diag_step(name, value);
+	bool saved = try_diag_step(name, value);
+	int lost;
+
+	if (strncmp(name, "X3_", 3) && strncmp(name, "R7_", 3))
+		return;
+	if (!saved) {
+		atomic_inc(&rpm_lost);
+		return;
+	}
+	if (!atomic_read(&rpm_lost))
+		return;
+	lost = atomic_xchg(&rpm_lost, 0);
+	if (lost && !try_diag_step("R7_LOG_LOST", lost))
+		atomic_add(lost, &rpm_lost);
 }
 
 /* Only PID 1's first exec window and its synchronous migration callback.

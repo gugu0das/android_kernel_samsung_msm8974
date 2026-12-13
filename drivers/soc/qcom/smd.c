@@ -22,6 +22,7 @@
 #include <linux/device.h>
 #include <linux/wait.h>
 #include <linux/interrupt.h>
+#include <linux/e470s_bootdiag.h>
 #include <linux/irq.h>
 #include <linux/list.h>
 #include <linux/slab.h>
@@ -1529,6 +1530,7 @@ irqreturn_t smd_rpm_irq_handler(int irq, void *data)
 		return IRQ_HANDLED;
 	log_irq(SMD_APPS_RPM);
 	++interrupt_stats[SMD_RPM].smd_in_count;
+	e470s_rpm_irq_step();
 	handle_smd_irq(&remote_info[SMD_RPM], notify_rpm_smd);
 	handle_smd_irq_closing_list();
 	return IRQ_HANDLED;
