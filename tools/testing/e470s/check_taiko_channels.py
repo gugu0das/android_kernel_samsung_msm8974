@@ -189,6 +189,9 @@ class Channels(Codec):
         assert not self.call('wcd9xxx_deinit_slimslave', CONTROL)
         assert self.drops == calls
         self.clean(removed=True)
+        if 'msm8974_put_codec_clk' in self.sym and self.clock:
+            self.run(self.sym['msm8974_put_codec_clk'])
+            assert not self.clock and not self.word(self.sym['codec_clk'])
 
 
 def baseline(b, chip, rev):

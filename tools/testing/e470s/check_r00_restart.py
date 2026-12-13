@@ -39,11 +39,20 @@ class Restart(Buttons):
         self.stub('_raw_spin_lock_irqsave', lambda *_: 0)
         self.stub('_raw_spin_unlock_irqrestore', lambda *_: 0)
         self.stub('printk', lambda fmt, *_: self.messages.append(self.string(fmt)))
-        # Skip analog calibration, resume before INIT_WORK and jack IRQ setup.
+        self.calibration_hooks()
+
+    def calibration_hooks(self):
+        # Legacy tests skip both clock calls. check_taiko_mclk retains them.
         a = self.sym['wcd9xxx_init_and_calibrate']
-        assert self.word(a+0x30) == 0xe1a00004 and self.word(a+0x7e4) == 0xe3a02001
-        self.u.hook_add(UC_HOOK_CODE, lambda u, *_: u.reg_write(UC_ARM_REG_PC, a+0x7e4),
-                        begin=a+0x30, end=a+0x30)
+        latest = 'msm8974_put_codec_clk' in self.sym
+        start, end = (0x34, 0x7fc) if latest else (0x30, 0x7e4)
+        assert self.word(a+start) == 0xe1a00004 and self.word(a+end) == 0xe3a02001
+
+        def skip(u, *_):
+            if latest:
+                u.reg_write(UC_ARM_REG_R0+7, 0)  # MCLK success result in r7
+            u.reg_write(UC_ARM_REG_PC, a+end)
+        self.u.hook_add(UC_HOOK_CODE, skip, begin=a+start, end=a+start)
 
     def stub(self, name, fn):
         if name == 'input_event':

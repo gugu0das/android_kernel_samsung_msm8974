@@ -87,8 +87,11 @@ class Replay:
                                  str(overlay)], text=True)
             linked = {s: int(a, 16) for a, s in re.findall(
                 r'^([0-9a-f]{8}) [Ttd] (\S+)$', meta, re.M)}
-            assert linked['msm_audrx_init'] == 0xc1802e44
-            assert linked['wcd9xxx_mbhc_init'] in (0xc180453c, 0xc1804568)
+            # Verified BOOT10 overlay layouts, through 05, 06 and 07.
+            layout = (linked['msm_audrx_init'], linked['wcd9xxx_mbhc_init'])
+            self.selector = {(0xc1802e44, 0xc180453c): 0x448,
+                             (0xc1802e44, 0xc1804568): 0x454,
+                             (0xc1802ea0, 0xc18045e0): 0x488}[layout]
             assert linked['mbhc_cfg'] == 0xc190027c
             self.sym.update(linked)
             self.load(overlay.read_bytes())
@@ -210,12 +213,10 @@ class Replay:
             self.put(DEV+4, DEV)
             self.put(DEV+12, DEV)
             self.put(DEV+376, DEV+0x400)
-            entry = 0xc1802e44 if self.fixed else 0xc08c9744
+            entry = self.sym['msm_audrx_init'] if self.fixed else 0xc08c9744
             self.run(entry, entry+0x50, DEV)
             assert u.reg_read(UC_ARM_REG_R0+6) == bool(rev)
-            # The additional channel error branch shifts the headset selector.
-            offset = 0x454 if self.sym['wcd9xxx_mbhc_init'] == 0xc1804568 else 0x448
-            select = entry+offset
+            select = entry+(self.selector if self.fixed else 0x448)
             assert self.word(select) == 0xe3560000  # cmp r6, #0
             self.run(select, select+8 if rev else self.sym['taiko_hs_detect'])
             assert not self.warnings
