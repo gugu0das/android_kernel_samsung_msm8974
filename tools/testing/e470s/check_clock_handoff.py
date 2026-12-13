@@ -27,12 +27,12 @@ class Clocks(Driver):
         self.u.context_restore(self.start_ctx)
         self.trace = []
 
-    def run(self, symbol, arg=0):
+    def run(self, symbol, arg=0, limit=500000):
         u = self.u
         u.reg_write(UC_ARM_REG_SP, END-0x4000)
         u.reg_write(UC_ARM_REG_LR, END)
         u.reg_write(UC_ARM_REG_R0, arg)
-        u.emu_start(self.sym[symbol], END, count=500000)
+        u.emu_start(self.sym[symbol], END, count=limit)
         assert u.reg_read(UC_ARM_REG_PC) == END
         return c_int32(u.reg_read(UC_ARM_REG_R0)).value
 
