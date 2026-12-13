@@ -1,6 +1,40 @@
-# SHV-E470S · MagMa 3.10 포팅 점검표 10
+# SHV-E470S · MagMa 3.10 포팅 점검표 11
 
 2026년 12월 13일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
+
+**11차 결과** — 10차 `b45c42943ca`에서 서브시스템 등록 실패가 성공으로 반환되거나, 일부 자원이 중복 해제 또는 미반납되는 경로를 재현했다. 수정 후 네 조합에서 일반 오류 주입 396건과 각 실패 직후 재등록·종료를 통과했다. BOOT10 실기기 로그는 새로 들어오지 않았다. 이 결함을 검은 화면이나 S1 인계 문제의 원인으로 판정할 근거는 없다.
+
+## 11 · SSR 등록과 PIL 자원 정리
+
+**대조한 경로** — 삼성 3.4 `5cc10ab0`의 `arch/arm/mach-msm/subsystem_restart.c`와 3.10 LG 변경 전 `5805372297ac`의 `drivers/soc/qcom/subsystem_restart.c`에서 알림 생성 결과 검사 누락과 장치 등록 실패 뒤 중복 정리 경로를 확인했다. 3.4는 misc 장치를 쓰고, 3.10은 네 번호를 함께 할당한다. 두 버전의 `peripheral-loader.c`에서 직접 요청한 proxy IRQ의 반납이 빠졌고, `pil-q6v5-mss.c`는 후속 등록 함수를 바로 반환한다. 3.4는 Q6·MBA를 별도 초기화한다. 3.10은 Q6와 LG 변경 `6f62998f88c`에서 추가한 모뎀 작업 큐를 사용한다.
+
+부팅 확인된 3.4 원복 이미지와 BOOT10의 QCDT 네 선택에서 공통 SMP2P GPIO 공급자 경로와 인덱스·플래그가 일치했다. 3.10의 ADSP·WCNSS·Venus는 공용 `qcom,pil-tz-generic`, 모뎀은 `qcom,pil-q6v5-mss`다. 3.4 대비 ADSP와 WCNSS에 추가된 stop-ack 입력 3번과 모뎀 DT 이름 차이(`mba` → `modem`)는 유지했다. 3.4에서도 SSR 장치명은 `modem`이다. r00·r03의 해당 네 노드 속성 전체는 BOOT10과 같았다. 두 보드에 restart-group과 is-not-loadable 속성은 없다.
+
+| 경계 | 수정 전 ARM 관측 | 수정 후 |
+|---|---|---|
+| SSR 알림과 장치 수명 · `e66cbea864b` | 알림 생성 오류가 성공으로 반환됐다. 장치 추가 실패에서는 중복 해제 요청을 관측했다. | 오류를 호출자에게 전달한다. 초기화 뒤 마지막 `put_device()`에서만 객체를 정리한다. 장치 추가에 성공한 경우에만 `device_del()`을 호출한다. `drivers/base/core.c`의 수명 규칙을 따른다. |
+| 문자 장치와 IRQ · `e66cbea864b` | `device_create()` 오류 포인터를 놓쳤다. 예약한 네 번호 중 하나만 반환하려 하거나, 실패한 등록의 장치와 IRQ가 남았다. | 확보한 IRQ만 역순으로 반납한다. 마지막 참조가 사라질 때까지 해당 번호를 유지한다. 네 번호가 모두 사용 중이면 다섯 번째는 `-ENOSPC`다. 마지막 번호 반납 시 전체 영역을 해제한다. |
+| PIL · `5be6863e7c9` | proxy IRQ 요청 실패 뒤 ID가 남았고 초기화 중단 뒤 `priv`가 해제된 메모리를 가리켰다. | ID를 반납하고 포인터를 지운다. 정상 초기화된 경우 종료 시 직접 얻은 proxy IRQ를 반납하고 작업과 잠금을 정리한다. |
+| 모뎀 · `36f77d7e9f7` | 큐 할당 실패 뒤 성공을 반환했다. SSR·덤프 장치 등록 실패 뒤 큐와 Q6 자원이 남았다. | 큐 할당 실패 시 `-ENOMEM`을 전달한다. 후속 실패 시 큐와 초기화된 Q6만 정리하고 원래 오류를 보존한다. |
+
+**검증** — `705e973aa3b`의 Unicorn 시험이 Kbuild ARM ELF에서 `pil_tz_driver_probe()`와 `pil_mss_driver_probe()`를 호출한다. SSR 등록, PIL 초기화·해제, 장치 release와 정상 제거 경로는 컴파일된 ARM 명령을 실행한다. 조합당 ADSP 28건, 모뎀 29건, WCNSS 28건, Venus 14건이다. 같은 조건의 수정 전 반환값과 자원 목록을 확인한 뒤 수정본에서는 각 실패 후 커널 전역 상태를 유지한 채 재등록하고 제거했다. 별도로 정상 등록·제거 16건과 공유 번호의 형제 장치 실패, 지연된 마지막 참조, 용량 초과, 재사용을 확인했다. 각 조합에서 같은 조건을 시험했으므로 실기기 재현률은 계산하지 않았다.
+
+공유 알림 객체는 실제 ARM 조회·목록 추가 경로를 사용하고, 할당 실패와 별도 합성 NULL을 구분했다. 이미 등록된 객체의 재사용도 검사했다. 기기 코어와 메모리 할당, SRCU 초기화, 공급자 조회, GPIO·IRQ, 작업 큐, 잠금과 sysmon API는 모의 처리했다. IRQ 미반납은 드라이버가 반환하는 시점의 기록이며 이후 devres 정리까지 누수로 계산하지 않았다. sysmon은 목록 등록 전 할당 실패까지 검사했다. 펌웨어 실행·인증, 실제 인터럽트, 열린 파일을 사용 중인 강제 제거 및 동시 실행은 미검증이다. 보호 설정과 전원 투표는 바꾸지 않았다.
+
+**재현** — ARM EABI GCC 4.8과 Python Unicorn 2를 사용한다. 각 소스 루트에서 10차와 11차를 서로 다른 출력 경로에 빌드하고 11차 소스 루트에서 비교한다. `IMG10`과 `IMG34`는 기존 BOOT10과 3.4 원복 이미지다.
+
+```sh
+export ARCH=arm CROSS_COMPILE=arm-eabi-
+make -j4 O="$OUT" HOSTCC="gcc -fcommon" KCFLAGS=-g0 KAFLAGS=-g0 jactivelteskt_defconfig
+make -j4 O="$OUT" HOSTCC="gcc -fcommon" KCFLAGS=-g0 KAFLAGS=-g0 \
+    vmlinux modules qcom/msm8974-sec-jactive-r00.dtb qcom/msm8974-sec-jactive-r03.dtb
+python3 -B tools/testing/e470s/check_ssr_probe.py "$BUILD11" "$IMG10" \
+    --before "$BUILD10_AUDIT" --booted34 "$IMG34"
+```
+
+보완 과정에서 참조가 남은 채 장치를 내리면 기존 번호가 먼저 풀리는 첫 수정안의 문제도 재현했다. 최종 구현은 마지막 참조를 내려놓기 전 새 장치가 해당 번호를 얻지 못한다. 이 시험은 장치 참조 유지와 반환만 모의한다.
+
+ARM ELF와 모듈 17개를 빌드했다. 11차 ELF SHA-256은 `b361500692abd21dbc836433d586e69395e90513b2b642dd70209d9752528238`이다. 빌드 시각 등에 따라 달라질 수 있다. 두 DTB는 10차와 바이트 단위로 일치하고 .config는 10차와 BOOT10에 일치한다. 기존 ARM 언와인드 경고가 남았다. BOOT10·RD1·원복본 해시를 다시 확인했다. 새 부팅 이미지를 만들거나 원격에 반영하지 않았다.
 
 **09·10차 결과** — ADSP 알림 등록·해제와 오디오 GPIO 오류 복구를 수정했다. 10차에는 조합당 ADSP 10개와 GPIO 15개 시나리오를 확인했다. 네 조합 100개와 보정표·SLIMbus·코덱 재시작 회귀 348개가 통과했다. 같은 경로를 여러 빌드에서 반복한 결과는 한 번만 셌다. 신규 BOOT10 실기기 로그는 없었다. 이 오류가 검은 화면이나 S1 인계 중단을 일으켰다는 근거는 확보되지 않았다.
 
@@ -292,6 +326,7 @@ done
 | 08 보정표 | `e470s/3.10-magma-jactive` · `2a118cabcd4` · 회귀 `9cbc01d77d1` | 보드 기본 보정표 재사용. 배포 이미지 없음 |
 | 09 ADSP | `0a4d22595d2` · `81eca5d0c23` · 시험 `6f05150d0ab` | 공급자 오류 전달, 카드 해제·재등록 |
 | 10 오디오 GPIO | `46b6e9913b4` · `9d86536644d` · 시험 `1be4ac8548d` | MCLK 및 AUXPCM 소유권, 요청 실패 후 재시도 |
+| 11 SSR·PIL | `e66cbea864b` · `5be6863e7c9` · `36f77d7e9f7` · 시험 `705e973aa3b` | 등록 오류 전달, 참조·번호·IRQ와 모뎀 작업 큐 정리 |
 
 ## 기능별 진척
 
@@ -302,6 +337,7 @@ done
 | zImage 진입, 초기 MMU, 보존 로그 | 수정·회귀 통과 | `a449831ceec`, `4d558ae2613`, `00c9b49fa38`, `b973db6fce5` · 네 DT 선택과 ARM 진입, 로그 경계 | BOOT10 현장 표식은 실기기 필요 |
 | PMIC 핀, USB 전원 참조, 오디오 MCLK | 수정·회귀 통과 | `453878a61d3`, `4ad8975991d`, `5bc15fee3f9`, `c7c25bf442e`, `ec8fe4553b6` · MPP1/5, MVS1, GPIO15와 공급자 | USB 호스트·오디오 전기 동작은 실기기 필요 |
 | Taiko MCLK 요청·반납 | 수정·회귀 통과 · 일부 보류 | `06c9cc0fe61`, `f82c8d5cbd2` · 조회·켜기 실패, 재시도와 정상 종료 | 실제 RPM과 오디오, 사용 중 제거 및 임피던스 실패의 동적 검증 |
+| SSR·PIL | 수정 · ARM 회귀 통과 | `e66cbea864b`, `5be6863e7c9`, `36f77d7e9f7` · 두 probe, 네 장치 등록 실패·재시도 | sysmon 내부 QMI 등록 실패, 실제 IRQ와 동시성 미확인 |
 | ADSP 알림 | 수정 · ARM 회귀 통과 | `0a4d22595d2`, `81eca5d0c23`, `6f05150d0ab` · 생성 오류, 해제와 재등록 | 실제 ADSP 재시작, 병행 콜백 대기 미확인 |
 | 오디오 GPIO | 수정 · ARM 회귀 통과 | `46b6e9913b4`, `9d86536644d`, `1be4ac8548d` · GPIO15, 주·보조 AUXPCM 양쪽의 실패 복귀 | 실제 음성 경로·핀 전기 상태·동시 실행은 미확인 |
 | 이어잭 보정표 수명 | 수정 · ARM 회귀 통과 | `2a118cabcd4`, `9cbc01d77d1` · 중복 할당 제거, 값 보존 | 물리 버튼·ADC 실측 미확인 |
@@ -379,4 +415,4 @@ E470S_ARM_HEADSET=1 python3 -B check_r03_headset.py
 | 08 ARM 회귀 ELF | `a92601f54626793dbcdc274ab1144023875565c6d59f967a1c2de8120b2a3034` |
 | BOOT10 ZIP | `889282c479947ba8f84b98bc4c662ebb0e59661cd2c0b71f7b9975738c070044` |
 
-**다음 한 가지** — 09차에서 다룬 알림 리스너 등록과 별도로 `drivers/soc/qcom/subsystem_restart.c`의 `subsys_register()`가 직접 `subsys_notif_add_subsys()`를 호출한다. 반환값을 저장한 뒤 알림을 전달하기까지의 검사와 등록 실패 시 자원 정리를 확인한다. 10차 기준 네 DT의 활성 PIL 장치와 연결되는 경로만 선별하고, 실제 오류를 모의 재현한 뒤 수정 여부를 결정한다. 새 BOOT10 로그가 들어오면 실행 빌드 및 S1 인계 분석을 우선한다.
+**다음 한 가지** — sysmon의 QMI 알림 등록 실패 때 목록과 잠금의 소유권을 확인한다. `drivers/soc/qcom/sysmon-qmi.c`의 `sysmon_notifier_register()`는 QMI 오류 후에도 항목을 목록에 추가한다. `qmi_interface.c`에는 알림 연결 전의 `-EFAULT`와 연결 후 잠금 구간 안의 `-ENOMEM` 반환이 모두 보인다. 11차는 sysmon 진입 시 메모리 할당 실패까지만 모의했다. 두 내부 경로를 각각 재현해 반환 시점의 목록과 잠금, 뒤이은 재등록을 확인한 후 수정 여부를 결정한다. 새 BOOT10 로그가 있으면 빌드와 S1 인계 판정을 우선한다.
