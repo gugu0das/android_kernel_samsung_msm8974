@@ -1456,14 +1456,16 @@ static int ngd_slim_probe(struct platform_device *pdev)
 	}
 
 	dev = kzalloc(sizeof(struct msm_slim_ctrl), GFP_KERNEL);
-	if (IS_ERR_OR_NULL(dev)) {
+	if (!dev) {
 		dev_err(&pdev->dev, "no memory for MSM slimbus controller\n");
-		return PTR_ERR(dev);
+		return -ENOMEM;
 	}
 	dev->wr_comp = kzalloc(sizeof(struct completion *) * MSM_TX_BUFS,
 				GFP_KERNEL);
-	if (!dev->wr_comp)
+	if (!dev->wr_comp) {
+		kfree(dev);
 		return -ENOMEM;
+	}
 	dev->dev = &pdev->dev;
 	platform_set_drvdata(pdev, dev);
 	slim_set_ctrldata(&dev->ctrl, dev);
