@@ -69,6 +69,7 @@ class Replay:
     def __init__(self, build, image, new, overlay=None):
         self.fixed = overlay is not None
         self.new = new
+        self.cal = CAL
         raw = verified(build/'vmlinux', ELFS[new])
         boot = verified(image, IMAGES[new])
         assert parts(boot)[0] == (build/'arch/arm/boot/zImage').read_bytes()
@@ -87,12 +88,18 @@ class Replay:
                                  str(overlay)], text=True)
             linked = {s: int(a, 16) for a, s in re.findall(
                 r'^([0-9a-f]{8}) [Ttd] (\S+)$', meta, re.M)}
-            # Verified BOOT10 overlay layouts, through 05, 06 and 07.
+            # Verified BOOT10 overlay layouts, through 05, 06, 07 and 08.
             layout = (linked['msm_audrx_init'], linked['wcd9xxx_mbhc_init'])
             self.selector = {(0xc1802e44, 0xc180453c): 0x448,
                              (0xc1802e44, 0xc1804568): 0x454,
-                             (0xc1802ea0, 0xc18045e0): 0x488}[layout]
-            assert linked['mbhc_cfg'] == 0xc190027c
+                             (0xc1802ea0, 0xc18045e0): 0x488,
+                             (0xc1802004, 0xc1804584): 0x4a4}[layout]
+            if self.selector == 0x4a4:
+                addr, = re.findall(r'^([0-9a-f]{8}) b taiko_cal\.\d+$', meta, re.M)
+                self.cal = int(addr, 16)
+                assert self.cal == 0xc19070d0 and linked['mbhc_cfg'] == 0xc1900098
+            else:
+                assert linked['mbhc_cfg'] == 0xc190027c
             self.sym.update(linked)
             self.load(overlay.read_bytes())
             self.stub('of_machine_is_compatible', lambda addr, *_:
@@ -215,9 +222,17 @@ class Replay:
             self.put(DEV+376, DEV+0x400)
             entry = self.sym['msm_audrx_init'] if self.fixed else 0xc08c9744
             self.run(entry, entry+0x50, DEV)
-            assert u.reg_read(UC_ARM_REG_R0+6) == bool(rev)
+            reg = 6 if self.cal == CAL else 7
+            assert u.reg_read(UC_ARM_REG_R0+reg) == bool(rev)
             select = entry+(self.selector if self.fixed else 0x448)
-            assert self.word(select) == 0xe3560000  # cmp r6, #0
+            assert self.word(select) == 0xe3500000 | (reg << 16)
+            if self.cal != CAL:
+                # Selector-only slice skips the section base load and mov r4,r8.
+                # check_taiko_calibration also runs the complete board function.
+                assert self.word(entry+0xe8) == 0xe59f8678
+                assert self.word(entry+0x114) == 0xe1a04008
+                assert self.word(entry+0x768) == self.cal-80
+                u.reg_write(UC_ARM_REG_R0+4, self.word(entry+0x768))
             self.run(select, select+8 if rev else self.sym['taiko_hs_detect'])
             assert not self.warnings
         else:
@@ -231,12 +246,12 @@ class Replay:
             return
         self.cfg = u.reg_read(UC_ARM_REG_R0+1)
         if self.fixed:
-            assert self.cfg == 0xc190027c
+            assert self.cfg == self.sym['mbhc_cfg']
             keys = struct.unpack('<8I', self.u.mem_read(self.cfg+60, 32))
             assert keys == ((0,)*8 if control else (0, 115, 114, 0, 0, 0, 0, 0))
         else:
             assert self.cfg == (0xc1251808 if self.new else 0xc11c79a8)
-        assert self.word(self.cfg+4) == CAL
+        assert self.word(self.cfg+4) == self.cal
         assert u.mem_read(self.cfg, 1)[0] == int(not self.new)
         self.put(STATE+(88 if self.new else 80), self.cfg)
 
@@ -341,7 +356,7 @@ def main():
         assert fixed.keys == old.keys
         result = fixed.scan(layout)
         new.board(chip, 0)
-        assert fixed.u.mem_read(CAL, 158) == new.u.mem_read(CAL, 158)
+        assert fixed.u.mem_read(fixed.cal, 158) == new.u.mem_read(CAL, 158)
         assert all(result[v] == naive[v] for v in result)
         # Digital key identity is restored. Different ADC tables are deliberately
         # retained. 62 mV is the one split within the first three ACDB slots.

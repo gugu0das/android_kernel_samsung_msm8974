@@ -87,7 +87,7 @@ class Channels(Codec):
     def board(self, chip, rev):
         entry = self.sym['msm_audrx_init']
         # Split the previously executed function again at the board probes.
-        self.u.ctl_remove_cache(entry, entry+0x640)
+        self.u.ctl_remove_cache(entry, entry+0x810)
         super().board(chip, rev)
 
     def begin_map(self, chip, rev, free, shared=()):
