@@ -1622,9 +1622,10 @@ static int msm_audrx_init(struct snd_soc_pcm_runtime *rtd)
 
 	codec_clk = clk_get(cpu_dai->dev, "osr_clk");
 
-	snd_soc_dai_set_channel_map(codec_dai, ARRAY_SIZE(tx_ch),
-				    tx_ch, ARRAY_SIZE(rx_ch), rx_ch);
-
+	err = snd_soc_dai_set_channel_map(codec_dai, ARRAY_SIZE(tx_ch),
+					  tx_ch, ARRAY_SIZE(rx_ch), rx_ch);
+	if (err)
+		goto out;
 
 	err = msm_afe_set_config(codec);
 	if (err) {
@@ -1692,7 +1693,9 @@ static int msm_audrx_init(struct snd_soc_pcm_runtime *rtd)
 	taiko_event_register(msm8974_taiko_event_cb, rtd->codec);
 	return 0;
 out:
-	clk_put(codec_clk);
+	if (!IS_ERR_OR_NULL(codec_clk))
+		clk_put(codec_clk);
+	codec_clk = NULL;
 	return err;
 }
 
