@@ -158,6 +158,10 @@ struct cci_device {
 	uint32_t cci_clk_src;
 	uint8_t payload_size;
 	uint8_t support_seq_write;
+	/* The controller reports one untagged reset ACK for both masters. */
+	struct completion init_done;
+	atomic_t init_pending;
+	bool init_drain;
 };
 
 enum msm_cci_i2c_cmd_type {

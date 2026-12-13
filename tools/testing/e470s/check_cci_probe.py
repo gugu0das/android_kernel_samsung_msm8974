@@ -89,13 +89,16 @@ class Platform(Driver):
         return 0
 
     def alloc(self, size):
-        if self.fail in ('count', 'optional') and size != 792:
+        if size in (792, 828):  # FIX24, FIX25 with a separate init completion
+            self.ctrl_size = size
+        elif self.fail in ('count', 'optional'):
             # Old code truncates negative counts to u8. Stop that allocation here.
             assert size == 12 * (256 - (22 if self.fail == 'count' else 2))
             self.events.append('narrowed')
             return 0
-        name, ptr = {792: ('alloc', CTRL), 48: ('table', TABLE),
-                     16: ('flags_alloc', TEMP)}[size]
+        sizes = {self.ctrl_size: ('alloc', CTRL), 48: ('table', TABLE),
+                 16: ('flags_alloc', TEMP)}
+        name, ptr = sizes[size]
         self.u.mem_write(ptr, bytes(size))
         return self.get(name, ptr)
 
@@ -255,7 +258,7 @@ class Platform(Driver):
         assert not self.owned and not self.drvdata and not self.published
         assert self.attempt(None) == 0
         node = self.word(low)
-        assert CTRL < node < CTRL+792 and self.word(node) == high
+        assert CTRL < node < CTRL+self.ctrl_size and self.word(node) == high
         assert self.word(node+4) == low and self.word(high+4) == node
         for at, nxt, prev in ((self.head, low, high), (low, node, self.head),
                               (high, self.head, node)):
