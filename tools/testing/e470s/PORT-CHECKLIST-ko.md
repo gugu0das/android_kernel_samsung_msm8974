@@ -1,8 +1,44 @@
-# SHV-E470S · MagMa 3.10 포팅 점검표 07
+# SHV-E470S · MagMa 3.10 포팅 점검표 08
 
 2026년 12월 13일 KST · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
-**이번 결과** — 오디오 MCLK를 켜지 못해도 성공으로 처리하던 오류를 재현하고 수정했다. 7차 ARM 시험 50건과 5·6차 회귀 312건이 통과했다. 새 BOOT10 실기기 로그는 확인되지 않았다. 이 결함과 실기기의 부팅 정지 또는 검은 화면 사이의 관계는 확인되지 않았다.
+**이번 결과** — r00 이어잭 초기화를 재시도할 때 기본 보정표를 중복 할당하는 문제를 수정했다. 수정 후 ARM 모의시험 348건과 커널·모듈·DTB 빌드가 통과했다. 새 BOOT10 실기기 로그는 확인되지 않았다. 검은 화면 및 부팅 정지와의 연관성은 미확인이다.
+
+## 08 · Taiko 기본 보정표의 소유권
+
+- 삼성 3.4 `5cc10ab0`과 3.10의 07차 `1f2c62a3d56` 모두 `sound/soc/msm/msm8974.c`의 `def_taiko_mbhc_cal()`에서 기본 보정표를 동적 할당했다. 3.10의 `mbhc_cfg.read_fw_bin`은 false다. 코덱은 보드 설정을 빌려 쓰고 재시작 후에도 같은 설정을 참조한다. 펌웨어 해제 경로에서는 보드의 기본 보정표를 해제하지 않는다.
+- r00에서 `msm_audrx_init()`이 보정표를 만든 뒤 클럭 준비와 활성화를 번갈아 32회 실패시키고 한 번 성공시켰다. 기존 코드는 158바이트씩 33회 할당했고 종료까지 해제 호출은 0회였다. 마지막 주소만 남아 이전 32개 요청분 5,056바이트를 잃었다. 실제 기기의 실패 횟수는 알 수 없다.
+- 수정 `2a118cabcd4`는 단일 보드 설정과 수명이 같은 8바이트 정렬 정적 배열 한 개를 사용한다. 테이블은 최초 필요 시에만 초기화한다. ARM 오브젝트에서 크기는 `0x9e`다. 공통 드라이버의 정적 공간은 r03에도 들어가지만 외부 이어잭 감지를 쓰는 r03에서는 표를 초기화하지 않는다. 보드의 ADC 임계값, 키 배치, 클럭 주파수 및 전원 정책은 유지했다.
+- 회귀 `9cbc01d77d1`은 이전 할당마다 별도 주소와 앞뒤 보호 바이트를 두고, 수정본에서는 보정표 쓰기를 추적한다. 158바이트 기본값의 SHA-256은 양쪽 모두 `a79b2e110038eb872c4d7fee669cbc39d43040377230f1aa9082c9b3ced5ebbb`다. 중복 초기화, 실패 뒤 재시도·제거, 코덱 재시작과 정상 종료까지 확인했다. 클럭 공급자, IRQ, ADC 및 ALSA 등록 해제 효과는 모의 처리했다.
+
+| ARM 시험 | 칩당 r00 | 칩당 r03 | 두 칩 합계 | 결과 |
+|---|---:|---:|---:|---|
+| 07차 기준 대조 | 13 | 5 | 36 | r00 최대 33개 할당, r03 0개 |
+| 08차 보정표 | 13 | 5 | 36 | 힙 할당 0회, 재시도 중 표 재작성 0회 |
+| SLIMbus 채널 | 42 | 42 | 168 | 통과 |
+| Taiko 재시작 | 46 | 26 | 144 | 통과 |
+
+### 단일 브랜치에서 변경 분리하기
+
+`e470s/3.10-magma-jactive`의 종전 기준은 `18f67aa3c31`이다. 07차까지의 작업과 BOOT10 진단을 포함한 이력에 RD1 도구와 Wi-Fi 실험을 각각 병합한 뒤 08차를 적용했다. 아래 01~07차의 로컬 브랜치 표기는 당시 작업 위치다. 개별 변경은 표의 커밋으로 추적할 수 있다.
+
+| 경계 | 내용 |
+|---|---|
+| `3411a23c853` · `b973db6fce5` | 배포한 BOOT10의 커널 소스 및 그 검사 기준 |
+| `1f2c62a3d56` | 오디오 01~07차 누적 |
+| `f537560f456` | RD1 패키징 도구 병합. 기존 RD1과 대조 이미지 네 DT 조합 검사 통과 |
+| `67c4725479e` | 선택형 BCM4335 지원 병합. 기본 설정에서 BCMDHD 비활성 |
+| `2a118cabcd4` · `9cbc01d77d1` | 08차 보정표 수정과 시험 |
+
+`jactivelteskt_defconfig`로 생성한 설정은 BOOT10의 빌드 설정과 바이트 단위로 일치했다. ARM GCC 4.8로 `vmlinux`, 모듈 17개와 두 보드 DTB를 빌드했다. 별도 출력에서 `check_dhd_lab.sh`로만 BCMDHD 모듈을 켰다. 모듈 참조 236개와 모듈 레이아웃 CRC, 네 가지 DT 선택에서 기존 속성의 참조 대상, 전원·감지 실패 처리와 START 재시도 및 STOP 제한을 확인했다. 선택형 WLAN 노드가 추가되어 DTB 전체가 BOOT10과 같지는 않다. 펌웨어 동작과 물리적 전원 전환은 미확인이다.
+
+새 부팅 이미지는 만들지 않았다. 아래 해시는 이번 검증에 사용한 파일을 식별한다. 빌드 시각과 경로가 바뀌면 커널 해시가 달라질 수 있다.
+
+| 08차 빌드 | SHA-256 |
+|---|---|
+| ARM vmlinux | `6db0cf270313785ed9eb31e1f0d219ea6c87e5ef58d21a24e7bcc0283f3b53f6` |
+| r00 DTB | `298a417d542b7e8974d9c47f9b07afbe39aecf832f38169f9ae2a1cc9e080799` |
+| r03 DTB | `c2b3a248542f76bc56a665f31e1fee9befb5ca9265255614aa75ba7ff10fbb23` |
 
 ## 07 · 오디오 MCLK 획득과 해제
 
@@ -193,13 +229,14 @@
 | MagMa RD1 | `334bc2ddef7` | VX PCE E470용 램디스크. BOOT10에 들어간 파일의 해시 확인 |
 | Wi-Fi 실험 | `e470s/local-3.10-bcmdhd-link` · `ee23786cd9c` | 별도 선택 모듈과 보드 연결. BOOT10은 BCMDHD 비활성 |
 | 3.4 원복본 | `e470s/leeg-3.4-maintenance` · `5cc10ab0` | 사용자 부팅 성공 보고. 기존 BOOT10 묶음에 있는 원복본과 같은 파일 |
-| 01 이어잭 키 연결 | `e470s/local-3.10-r00-buttons` · 수정 `d9535645aae` · 회귀 `5ca450e65c4` | BOOT10 검사 HEAD에서 분기. 로컬 소스와 ARM 시험만 반영. 배포 이미지 없음 |
+| 01 이어잭 키 연결 | `e470s/local-3.10-r00-buttons` · 수정 `d9535645aae` · 회귀 `5ca450e65c4` | BOOT10 검사 HEAD에서 분기. 소스와 ARM 시험만 반영. 배포 이미지 없음 |
 | 02 이어잭 분리 | `e470s/local-3.10-r00-buttons` · 수정 `9486c1ef4ad` · 회귀 `89103d0a915` | 01 후속. 두 ARM 오브젝트와 호스트 회귀만 검증 |
-| 03 코덱 재시작 | `e470s/local-3.10-r00-buttons` · `666d4401a42`, `ca2619bc386`, `b71be2ad5ac`, `16933cee880` · 회귀 `6e5450bdfd2` | Taiko 종료·재등록, 잭 감지 IRQ 소유권, 입력 코어 검증. 로컬 전용 |
-| 04 코덱 알림 | `e470s/local-3.10-r00-buttons` · `6178e76812e`, `e12a8fe12fd` · 회귀 `b96db45dcfe` | 알림 해제와 잠금 수명. 로컬 전용 |
-| 05 코덱 오류 복구 | `e470s/local-3.10-r00-buttons` · `bd92730f6d4`, `84b26287378`, `16e51a27de2` · 회귀 `82f0bbba9fe` | 초기화 실패와 다음 SSR, 제거 검증. 로컬 전용 |
-| 06 오디오 채널 매핑 | `e470s/local-3.10-r00-buttons` · `7dbf60b7ee6`, `1032b602bf2` · 회귀 `38ed6db4d72` | SLIMbus 참조와 공유 버퍼 정리. 로컬 전용 |
-| 07 MCLK | `e470s/local-3.10-r00-buttons` · `06c9cc0fe61` · 회귀 `f82c8d5cbd2` | 보드와 MBHC의 클럭 획득 오류 전달, 사용 요청과 반납 균형. 로컬 전용 |
+| 03 코덱 재시작 | `e470s/local-3.10-r00-buttons` · `666d4401a42`, `ca2619bc386`, `b71be2ad5ac`, `16933cee880` · 회귀 `6e5450bdfd2` | Taiko 종료·재등록, 잭 감지 IRQ 소유권, 입력 코어 검증. 배포 이미지 없음 |
+| 04 코덱 알림 | `e470s/local-3.10-r00-buttons` · `6178e76812e`, `e12a8fe12fd` · 회귀 `b96db45dcfe` | 알림 해제와 잠금 수명. 배포 이미지 없음 |
+| 05 코덱 오류 복구 | `e470s/local-3.10-r00-buttons` · `bd92730f6d4`, `84b26287378`, `16e51a27de2` · 회귀 `82f0bbba9fe` | 초기화 실패와 다음 SSR, 제거 검증. 배포 이미지 없음 |
+| 06 오디오 채널 매핑 | `e470s/local-3.10-r00-buttons` · `7dbf60b7ee6`, `1032b602bf2` · 회귀 `38ed6db4d72` | SLIMbus 참조와 공유 버퍼 정리. 배포 이미지 없음 |
+| 07 MCLK | `e470s/local-3.10-r00-buttons` · `06c9cc0fe61` · 회귀 `f82c8d5cbd2` | 보드와 MBHC의 클럭 획득 오류 전달, 사용 요청과 반납 균형. 배포 이미지 없음 |
+| 08 보정표 | `e470s/3.10-magma-jactive` · `2a118cabcd4` · 회귀 `9cbc01d77d1` | 보드 기본 보정표 재사용. 배포 이미지 없음 |
 
 ## 기능별 진척
 
@@ -210,6 +247,7 @@
 | zImage 진입, 초기 MMU, 보존 로그 | 수정·회귀 통과 | `a449831ceec`, `4d558ae2613`, `00c9b49fa38`, `b973db6fce5` · 네 DT 선택과 ARM 진입, 로그 경계 | BOOT10 현장 표식은 실기기 필요 |
 | PMIC 핀, USB 전원 참조, 오디오 MCLK | 수정·회귀 통과 | `453878a61d3`, `4ad8975991d`, `5bc15fee3f9`, `c7c25bf442e`, `ec8fe4553b6` · MPP1/5, MVS1, GPIO15와 공급자 | USB 호스트·오디오 전기 동작은 실기기 필요 |
 | Taiko MCLK 요청·반납 | 수정·회귀 통과 · 일부 보류 | `06c9cc0fe61`, `f82c8d5cbd2` · 조회·켜기 실패, 재시도와 정상 종료 | 실제 RPM과 오디오, 사용 중 제거 및 임피던스 실패의 동적 검증 |
+| 이어잭 보정표 수명 | 수정 · ARM 회귀 통과 | `2a118cabcd4`, `9cbc01d77d1` · 중복 할당 제거, 값 보존 | 물리 버튼·ADC 실측 미확인 |
 | S1 AO 전원 인계 | 확인 · 실기기 필요 | `40aa367b964`, `10f2da9b044` · BOOT9 한 구간에서 ACK 및 S1 disable 반환 뒤 `P7_S1_VOTE_IN`까지 기록. `3411a23c853`, `b973db6fce5` · 후속 진단과 ARM 모의 | 후속 전압 요청 여부·반환, `-362`와 `+363` 미확인. 패닉·자동 리셋·물리 전압 강하를 확정할 수 없음 |
 | RD1, init, 파일시스템 | 확인 · 실기기 필요 | `334bc2ddef7`, `faaf8056d31`, `3411a23c853` · 램디스크 출처, init 표식과 해시 | 실제 PID 1, 마운트, Android 부팅 완료 미확인. 과거 TWRP의 I/O 오류는 별개 |
 | 화면 S6D6FA0, DSI/MDSS | 수정·회귀 통과 | `e717e04b1a5`, `80afd887a73`, `c2073269451` · 패널 인계와 VSYNC 경로 | 로고 이후 첫 프레임과 절전 복귀는 실기기 필요 |
@@ -249,7 +287,7 @@
 
 `tools/testing/e470s`에서 다음과 같이 재현한다. 기존 두 빌드, 배포본에서 꺼낸 원본 파일, 쓰기 가능한 임시 경로 TMPDIR, ARM GCC 4.8, Unicorn 2.1.4가 필요하다. ELF 주소는 해시가 일치하는 빌드에 한정한다. 출력 ELF는 호스트 회귀 전용이다.
 
-이전 버전 대조용 ELF는 해당 커밋의 `build_r00_mbhc.py`로 만든다. 01 `33ec44de770`과 02 `994e473f28a`는 기본 옵션으로, 03 `c8fa410c16b`는 `--taiko`로 만들고 각각 BEFORE, BEFORE02, BEFORE03에 지정한다. 수정 후만 확인할 때는 `--before`와 그 인자를 생략한다. 04 `c1934d062b3`은 `--taiko`로 만들어 BEFORE04에 지정한다. 05 `9a2fb450f77`은 `--taiko`로 만들어 BEFORE05에 지정한다. 06 `38bfca3cc93`은 `--taiko`로 만들어 BEFORE06에 지정한다. 06부터 SLIMbus 시험을 실행하려면 `drivers/mfd/wcd9xxx-slimslave.c`도 체크아웃에 포함한다. 04부터 `--taiko`는 코덱과 자원 관리자를 모두 연결한다. 소스 경로 문자열이 ELF 해시에 영향을 줄 수 있다.
+이전 버전 대조용 ELF는 해당 커밋의 `build_r00_mbhc.py`로 만든다. 01 `33ec44de770`과 02 `994e473f28a`는 기본 옵션으로, 03 `c8fa410c16b`는 `--taiko`로 만들고 각각 BEFORE, BEFORE02, BEFORE03에 지정한다. 수정 후만 확인할 때는 `--before`와 그 인자를 생략한다. 04 `c1934d062b3`은 `--taiko`로 만들어 BEFORE04에 지정한다. 05 `9a2fb450f77`은 `--taiko`로 만들어 BEFORE05에 지정한다. 06 `38bfca3cc93`은 `--taiko`로 만들어 BEFORE06에 지정한다. 07 `1f2c62a3d56`은 `--taiko`로 만들어 BEFORE07에 지정한다. 06부터 SLIMbus 시험을 실행하려면 `drivers/mfd/wcd9xxx-slimslave.c`도 체크아웃에 포함한다. 04부터 `--taiko`는 코덱과 자원 관리자를 모두 연결한다. 소스 경로 문자열이 ELF 해시에 영향을 줄 수 있다.
 
 ```sh
 python3 -B build_r00_mbhc.py "$BUILD10" "$TMPDIR/r00.elf" --taiko
@@ -262,6 +300,7 @@ python3 -B check_mbhc_notify.py "$BUILD10" "$IMG10" "$TMPDIR/r00.elf" --before "
 python3 -B check_taiko_reset.py "$BUILD10" "$IMG10" "$TMPDIR/r00.elf" --before "$BEFORE04"
 python3 -B check_taiko_channels.py "$BUILD10" "$IMG10" "$TMPDIR/r00.elf" --before "$BEFORE05"
 python3 -B check_taiko_mclk.py "$BUILD10" "$IMG10" "$TMPDIR/r00.elf" --before "$BEFORE06"
+python3 -B check_taiko_calibration.py "$BUILD10" "$IMG10" "$TMPDIR/r00.elf" --before "$BEFORE07"
 E470S_ARM_HEADSET=1 python3 -B check_r03_headset.py
 ```
 
@@ -280,6 +319,7 @@ E470S_ARM_HEADSET=1 python3 -B check_r03_headset.py
 | 05 ARM 회귀 ELF | `da3d246acc8e3e33cf01cf8e6245d23be8bd6b4ee6cc6fac85e1f99888896fc7` |
 | 06 ARM 회귀 ELF | `bd36fb0db6c019ff415af62074517a947e0f29eab4a40d585313da79f546bd6e` |
 | 07 ARM 회귀 ELF | `6f77f6b567dafeef36c11c2213ddf8e466dff2d59aaf17b79c9e4984693e2e78` |
+| 08 ARM 회귀 ELF | `a92601f54626793dbcdc274ab1144023875565c6d59f967a1c2de8120b2a3034` |
 | BOOT10 ZIP | `889282c479947ba8f84b98bc4c662ebb0e59661cd2c0b71f7b9975738c070044` |
 
-**다음 한 가지** — 새 BOOT10 로그가 없으면 r00 보정 시작 실패와 재시도에서 `def_taiko_mbhc_cal()`이 할당한 기본 보정 버퍼의 수명을 추적한다. 07차에서는 시험 할당기가 같은 주소를 반환하므로 중복 할당이나 누수를 판정하지 못했다. 실제 해제 책임을 확인하기 전에는 할당·해제 시점과 보정값을 바꾸지 않는다. 새 로그가 있으면 실행 빌드와 S1 인계 판독을 우선한다.
+**다음 한 가지** — ADSP 알림 등록 오류와 재등록을 확인한다. `drivers/soc/qcom/subsystem_notif.c`는 실패 시 오류 포인터를 반환할 수 있고 `msm_audrx_init()`은 NULL만 검사한다. 두 보드에서 실패가 성공으로 전달되는지, 제거·재시도 때 알림과 MBHC 참조가 남는지 ARM으로 검증한 뒤 수정 여부를 결정한다. 새 BOOT10 로그가 있으면 실행 빌드와 S1 인계 판독을 우선한다.
