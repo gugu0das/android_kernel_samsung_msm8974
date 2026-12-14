@@ -12,6 +12,7 @@
 #include <linux/init.h>
 #include <linux/spinlock.h>
 #include <linux/sched.h>
+#include <linux/e470s_bootdiag.h>
 #include <linux/interrupt.h>
 #include <linux/cache.h>
 #include <linux/profile.h>
@@ -688,6 +689,11 @@ void handle_IPI(int ipinr, struct pt_regs *regs)
 #endif
 
 	case IPI_RESCHEDULE:
+#ifdef CONFIG_E470S_BOOTDIAG
+		/* IPI_RESCHEDULE carries no request ID. Record observation only. */
+		if (unlikely(ACCESS_ONCE(e470s_rx_cpu) == cpu + 1))
+			e470s_slot_stamp(E44_RX, 'H', cpu);
+#endif
 		scheduler_ipi();
 		break;
 

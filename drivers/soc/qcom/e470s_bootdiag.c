@@ -94,38 +94,36 @@ void __init e470s_diag_reserve(void)
 
 #ifdef CONFIG_SMP
 /*
- * One published record in the existing LOGM stream. Only the first PID 1
- * migration to CPU 2 is sampled. Never reuse these coordinates in this boot.
- * The append side holds ring_lock. The switch side must never take that lock.
+ * One frame for the first traced exec. Publish an aligned pair of words
+ * per event in the existing ring. No printk, allocation or additional
+ * locks from runqueue, context switch or IPI paths.
  */
-enum { SLOT_OFF, SLOT_ARMED, SLOT_PICKED, SLOT_WRITING, SLOT_DONE };
-static atomic_t slot_state = ATOMIC_INIT(SLOT_OFF);
 static bool slot_used;
-static u32 slot_start, slot_offset[2], slot_token[2];
+static int slot_live;
+static u32 slot_start, slot_at, slot_crc;
+static unsigned long slot_claims;
+static atomic_t slot_writers = ATOMIC_INIT(0);
+static int slot_pick;
+int e470s_sampling;
+int e470s_rx_cpu; /* target + 1, valid only after a TX decision */
 
-/* Invalidate before a circular overwrite. If a stamp has already claimed
- * its word, drop just the colliding append (never spin while holding a lock).
- * A failed cmpxchg can only advance the finite one-shot state machine.
- */
+void e470s_slot_end(void)
+{
+	ACCESS_ONCE(slot_live) = 0;
+	ACCESS_ONCE(e470s_sampling) = 0;
+	ACCESS_ONCE(e470s_rx_cpu) = 0;
+}
+
+/* Called under ring_lock. Close admission before testing outstanding
+ * writers. A colliding append may fail, but must never wait for a CPU.
+ * No frame or coordinates are ever reused within this boot. */
 static bool slot_allows_append(u32 end)
 {
-	int state;
-
 	if (likely(!slot_used || end - slot_start <= RING_SIZE))
 		return true;
-	state = atomic_read(&slot_state);
-	for (;;) {
-		int prev;
-
-		if (state == SLOT_OFF || state == SLOT_DONE)
-			return true;
-		if (state == SLOT_WRITING)
-			return false;
-		prev = atomic_cmpxchg(&slot_state, state, SLOT_DONE);
-		if (prev == state)
-			return true;
-		state = prev;
-	}
+	e470s_slot_end();
+	smp_mb();
+	return atomic_read(&slot_writers) == 0;
 }
 #endif
 
@@ -152,18 +150,14 @@ static bool append_locked(const char *line, unsigned int len)
 }
 
 #ifdef CONFIG_SMP
-/* Publish both blank words before opening the sampling window. A tag
- * contains the original session cursor, a local clock sample and the
- * absolute record cursor. It is a correlation key, not a security token.
- */
-void e470s_slot_arm(void)
+void e470s_slot_arm(unsigned int src, unsigned int dst)
 {
 	unsigned long flags;
 	unsigned long long tick;
-	char line[160], token[9];
-	u32 pos, crc, at, len, start;
+	char line[208];
+	u32 pos, crc, len, start, at;
 
-	if (!ring || !test_bit(E470S_BEGIN, &seen[0]))
+	if (!ring || !test_bit(E470S_BEGIN, &seen[0]) || src >= 4 || dst >= 4)
 		return;
 	tick = sched_clock();
 	if (!tick || !raw_spin_trylock_irqsave(&ring_lock, flags))
@@ -173,64 +167,83 @@ void e470s_slot_arm(void)
 	pos = readl_relaxed(ring + 4);
 	if (pos < session_start || pos > U32_MAX - sizeof(line))
 		goto out;
-
 	len = scnprintf(line, sizeof(line),
-		"\nS43ID %08x %016llx %08x\n", session_start, tick, pos);
+		"\nS44ID %08x %016llx %08x\n", session_start, tick, pos);
 	start = len;
 	len += scnprintf(line + len, sizeof(line) - len,
-		"S43V1 %08x %016llx %08x cpu=2 pid=1 ",
-		session_start, tick, pos);
+		"S44V1 %08x %016llx %08x s%u d%u pid1 ",
+		session_start, tick, pos, src, dst);
 	crc = crc32_le(~0U, (u8 *)line + start, len - start) ^ ~0U;
 	len += scnprintf(line + len, sizeof(line) - len, "%08x ", crc);
 	while ((pos + len) & 3)
 		line[len++] = ' ';
 	at = pos + len;
-	memcpy(line + len, "........\n", 9);
-	len += 9;
+	BUILD_BUG_ON(E44_COUNT * 8 > sizeof(line) - 128);
+	memset(line + len, '.', E44_COUNT * 8);
+	len += E44_COUNT * 8;
+	line[len++] = '\n';
 	if (!append_locked(line, len))
 		goto out;
-
-	/* Precompute two different printable words, bound to this frame. */
-	scnprintf(token, sizeof(token), "P%03xR%03x",
-		  crc & 0xfff, (crc >> 12) & 0xfff);
-	memcpy(slot_token, token, 8);
-	slot_offset[0] = DATA_OFFSET + (at & (RING_SIZE - 1));
-	slot_offset[1] = DATA_OFFSET + ((at + 4) & (RING_SIZE - 1));
 	slot_start = pos;
+	slot_at = at;
+	slot_crc = crc;
 	slot_used = true;
 	smp_wmb();
-	atomic_set(&slot_state, SLOT_ARMED);
+	ACCESS_ONCE(slot_live) = 1;
 out:
 	raw_spin_unlock_irqrestore(&ring_lock, flags);
 }
 
-/* CPU 2 only. The first call follows rq->curr assignment. The second
- * runs as PID 1 after context_switch. No formatting, waiting or logging
- * via printk on either edge. cmpxchg acquires the published offsets.
- */
-void e470s_slot_stamp(bool resumed)
+/* Each cell is single-assignment. An incomplete pair contains a dot
+ * or fails the per-session, per-index token check in the reader. */
+void e470s_slot_stamp(unsigned int index, char what, unsigned int cpu)
 {
-	int from = resumed ? SLOT_PICKED : SLOT_ARMED;
-	u8 __iomem *word;
+	static const char hex[] = "0123456789abcdef";
+	u32 at, crc;
+	u8 __iomem *a, *b;
+	u8 key[3];
+	union { char ch[8]; u32 w[2]; } v;
+	int i;
 
-	if (atomic_cmpxchg(&slot_state, from, SLOT_WRITING) != from)
+	if (index >= E44_COUNT || cpu >= 4 || !ACCESS_ONCE(slot_live))
 		return;
-	word = ring + slot_offset[resumed];
+	atomic_inc(&slot_writers);
+	smp_mb();
+	if (!ACCESS_ONCE(slot_live))
+		goto out;
+	smp_rmb();
+	if (index == E44_RUN && ACCESS_ONCE(slot_pick) != cpu + 1)
+		goto out;
+	if (test_and_set_bit(index, &slot_claims))
+		goto out;
+	at = slot_at + index * 8;
+	a = ring + DATA_OFFSET + (at & (RING_SIZE - 1));
+	b = ring + DATA_OFFSET + ((at + 4) & (RING_SIZE - 1));
 	if (readl_relaxed(ring) != LOG_MAGIC ||
-	    readl_relaxed(word) != 0x2e2e2e2e) {
-		atomic_set(&slot_state, SLOT_DONE);
-		return;
-	}
-	writel_relaxed(slot_token[resumed], word);
+	    readl_relaxed(a) != 0x2e2e2e2e ||
+	    readl_relaxed(b) != 0x2e2e2e2e)
+		goto out;
+	key[0] = index;
+	key[1] = v.ch[0] = what;
+	key[2] = v.ch[1] = '0' + cpu;
+	crc = crc32_le(~slot_crc, key, sizeof(key)) ^ ~0U;
+	for (i = 7; i >= 2; i--, crc >>= 4)
+		v.ch[i] = hex[crc & 15];
+	writel_relaxed(v.w[0], a);
+	wmb();
+	writel_relaxed(v.w[1], b);
 	mb();
-	atomic_set(&slot_state, resumed ? SLOT_DONE : SLOT_PICKED);
-}
-
-/* Called by the same PID 1 on return, outside the sampling window. */
-void e470s_slot_end(void)
-{
-	atomic_cmpxchg(&slot_state, SLOT_ARMED, SLOT_DONE);
-	atomic_cmpxchg(&slot_state, SLOT_PICKED, SLOT_DONE);
+	if (index == E44_PICK)
+		ACCESS_ONCE(slot_pick) = cpu + 1;
+	if (index == E44_RUN)
+		ACCESS_ONCE(e470s_sampling) = 0;
+	if (index == E44_QUEUE && ACCESS_ONCE(slot_live))
+		ACCESS_ONCE(e470s_sampling) = 1;
+	if (index == E44_REQ && what == 'T' && ACCESS_ONCE(slot_live))
+		ACCESS_ONCE(e470s_rx_cpu) = cpu + 1;
+out:
+	smp_mb();
+	atomic_dec(&slot_writers);
 }
 #endif
 
