@@ -2774,6 +2774,8 @@ static noinline void e470s_exec_switched(void)
 {
 	if (!is_global_init(current))
 		return;
+	if (raw_smp_processor_id() == 2)
+		e470s_slot_stamp(true);
 	ACCESS_ONCE(exec_switch_pending) = false;
 	e470s_exec_step("S8_SWITCH", raw_smp_processor_id());
 }
@@ -4520,6 +4522,8 @@ void sched_exec(void)
 		if (trace_exec)
 			e470s_exec_step("S6_STOP_IN", dest_cpu);
 #ifdef CONFIG_E470S_BOOTDIAG
+		if (trace_exec && dest_cpu == 2)
+			e470s_slot_arm();
 		if (trace_exec)
 			ACCESS_ONCE(exec_switch_pending) = true;
 #endif
@@ -4527,6 +4531,8 @@ void sched_exec(void)
 #ifdef CONFIG_E470S_BOOTDIAG
 		if (trace_exec)
 			ACCESS_ONCE(exec_switch_pending) = false;
+		if (trace_exec && dest_cpu == 2)
+			e470s_slot_end();
 #endif
 		if (trace_exec)
 			e470s_exec_step("S6_STOP_RET", rc);
@@ -4898,6 +4904,11 @@ need_resched:
 	if (likely(prev != next)) {
 		rq->nr_switches++;
 		rq->curr = next;
+#if defined(CONFIG_E470S_BOOTDIAG) && defined(CONFIG_SMP)
+		if (unlikely(ACCESS_ONCE(exec_switch_pending)) &&
+		    raw_smp_processor_id() == 2 && is_global_init(next))
+			e470s_slot_stamp(false);
+#endif
 		++*switch_count;
 
 #ifdef CONFIG_ARCH_WANTS_CTXSW_LOGGING

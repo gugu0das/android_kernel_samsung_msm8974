@@ -33,6 +33,9 @@ static inline bool e470s_mmss_rpm(u32 type, u32 id, u32 key) { return false; }
 
 #if defined(CONFIG_E470S_BOOTDIAG) && defined(CONFIG_SMP)
 struct completion;
+void e470s_slot_arm(void);
+void e470s_slot_end(void);
+void e470s_slot_stamp(bool resumed);
 bool e470s_exec_stop(int (*fn)(void *), void *arg);
 extern struct completion *e470s_exec_signal;
 #endif
