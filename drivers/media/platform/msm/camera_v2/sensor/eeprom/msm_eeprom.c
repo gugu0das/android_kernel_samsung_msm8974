@@ -572,13 +572,13 @@ static int msm_eeprom_get_dt_data(struct msm_eeprom_ctrl_t *e_ctrl)
 		power_info->cam_vreg, power_info->num_vreg,
 		power_info);
 	if (rc < 0)
-		goto ERROR1;
+		goto free_vreg;
 
 	power_info->gpio_conf = kzalloc(sizeof(struct msm_camera_gpio_conf),
 					GFP_KERNEL);
 	if (!power_info->gpio_conf) {
 		rc = -ENOMEM;
-		goto ERROR2;
+		goto free_settings;
 	}
 	gconf = power_info->gpio_conf;
 	/* A regulator-only EEPROM has no gpios property. */
@@ -587,7 +587,7 @@ static int msm_eeprom_get_dt_data(struct msm_eeprom_ctrl_t *e_ctrl)
 		return 0;
 	if (gpio_array_size < 0 || gpio_array_size > USHRT_MAX) {
 		rc = gpio_array_size < 0 ? gpio_array_size : -EINVAL;
-		goto ERROR3;
+		goto free_gpio;
 	}
 	CDBG("%s gpio count %d\n", __func__, gpio_array_size);
 
@@ -597,13 +597,13 @@ static int msm_eeprom_get_dt_data(struct msm_eeprom_ctrl_t *e_ctrl)
 		if (!gpio_array) {
 			rc = -ENOMEM;
 			pr_err("%s failed %d\n", __func__, __LINE__);
-			goto ERROR3;
+			goto free_gpio;
 		}
 		for (i = 0; i < gpio_array_size; i++) {
 			gpio = of_get_gpio(of_node, i);
 			if (gpio < 0 || gpio > USHRT_MAX) {
 				rc = gpio < 0 ? gpio : -EINVAL;
-				goto ERROR4;
+				goto free_array;
 			}
 			gpio_array[i] = gpio;
 			CDBG("%s gpio_array[%d] = %d\n", __func__, i,
@@ -614,30 +614,47 @@ static int msm_eeprom_get_dt_data(struct msm_eeprom_ctrl_t *e_ctrl)
 			gpio_array, gpio_array_size);
 		if (rc < 0) {
 			pr_err("%s failed %d\n", __func__, __LINE__);
-			goto ERROR4;
+			goto free_array;
 		}
 
 		rc = msm_camera_init_gpio_pin_tbl(of_node, gconf,
 			gpio_array, gpio_array_size);
 		if (rc < 0) {
 			pr_err("%s failed %d\n", __func__, __LINE__);
-			goto ERROR4;
+			goto free_req;
 		}
 		kfree(gpio_array);
 	}
 
 	return rc;
-ERROR4:
+free_req:
+	kfree(gconf->cam_gpio_req_tbl);
+free_array:
 	kfree(gpio_array);
-ERROR3:
-	kfree(power_info->gpio_conf);
-ERROR2:
-	kfree(power_info->cam_vreg);
-ERROR1:
+free_gpio:
+	kfree(gconf);
+free_settings:
+	kfree(power_info->power_down_setting);
 	kfree(power_info->power_setting);
+free_vreg:
+	kfree(power_info->cam_vreg);
 	return rc;
 }
 
+/* Only release fully parsed SPI board data here. The clock list is static. */
+static void msm_eeprom_spi_free_dt_data(struct msm_camera_power_ctrl_t *power)
+{
+	struct msm_camera_gpio_conf *gconf = power->gpio_conf;
+
+	if (gconf) {
+		kfree(gconf->gpio_num_info);
+		kfree(gconf->cam_gpio_req_tbl);
+		kfree(gconf);
+	}
+	kfree(power->power_down_setting);
+	kfree(power->power_setting);
+	kfree(power->cam_vreg);
+}
 
 static int msm_eeprom_cmm_dts(struct msm_eeprom_board_info *eb_info,
 				struct device_node *of_node)
@@ -766,7 +783,7 @@ static int msm_eeprom_spi_setup(struct spi_device *spi)
 		&e_ctrl->i2c_client);
 	if (rc < 0) {
 		pr_err("failed rc %d\n", rc);
-		goto caldata_free;
+		goto dt_free;
 	}
 
 	/* check eeprom id */
@@ -790,7 +807,7 @@ static int msm_eeprom_spi_setup(struct spi_device *spi)
 		&e_ctrl->i2c_client);
 	if (rc < 0) {
 		pr_err("failed rc %d\n", rc);
-		goto caldata_free;
+		goto dt_free;
 	}
 
 	/* initiazlie subdev */
@@ -813,6 +830,8 @@ static int msm_eeprom_spi_setup(struct spi_device *spi)
 power_down:
 	msm_camera_power_down(power_info, e_ctrl->eeprom_device_type,
 		&e_ctrl->i2c_client);
+dt_free:
+	msm_eeprom_spi_free_dt_data(power_info);
 caldata_free:
 	kfree(e_ctrl->cal_data.mapdata);
 	kfree(e_ctrl->cal_data.map);
@@ -866,7 +885,7 @@ static int msm_eeprom_spi_remove(struct spi_device *sdev)
 	kfree(e_ctrl->cal_data.mapdata);
 	kfree(e_ctrl->cal_data.map);
 	if (e_ctrl->eboard_info) {
-		kfree(e_ctrl->eboard_info->power_info.gpio_conf);
+		msm_eeprom_spi_free_dt_data(&e_ctrl->eboard_info->power_info);
 		kfree(e_ctrl->eboard_info);
 	}
 	kfree(e_ctrl);
