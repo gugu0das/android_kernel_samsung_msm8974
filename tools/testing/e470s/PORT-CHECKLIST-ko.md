@@ -1,6 +1,17 @@
-# SHV-E470S · MagMa 3.10 포팅 점검표 29
+# SHV-E470S · MagMa 3.10 포팅 점검표 30
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
+
+## 30 · C8 eMMC 경로와 SPI EEPROM 보드 정보
+
+[근거와 재현 절차](INT20-C8-FIX30-ko.md) · 기준 `6fcca947598` · ARM 빌드 `193608d945e` · 시험 `cacdfe97b08`
+
+| 항목 | 확인 결과 |
+|---|---|
+| C8과 원복본 | 배포한 C8 `a16e7d375b4`와 3.4 `5cc10ab0` 각각 네 선택자에서 qcom,sdhci-msm의 첫 주소 0xf9824900과 커널 등록표 msm_sdcc.1이 일치한다. fstab은 /system → system, /data → userdata, /cache → cache다. C8은 ext4만 지원한다. |
+| 실기기 구분 | 이전 TAR `4f7491a822d7`의 p23~25 ext4 마운트는 3.4 복구 세션이다. 새 C8 로그가 없어 C8의 블록 장치·by-name 링크·마운트는 미확인이다. mount_all 반환만으로 각 마운트의 성공을 판정하지 않는다. |
+| EEPROM | 전용 GPIO가 없는 삼성 DT에서 3.4의 개수 0과 3.10의 -ENOENT 차이를 ARM으로 확인했다. `9698a53ad2a`에서 누락과 오류를 구분하고, `193608d945e`에서 보드 정보 정리를 수정했다. |
+| 격리 시험 | 수정본에서 보드·GPIO 할당 실패 10건, 개수·조회 오류 4건, 전원·ID·전송 오류 12건을 각각 복구하고 재등록했다. 모델의 잔여 할당 0개. 실제 전원·핀은 구동하지 않았다. |
 
 ## 29 · SPI EEPROM 칩 식별과 등록 오류
 
@@ -823,4 +834,4 @@ E470S_ARM_HEADSET=1 python3 -B check_r03_headset.py
 | 08 ARM 회귀 ELF | `a92601f54626793dbcdc274ab1144023875565c6d59f967a1c2de8120b2a3034` |
 | BOOT10 ZIP | `889282c479947ba8f84b98bc4c662ebb0e59661cd2c0b71f7b9975738c070044` |
 
-**다음 한 가지** — SPI EEPROM의 `msm_eeprom_get_dt_data`에서 보드 자원 조회 시 전원·GPIO 설정 자료의 할당과 오류 정리를 대조한다. 실제 핀과 전원은 구동하지 않는다. 새 부팅 기록은 빌드와 첫 세션이 일치할 때 우선한다.
+**다음 한 가지** — C8과 일치하는 첫 부팅 기록에서 PID 1의 대기 반환 `S8_WAIT_OUT` 이후 초기 메모리 준비 진입 `S6_MM_IN`이 이어지는지 확인한다.
