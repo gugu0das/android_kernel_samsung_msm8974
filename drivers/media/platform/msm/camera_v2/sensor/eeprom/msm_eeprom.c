@@ -547,7 +547,7 @@ static int msm_eeprom_get_dt_data(struct msm_eeprom_ctrl_t *e_ctrl)
 		&e_ctrl->eboard_info->power_info;
 	struct device_node *of_node = NULL;
 	struct msm_camera_gpio_conf *gconf = NULL;
-	uint16_t gpio_array_size = 0;
+	int gpio_array_size, gpio;
 	uint16_t *gpio_array = NULL;
 
 	eb_info = e_ctrl->eboard_info;
@@ -581,18 +581,31 @@ static int msm_eeprom_get_dt_data(struct msm_eeprom_ctrl_t *e_ctrl)
 		goto ERROR2;
 	}
 	gconf = power_info->gpio_conf;
+	/* A regulator-only EEPROM has no gpios property. */
 	gpio_array_size = of_gpio_count(of_node);
+	if (gpio_array_size == -ENOENT)
+		return 0;
+	if (gpio_array_size < 0 || gpio_array_size > USHRT_MAX) {
+		rc = gpio_array_size < 0 ? gpio_array_size : -EINVAL;
+		goto ERROR3;
+	}
 	CDBG("%s gpio count %d\n", __func__, gpio_array_size);
 
 	if (gpio_array_size) {
 		gpio_array = kzalloc(sizeof(uint16_t) * gpio_array_size,
 			GFP_KERNEL);
 		if (!gpio_array) {
+			rc = -ENOMEM;
 			pr_err("%s failed %d\n", __func__, __LINE__);
 			goto ERROR3;
 		}
 		for (i = 0; i < gpio_array_size; i++) {
-			gpio_array[i] = of_get_gpio(of_node, i);
+			gpio = of_get_gpio(of_node, i);
+			if (gpio < 0 || gpio > USHRT_MAX) {
+				rc = gpio < 0 ? gpio : -EINVAL;
+				goto ERROR4;
+			}
+			gpio_array[i] = gpio;
 			CDBG("%s gpio_array[%d] = %d\n", __func__, i,
 				gpio_array[i]);
 		}
