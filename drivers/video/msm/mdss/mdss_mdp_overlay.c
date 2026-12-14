@@ -4371,6 +4371,59 @@ validate_exit:
 	return ret;
 }
 
+#ifdef CONFIG_ARM
+/*
+ * MagMa MdssRot uses the Samsung ARM32 SET layout. Compared with 3.10,
+ * it lacks priority (and its alignment gap) and the trailing color_space.
+ * Keep the normal rotation path, including its request checks and session ID.
+ */
+static int mdss_mdp_rot_set_34(struct msm_fb_data_type *mfd, void __user *argp)
+{
+	const size_t len = _IOC_SIZE(MSMFB_OVERLAY_SET_34);
+	const size_t start = offsetof(struct mdp_overlay, priority);
+	const size_t next = offsetof(struct mdp_overlay, user_data);
+	struct mdp_overlay *req;
+	bool create;
+	u8 *raw;
+	int ret;
+
+	BUILD_BUG_ON(offsetof(struct mdp_overlay, priority) != 76);
+	BUILD_BUG_ON(offsetof(struct mdp_overlay, user_data) != 80);
+	BUILD_BUG_ON(offsetof(struct mdp_overlay, color_space) != 720);
+	BUILD_BUG_ON(sizeof(struct mdp_overlay) != 724);
+
+	req = kzalloc(sizeof(*req), GFP_KERNEL);
+	if (!req)
+		return -ENOMEM;
+
+	ret = -EFAULT;
+	if (copy_from_user(req, argp, len))
+		goto out;
+
+	ret = -ENOSYS;
+	if (!(req->flags & MDSS_MDP_ROT_ONLY))
+		goto out;
+
+	raw = (u8 *)req;
+	memmove(raw + next, raw + start, len - start);
+	memset(raw + start, 0, next - start);
+	create = req->id == MSMFB_NEW_REQUEST;
+	ret = mdss_mdp_overlay_set(mfd, req);
+	if (ret)
+		goto out;
+
+	memmove(raw + start, raw + next, len - start);
+	if (copy_to_user(argp, req, len)) {
+		if (create)
+			mdss_mdp_rotator_unset(req->id);
+		ret = -EFAULT;
+	}
+out:
+	kfree(req);
+	return ret;
+}
+#endif
+
 static int mdss_mdp_overlay_ioctl_handler(struct msm_fb_data_type *mfd,
 					  u32 cmd, void __user *argp)
 {
@@ -4378,6 +4431,11 @@ static int mdss_mdp_overlay_ioctl_handler(struct msm_fb_data_type *mfd,
 	struct mdp_overlay *req = NULL;
 	int val, ret = -ENOSYS;
 	struct msmfb_metadata metadata;
+
+#ifdef CONFIG_ARM
+	if (mdss_fb_legacy_rot_set(mfd, cmd))
+		return mdss_mdp_rot_set_34(mfd, argp);
+#endif
 
 	switch (cmd) {
 	case MSMFB_MDP_PP:

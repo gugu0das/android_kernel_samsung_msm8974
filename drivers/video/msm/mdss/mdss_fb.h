@@ -380,6 +380,26 @@ static inline bool is_pingpong_split(struct msm_fb_data_type *mfd)
 	return mfd && (mfd->split_mode == MDP_PINGPONG_SPLIT);
 }
 
+#ifdef CONFIG_ARM
+/* SET encodes the layer size. PREPARE carries a list of pointers. */
+#define MSMFB_OVERLAY_SET_34 _IOC(_IOC_READ | _IOC_WRITE, MSMFB_IOCTL_MAGIC, \
+				  135, 716)
+
+static inline bool mdss_fb_legacy_rot_set(struct msm_fb_data_type *mfd,
+					  unsigned int cmd)
+{
+	struct mdss_panel_data *pdata;
+
+	if (cmd != MSMFB_OVERLAY_SET_34 || mfd->index ||
+	    mfd->panel.type != MIPI_VIDEO_PANEL ||
+	    mfd->split_mode != MDP_SPLIT_MODE_NONE || !mfd->pdev)
+		return false;
+
+	pdata = dev_get_platdata(&mfd->pdev->dev);
+	return pdata && pdata->legacy_rotator_set;
+}
+#endif
+
 static inline bool mdss_fb_is_power_off(struct msm_fb_data_type *mfd)
 {
 	return mdss_panel_is_power_off(mfd->panel_power_state);

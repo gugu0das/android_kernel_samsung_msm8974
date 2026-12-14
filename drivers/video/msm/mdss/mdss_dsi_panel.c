@@ -2104,6 +2104,7 @@ int mdss_dsi_panel_init(struct device_node *node,
 		jactive = of_machine_is_compatible("samsung,jactivelteskt");
 		ctrl_pdata->panel_data.defer_splash_kickoff = jactive;
 		ctrl_pdata->panel_data.legacy_single_roi = jactive;
+		ctrl_pdata->panel_data.legacy_rotator_set = jactive;
 	}
 	rc = mdss_panel_parse_dt(node, ctrl_pdata);
 	if (rc) {

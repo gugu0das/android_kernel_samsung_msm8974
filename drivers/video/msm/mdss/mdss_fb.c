@@ -3872,6 +3872,12 @@ static int __ioctl_wait_idle(struct msm_fb_data_type *mfd, u32 cmd)
 {
 	int ret = 0;
 
+#ifdef CONFIG_ARM
+	/* Use native SET waits, retaining the original command for dispatch. */
+	if (mdss_fb_legacy_rot_set(mfd, cmd))
+		cmd = MSMFB_OVERLAY_SET;
+#endif
+
 	if (mfd->wait_for_kickoff &&
 		((cmd == MSMFB_OVERLAY_PREPARE) ||
 		(cmd == MSMFB_BUFFER_SYNC) ||
