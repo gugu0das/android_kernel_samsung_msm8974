@@ -656,7 +656,7 @@ static int msm_eeprom_spi_setup(struct spi_device *spi)
 	CDBG("cell-index %d, rc %d\n", e_ctrl->subdev_id, rc);
 	if (rc < 0) {
 		pr_err("failed rc %d\n", rc);
-		return rc;
+		goto spi_free;
 	}
 
 	e_ctrl->eeprom_device_type = MSM_CAMERA_SPI_DEVICE;
@@ -666,8 +666,10 @@ static int msm_eeprom_spi_setup(struct spi_device *spi)
 	client->addr_type = MSM_CAMERA_I2C_3B_ADDR;
 
 	eb_info = kzalloc(sizeof(*eb_info), GFP_KERNEL);
-	if (!eb_info)
+	if (!eb_info) {
+		rc = -ENOMEM;
 		goto spi_free;
+	}
 	e_ctrl->eboard_info = eb_info;
 	rc = of_property_read_string(spi->dev.of_node, "qcom,eeprom-name",
 		&eb_info->eeprom_name);
