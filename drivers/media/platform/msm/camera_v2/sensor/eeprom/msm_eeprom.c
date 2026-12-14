@@ -774,12 +774,14 @@ spi_free:
 
 static int msm_eeprom_spi_probe(struct spi_device *spi)
 {
-	int irq, cs, cpha, cpol, cs_high;
+	int irq, cs, cpha, cpol, cs_high, rc;
 
 	CDBG("%s\n", __func__);
 	spi->bits_per_word = 8;
 	spi->mode = SPI_MODE_0;
-	spi_setup(spi);
+	rc = spi_setup(spi);
+	if (rc < 0)
+		return rc;
 
 	irq = spi->irq;
 	cs = spi->chip_select;
