@@ -1270,7 +1270,7 @@ int msm_camera_power_up(struct msm_camera_power_ctrl_t *ctrl,
 	enum msm_camera_device_type_t device_type,
 	struct msm_camera_i2c_client *sensor_i2c_client)
 {
-	int rc = 0, index = 0, no_gpio = 0, ret = 0;
+	int rc = 0, index = 0, ret = 0;
 	struct msm_sensor_power_setting *power_setting = NULL;
 
 	CDBG("%s:%d\n", __func__, __LINE__);
@@ -1290,11 +1290,19 @@ int msm_camera_power_up(struct msm_camera_power_ctrl_t *ctrl,
 	} else {
 		ctrl->cam_pinctrl_status = 1;
 	}
-	rc = msm_camera_request_gpio_table(
-		ctrl->gpio_conf->cam_gpio_req_tbl,
-		ctrl->gpio_conf->cam_gpio_req_tbl_size, 1);
-	if (rc < 0)
-		no_gpio = rc;
+	/* An EEPROM can have a supply and no GPIOs. If a table is
+	 * present, own all of it before touching pins or enabling supplies.
+	 */
+	if (ctrl->gpio_conf->cam_gpio_req_tbl_size) {
+		if (!ctrl->gpio_conf->cam_gpio_req_tbl) {
+			rc = -EINVAL;
+			goto request_failed;
+		}
+		rc = gpio_request_array(ctrl->gpio_conf->cam_gpio_req_tbl,
+				ctrl->gpio_conf->cam_gpio_req_tbl_size);
+		if (rc < 0)
+			goto request_failed;
+	}
 	if (ctrl->cam_pinctrl_status) {
 		ret = pinctrl_select_state(ctrl->pinctrl_info.pinctrl,
 			ctrl->pinctrl_info.gpio_state_active);
@@ -1330,9 +1338,9 @@ int msm_camera_power_up(struct msm_camera_power_ctrl_t *ctrl,
 			}
 			break;
 		case SENSOR_GPIO:
-			if (no_gpio) {
-				pr_err("%s: request gpio failed\n", __func__);
-				return no_gpio;
+			if (!ctrl->gpio_conf->cam_gpio_req_tbl_size) {
+				rc = -EINVAL;
+				goto power_up_failed;
 			}
 			if (power_setting->seq_val >= SENSOR_GPIO_MAX ||
 				!ctrl->gpio_conf->gpio_num_info) {
@@ -1462,9 +1470,17 @@ power_up_failed:
 		devm_pinctrl_put(ctrl->pinctrl_info.pinctrl);
 	}
 	ctrl->cam_pinctrl_status = 0;
-	msm_camera_request_gpio_table(
-		ctrl->gpio_conf->cam_gpio_req_tbl,
-		ctrl->gpio_conf->cam_gpio_req_tbl_size, 0);
+	if (ctrl->gpio_conf->cam_gpio_req_tbl_size)
+		gpio_free_array(ctrl->gpio_conf->cam_gpio_req_tbl,
+				ctrl->gpio_conf->cam_gpio_req_tbl_size);
+	return rc;
+
+request_failed:
+	/* gpio_request_array already released its successful prefix. */
+	if (ctrl->cam_pinctrl_status) {
+		devm_pinctrl_put(ctrl->pinctrl_info.pinctrl);
+		ctrl->cam_pinctrl_status = 0;
+	}
 	return rc;
 }
 
@@ -1595,9 +1611,9 @@ int msm_camera_power_down(struct msm_camera_power_ctrl_t *ctrl,
 		devm_pinctrl_put(ctrl->pinctrl_info.pinctrl);
 	}
 	ctrl->cam_pinctrl_status = 0;
-	msm_camera_request_gpio_table(
-		ctrl->gpio_conf->cam_gpio_req_tbl,
-		ctrl->gpio_conf->cam_gpio_req_tbl_size, 0);
+	if (ctrl->gpio_conf->cam_gpio_req_tbl_size)
+		gpio_free_array(ctrl->gpio_conf->cam_gpio_req_tbl,
+				ctrl->gpio_conf->cam_gpio_req_tbl_size);
 	CDBG("%s exit\n", __func__);
 	return 0;
 }
