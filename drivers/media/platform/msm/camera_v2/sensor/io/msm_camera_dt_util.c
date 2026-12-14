@@ -1100,7 +1100,6 @@ int msm_camera_get_dt_vreg_data(struct device_node *of_node,
 	uint32_t count = 0;
 	uint32_t *vreg_array = NULL;
 	struct camera_vreg_t *vreg = NULL;
-	bool custom_vreg_name =  false;
 
 	count = of_property_count_strings(of_node, "qcom,cam-vreg-name");
 	CDBG("%s qcom,cam-vreg-name count %d\n", __func__, count);
@@ -1127,9 +1126,7 @@ int msm_camera_get_dt_vreg_data(struct device_node *of_node,
 		}
 	}
 
-	custom_vreg_name = of_property_read_bool(of_node,
-		"qcom,cam-custom-vreg-name");
-	if (custom_vreg_name) {
+	if (of_find_property(of_node, "qcom,cam-custom-vreg-name", NULL)) {
 		for (i = 0; i < count; i++) {
 			rc = of_property_read_string_index(of_node,
 				"qcom,cam-custom-vreg-name", i,
