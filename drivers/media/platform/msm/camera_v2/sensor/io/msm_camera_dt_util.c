@@ -1374,17 +1374,18 @@ int msm_camera_power_up(struct msm_camera_power_ctrl_t *ctrl,
 					SENSOR_GPIO_MAX);
 				goto power_up_failed;
 			}
-			if (power_setting->seq_val < ctrl->num_vreg)
-				msm_camera_config_single_vreg(ctrl->dev,
-					&ctrl->cam_vreg
-					[power_setting->seq_val],
+			if (power_setting->seq_val < ctrl->num_vreg) {
+				rc = msm_camera_config_single_vreg(ctrl->dev,
+					&ctrl->cam_vreg[power_setting->seq_val],
 					(struct regulator **)
-					&power_setting->data[0],
-					1);
-			else
+					&power_setting->data[0], 1);
+				if (rc < 0)
+					goto power_up_failed;
+			} else {
 				pr_err("ERR:%s: %d usr_idx:%d dts_idx:%d\n",
 					__func__, __LINE__,
 					power_setting->seq_val, ctrl->num_vreg);
+			}
 			break;
 		case SENSOR_I2C_MUX:
 			if (ctrl->i2c_conf && ctrl->i2c_conf->use_i2c_mux)
