@@ -723,10 +723,6 @@ static int msm_eeprom_spi_setup(struct spi_device *spi)
 	power_info->clk_info_size = ARRAY_SIZE(cam_8974_clk_info);
 	power_info->dev = &spi->dev;
 
-	rc = msm_eeprom_get_dt_data(e_ctrl);
-	if (rc < 0)
-		goto board_free;
-
 	/* set spi instruction info */
 	spi_client->retry_delay = 1;
 	spi_client->retries = 0;
@@ -741,8 +737,16 @@ static int msm_eeprom_spi_setup(struct spi_device *spi)
 	/* prepare memory buffer */
 	rc = msm_eeprom_parse_memory_map(spi->dev.of_node,
 					 &e_ctrl->cal_data);
+	/* Propagate allocation errors even though the map is optional. */
+	if (rc == -ENOMEM)
+		goto board_free;
 	if (rc < 0)
 		CDBG("%s: no cal memory map\n", __func__);
+
+	/* Acquire board resources only after parsing the SPI metadata. */
+	rc = msm_eeprom_get_dt_data(e_ctrl);
+	if (rc < 0)
+		goto caldata_free;
 
 	/* power up eeprom for reading */
 	rc = msm_camera_power_up(power_info, e_ctrl->eeprom_device_type,
