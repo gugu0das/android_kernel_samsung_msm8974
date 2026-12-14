@@ -85,14 +85,20 @@ int32_t msm_camera_cci_i2c_read_seq(struct msm_camera_i2c_client *client,
 	rc = v4l2_subdev_call(client->cci_client->cci_subdev,
 			core, ioctl, VIDIOC_MSM_CCI_CFG, &cci_ctrl);
 	CDBG("%s line %d rc = %d\n", __func__, __LINE__, rc);
+	if (rc < 0)
+		goto out;
 	rc = cci_ctrl.status;
+	if (rc < 0)
+		goto out;
 
+	/* Publish the buffer only after every CCI chunk succeeded. */
 	S_I2C_DBG("%s addr = 0x%x", __func__, addr);
 	for (i = 0; i < num_byte; i++) {
 		data[i] = buf[i];
 		S_I2C_DBG("Byte %d: 0x%x\n", i, buf[i]);
 		S_I2C_DBG("Data: 0x%x\n", data[i]);
 	}
+out:
 	kfree(buf);
 	return rc;
 }
