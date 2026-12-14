@@ -1295,16 +1295,23 @@ int msm_camera_power_up(struct msm_camera_power_ctrl_t *ctrl,
 	} else {
 		ctrl->cam_pinctrl_status = 1;
 	}
-	/* An EEPROM can have a supply and no GPIOs. If a table is
-	 * present, own all of it before touching pins or enabling supplies.
-	 */
+	/* A supply-only EEPROM does not require a GPIO table. */
 	if (ctrl->gpio_conf->cam_gpio_req_tbl_size) {
 		if (!ctrl->gpio_conf->cam_gpio_req_tbl) {
 			rc = -EINVAL;
 			goto request_failed;
 		}
-		rc = gpio_request_array(ctrl->gpio_conf->cam_gpio_req_tbl,
+		/* JACTIVE has separate sensor MCLK pins. Keep the shared
+		 * clock request convention on the other boards.
+		 */
+		if (of_machine_is_compatible("samsung,jactivelteskt"))
+			rc = gpio_request_array(
+				ctrl->gpio_conf->cam_gpio_req_tbl,
 				ctrl->gpio_conf->cam_gpio_req_tbl_size);
+		else
+			rc = msm_camera_request_gpio_table(
+				ctrl->gpio_conf->cam_gpio_req_tbl,
+				ctrl->gpio_conf->cam_gpio_req_tbl_size, 1);
 		if (rc < 0)
 			goto request_failed;
 	}
