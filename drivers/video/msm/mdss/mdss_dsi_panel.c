@@ -2088,6 +2088,7 @@ int mdss_dsi_panel_init(struct device_node *node,
 	}
 	if (of_device_is_compatible(node, "samsung,e470s-s6d6fa0")) {
 		int len;
+		bool jactive;
 		struct dsi_cmd_desc *cmd = &ctrl_pdata->jactive_bl_cmd;
 
 		ctrl_pdata->jactive_pwm = of_get_property(node,
@@ -2100,8 +2101,9 @@ int mdss_dsi_panel_init(struct device_node *node,
 		cmd->payload = ctrl_pdata->jactive_bl_payload;
 		cmd->payload[0] = 0x51;
 		ctrl_pdata->panel_data.first_video_frame = jactive_first_video_frame;
-		ctrl_pdata->panel_data.defer_splash_kickoff =
-			of_machine_is_compatible("samsung,jactivelteskt");
+		jactive = of_machine_is_compatible("samsung,jactivelteskt");
+		ctrl_pdata->panel_data.defer_splash_kickoff = jactive;
+		ctrl_pdata->panel_data.legacy_single_roi = jactive;
 	}
 	rc = mdss_panel_parse_dt(node, ctrl_pdata);
 	if (rc) {

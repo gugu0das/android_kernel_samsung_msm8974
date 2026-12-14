@@ -3740,19 +3740,31 @@ buf_sync_err_1:
 	mutex_unlock(&sync_pt_data->sync_mutex);
 	return ret;
 }
-static int mdss_fb_display_commit(struct fb_info *info,
-						unsigned long *argp)
+
+/* MagMa's ARM32 liboverlay uses the Samsung 3.4 single-ROI ABI. */
+#define MSMFB_DISPLAY_COMMIT_34 _IOC(_IOC_WRITE, MSMFB_IOCTL_MAGIC, 164, 184)
+
+static int mdss_fb_display_commit(struct fb_info *info, void __user *argp,
+				  bool single_roi)
 {
 	int ret;
 	struct mdp_display_commit disp_commit;
-	ret = copy_from_user(&disp_commit, argp,
-			sizeof(disp_commit));
+	size_t size = sizeof(disp_commit);
+
+	if (single_roi) {
+		/* The old roi maps to l_roi. Keep an empty roi empty. */
+		BUILD_BUG_ON(offsetof(struct mdp_display_commit, l_roi) != 168);
+		BUILD_BUG_ON(offsetof(struct mdp_display_commit, r_roi) !=
+			     _IOC_SIZE(MSMFB_DISPLAY_COMMIT_34));
+		size = offsetof(struct mdp_display_commit, r_roi);
+		disp_commit.r_roi = (struct mdp_rect){ 0 };
+	}
+	ret = copy_from_user(&disp_commit, argp, size);
 	if (ret) {
 		pr_err("%s:copy_from_user failed\n", __func__);
-		return ret;
+		return single_roi ? -EFAULT : ret;
 	}
-	ret = mdss_fb_pan_display_ex(info, &disp_commit);
-	return ret;
+	return mdss_fb_pan_display_ex(info, &disp_commit);
 }
 
 int mdss_fb_switch_check(struct msm_fb_data_type *mfd, u32 mode)
@@ -3935,6 +3947,7 @@ int mdss_fb_do_ioctl(struct fb_info *info, unsigned int cmd,
 	struct msm_sync_pt_data *sync_pt_data = NULL;
 	unsigned int dsi_mode = 0;
 	struct mdss_panel_data *pdata = NULL;
+	bool single_roi = false;
 
 	if (!info || !info->par)
 		return -EINVAL;
@@ -3949,6 +3962,14 @@ int mdss_fb_do_ioctl(struct fb_info *info, unsigned int cmd,
 	pdata = dev_get_platdata(&mfd->pdev->dev);
 	if (!pdata || pdata->panel_info.dynamic_switch_pending)
 		return -EPERM;
+
+	/* Use the same idle and mode-switch rules as a native commit. */
+	if (cmd == MSMFB_DISPLAY_COMMIT_34 && pdata->legacy_single_roi &&
+	    !mfd->index && mfd->panel.type == MIPI_VIDEO_PANEL &&
+	    mfd->split_mode == MDP_SPLIT_MODE_NONE) {
+		single_roi = true;
+		cmd = MSMFB_DISPLAY_COMMIT;
+	}
 
 	atomic_inc(&mfd->ioctl_ref_cnt);
 
@@ -4004,7 +4025,7 @@ int mdss_fb_do_ioctl(struct fb_info *info, unsigned int cmd,
 		break;
 
 	case MSMFB_DISPLAY_COMMIT:
-		ret = mdss_fb_display_commit(info, argp);
+		ret = mdss_fb_display_commit(info, argp, single_roi);
 		break;
 
 	case MSMFB_LPM_ENABLE:
