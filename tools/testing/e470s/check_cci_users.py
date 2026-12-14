@@ -37,11 +37,23 @@ class Users(Platform):
                 'complete': self.complete,
                 'wait_for_completion_timeout': self.wait,
                 'try_wait_for_completion': self.consume,
+                '_raw_spin_lock_irqsave': self.spin_lock,
+                '_raw_spin_unlock_irqrestore': self.spin_unlock,
                 'mutex_lock': self.lock,
                 'mutex_unlock': self.unlock,
         }.items():
             self.hook(name, fn)
         self.u.hook_add(UC_HOOK_CODE, self.resume, begin=RESUME, end=RESUME)
+
+    def spin_lock(self, addr, *_):
+        assert not self.irq_held and addr == CTRL+828
+        self.irq_held = True
+        return 0x80
+
+    def spin_unlock(self, addr, flags, *_):
+        assert self.irq_held and addr == CTRL+828 and flags == 0x80
+        self.irq_held = False
+        return 0
 
     def lock(self, addr, *_):
         if self.contending:
@@ -62,6 +74,7 @@ class Users(Platform):
         return 0
 
     def start(self, dt):
+        self.irq_held = False
         self.strict = True
         self.init(dt)
         self.locks, self.live, self.resets, self.signals = [], [], [], []
@@ -117,6 +130,8 @@ class Users(Platform):
         return 0
 
     def complete(self, ptr, *_):
+        if self.ctrl_size == 844:
+            assert self.irq_held
         self.signals.append(ptr)
         self.put(ptr, self.word(ptr)+1)
         return 0
@@ -128,8 +143,8 @@ class Users(Platform):
         return int(bool(done))
 
     def wait(self, ptr, ticks, *_):
-        assert ticks > 0
-        if self.ctrl_size == 828:
+        assert ticks > 0 and not self.irq_held
+        if self.ctrl_size >= 828:
             assert self.locks[-2:] == [CTRL+508, CTRL+584], self.locks
             assert ptr == CTRL+792
         if self.race_close:
@@ -183,6 +198,7 @@ class Users(Platform):
         return self.op(0, release=True)
 
     def session(self, count):
+        assert not self.irq_held
         assert self.refs() == count, (self.refs(), count)
         assert self.word(CTRL+360) == int(count == 0)  # enum msm_cci_state_t
         assert self.live == (['gpio', 'clk', 'irq'] if count else [])

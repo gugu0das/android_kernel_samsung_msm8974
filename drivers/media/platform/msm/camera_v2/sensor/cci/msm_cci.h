@@ -16,6 +16,7 @@
 #include <linux/clk.h>
 #include <linux/io.h>
 #include <linux/platform_device.h>
+#include <linux/spinlock.h>
 #include <media/v4l2-subdev.h>
 #include <media/msm_cam_sensor.h>
 #include <soc/qcom/camera2.h>
@@ -102,11 +103,21 @@ struct msm_camera_cci_ctrl {
 	} cfg;
 };
 
+enum cci_xfer_state {
+	CCI_IDLE,
+	CCI_WAIT_READ,
+	CCI_WAIT_Q0,
+	CCI_WAIT_Q1,
+	CCI_WAIT_HALT,
+	CCI_RESET_QUEUED,
+	CCI_WAIT_RESET,
+};
+
 struct msm_camera_cci_master_info {
-	uint32_t status;
-	uint8_t reset_pending;
+	int status;
+	enum cci_xfer_state state;
 	struct mutex mutex;
-	struct completion reset_complete;
+	struct completion done;
 };
 
 struct msm_cci_clk_params_t {
@@ -162,6 +173,7 @@ struct cci_device {
 	struct completion init_done;
 	atomic_t init_pending;
 	bool init_drain;
+	spinlock_t irq_lock;
 };
 
 enum msm_cci_i2c_cmd_type {

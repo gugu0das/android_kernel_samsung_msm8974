@@ -93,39 +93,106 @@ static void msm_cci_set_clk_param(struct cci_device *cci_dev,
 	return;
 }
 
-static void msm_cci_flush_queue(struct cci_device *cci_dev,
-	enum cci_i2c_master_t master)
+/*
+ * Each master mutex serializes its callers. irq_lock covers the short
+ * transition between arming a command and handling its IRQ, never a wait.
+ * The reset ACK has no master ID, so only one reset may be outstanding.
+ */
+static void msm_cci_next_reset_locked(struct cci_device *dev)
 {
-	int32_t rc = 0;
+	struct msm_camera_cci_master_info *m = dev->cci_master_info;
+	int i;
 
-	msm_camera_io_w_mb(1 << master, cci_dev->base + CCI_HALT_REQ_ADDR);
-	rc = wait_for_completion_timeout(
-		&cci_dev->cci_master_info[master].reset_complete, CCI_TIMEOUT);
-	if (rc < 0) {
-		pr_err("%s:%d wait failed\n", __func__, __LINE__);
-	} else if (rc == 0) {
-		pr_err("%s:%d wait timeout\n", __func__, __LINE__);
+	if (atomic_read(&dev->init_pending))
+		return;
+	for (i = 0; i < NUM_MASTERS; i++)
+		if (m[i].state == CCI_WAIT_RESET)
+			return;
 
-		/* Set reset pending flag to TRUE */
-		cci_dev->cci_master_info[master].reset_pending = TRUE;
-
-		/* Set proper mask to RESET CMD address based on MASTER */
-		if (master == MASTER_0)
-			msm_camera_io_w_mb(CCI_M0_RESET_RMSK,
-				cci_dev->base + CCI_RESET_CMD_ADDR);
-		else
-			msm_camera_io_w_mb(CCI_M1_RESET_RMSK,
-				cci_dev->base + CCI_RESET_CMD_ADDR);
-
-		/* wait for reset done irq */
-		rc = wait_for_completion_timeout(
-			&cci_dev->cci_master_info[master].reset_complete,
-			CCI_TIMEOUT);
-		if (rc <= 0)
-			pr_err("%s:%d wait failed %d\n", __func__, __LINE__,
-				rc);
+	for (i = 0; i < NUM_MASTERS; i++) {
+		if (m[i].state != CCI_RESET_QUEUED)
+			continue;
+		m[i].state = CCI_WAIT_RESET;
+		msm_camera_io_w_mb(i == MASTER_0 ?
+			CCI_M0_RESET_RMSK : CCI_M1_RESET_RMSK,
+			dev->base + CCI_RESET_CMD_ADDR);
+		return;
 	}
-	return;
+}
+
+static bool msm_cci_busy(struct cci_device *dev, int master)
+{
+	unsigned long flags;
+	bool busy;
+
+	spin_lock_irqsave(&dev->irq_lock, flags);
+	busy = dev->cci_master_info[master].state != CCI_IDLE;
+	spin_unlock_irqrestore(&dev->irq_lock, flags);
+	return busy;
+}
+
+static void msm_cci_flush_queue(struct cci_device *dev, int master)
+{
+	struct msm_camera_cci_master_info *m = &dev->cci_master_info[master];
+	unsigned long flags;
+
+	spin_lock_irqsave(&dev->irq_lock, flags);
+	if (m->state == CCI_IDLE && m->status) {
+		/* An error already completed its reset at the deadline. */
+		spin_unlock_irqrestore(&dev->irq_lock, flags);
+		return;
+	}
+	if (m->state == CCI_IDLE || m->state == CCI_WAIT_READ ||
+	    m->state == CCI_WAIT_Q0 || m->state == CCI_WAIT_Q1) {
+		/*
+		 * A data IRQ after the deadline can leave both an unread
+		 * FIFO and a completion. Discard both before reuse.
+		 */
+		INIT_COMPLETION(m->done);
+		m->state = CCI_WAIT_HALT;
+		msm_camera_io_w_mb(BIT(master), dev->base + CCI_HALT_REQ_ADDR);
+	}
+	spin_unlock_irqrestore(&dev->irq_lock, flags);
+
+	if (wait_for_completion_timeout(&m->done, CCI_TIMEOUT))
+		return;
+
+	/* Only fall back if HALT_ACK has not already scheduled the reset. */
+	spin_lock_irqsave(&dev->irq_lock, flags);
+	if (m->state == CCI_WAIT_HALT) {
+		m->state = CCI_RESET_QUEUED;
+		msm_cci_next_reset_locked(dev);
+	}
+	spin_unlock_irqrestore(&dev->irq_lock, flags);
+	if (!wait_for_completion_timeout(&m->done, CCI_TIMEOUT))
+		pr_err("%s: master %d still recovering\n", __func__, master);
+}
+
+static int msm_cci_run_queue(struct cci_device *dev, int master, int queue,
+	bool read)
+{
+	struct msm_camera_cci_master_info *m = &dev->cci_master_info[master];
+	unsigned long flags;
+
+	spin_lock_irqsave(&dev->irq_lock, flags);
+	if (m->state != CCI_IDLE) {
+		spin_unlock_irqrestore(&dev->irq_lock, flags);
+		return -EAGAIN;
+	}
+	/* No other waiter, and a previous late completion is now obsolete. */
+	INIT_COMPLETION(m->done);
+	m->status = 0;
+	m->state = read ? CCI_WAIT_READ :
+		(queue == QUEUE_0 ? CCI_WAIT_Q0 : CCI_WAIT_Q1);
+	msm_camera_io_w_mb(BIT(master * 2 + queue),
+		dev->base + CCI_QUEUE_START_ADDR);
+	spin_unlock_irqrestore(&dev->irq_lock, flags);
+
+	if (!wait_for_completion_timeout(&m->done, CCI_TIMEOUT)) {
+		msm_cci_flush_queue(dev, master);
+		return -ETIMEDOUT;
+	}
+	return m->status;
 }
 
 static int32_t msm_cci_validate_queue(struct cci_device *cci_dev,
@@ -143,7 +210,6 @@ static int32_t msm_cci_validate_queue(struct cci_device *cci_dev,
 		cci_dev->cci_i2c_queue_info[master][queue].max_queue_size);
 	if ((read_val + len + 1) > cci_dev->
 		cci_i2c_queue_info[master][queue].max_queue_size) {
-		uint32_t reg_val = 0;
 		uint32_t report_val = CCI_I2C_REPORT_CMD | (1 << 8);
 		CDBG("%s:%d CCI_I2C_REPORT_CMD\n", __func__, __LINE__);
 		msm_camera_io_w_mb(report_val,
@@ -154,25 +220,7 @@ static int32_t msm_cci_validate_queue(struct cci_device *cci_dev,
 			__func__, __LINE__, read_val);
 		msm_camera_io_w_mb(read_val, cci_dev->base +
 			CCI_I2C_M0_Q0_EXEC_WORD_CNT_ADDR + reg_offset);
-		reg_val = 1 << ((master * 2) + queue);
-		CDBG("%s:%d CCI_QUEUE_START_ADDR\n", __func__, __LINE__);
-		msm_camera_io_w_mb(reg_val, cci_dev->base +
-			CCI_QUEUE_START_ADDR);
-		CDBG("%s line %d wait_for_completion_timeout\n",
-			__func__, __LINE__);
-		rc = wait_for_completion_timeout(&cci_dev->
-			cci_master_info[master].reset_complete, CCI_TIMEOUT);
-		if (rc <= 0) {
-			pr_err("%s: wait_for_completion_timeout %d\n",
-				 __func__, __LINE__);
-			if (rc == 0)
-				rc = -ETIMEDOUT;
-			msm_cci_flush_queue(cci_dev, master);
-			return rc;
-		}
-		rc = cci_dev->cci_master_info[master].status;
-		if (rc < 0)
-			pr_err("%s failed rc %d\n", __func__, rc);
+		rc = msm_cci_run_queue(cci_dev, master, queue, false);
 	}
 	return rc;
 }
@@ -357,6 +405,11 @@ static int32_t msm_cci_i2c_read(struct v4l2_subdev *sd,
 	master = c_ctrl->cci_info->cci_i2c_master;
 	read_cfg = &c_ctrl->cfg.cci_i2c_read_cfg;
 	mutex_lock(&cci_dev->cci_master_info[master].mutex);
+	if (cci_dev->cci_state != CCI_STATE_ENABLED ||
+	    msm_cci_busy(cci_dev, master)) {
+		rc = -EAGAIN;
+		goto ERROR;
+	}
 
 	/*
 	 * Call validate queue to make sure queue is empty before starting.
@@ -442,24 +495,9 @@ static int32_t msm_cci_i2c_read(struct v4l2_subdev *sd,
 	msm_camera_io_w_mb(val, cci_dev->base + CCI_I2C_M0_Q0_EXEC_WORD_CNT_ADDR
 			+ master * 0x200 + queue * 0x100);
 
-	val = 1 << ((master * 2) + queue);
-	msm_camera_io_w_mb(val, cci_dev->base + CCI_QUEUE_START_ADDR);
-	CDBG("%s:%d E wait_for_completion_timeout\n", __func__,
-		__LINE__);
-	rc = wait_for_completion_timeout(&cci_dev->
-		cci_master_info[master].reset_complete, CCI_TIMEOUT);
-	if (rc <= 0) {
-		pr_err("%s: wait_for_completion_timeout %d\n",
-			 __func__, __LINE__);
-		if (rc == 0)
-			rc = -ETIMEDOUT;
-		msm_cci_flush_queue(cci_dev, master);
+	rc = msm_cci_run_queue(cci_dev, master, queue, true);
+	if (rc < 0)
 		goto ERROR;
-	} else {
-		rc = 0;
-	}
-	CDBG("%s:%d E wait_for_completion_timeout\n", __func__,
-		__LINE__);
 
 	read_words = msm_camera_io_r_mb(cci_dev->base +
 		CCI_I2C_M0_READ_BUF_LEVEL_ADDR + master * 0x100);
@@ -589,6 +627,11 @@ static int32_t msm_cci_i2c_write(struct v4l2_subdev *sd,
 		c_ctrl->cci_info->sid, c_ctrl->cci_info->retries,
 		c_ctrl->cci_info->id_map);
 	mutex_lock(&cci_dev->cci_master_info[master].mutex);
+	if (cci_dev->cci_state != CCI_STATE_ENABLED ||
+	    msm_cci_busy(cci_dev, master)) {
+		rc = -EAGAIN;
+		goto ERROR;
+	}
 
 	/*
 	 * Call validate queue to make sure queue is empty before starting.
@@ -655,26 +698,7 @@ static int32_t msm_cci_i2c_write(struct v4l2_subdev *sd,
 	msm_camera_io_w_mb(val, cci_dev->base + CCI_I2C_M0_Q0_EXEC_WORD_CNT_ADDR
 			+ master * 0x200 + queue * 0x100);
 
-	val = 1 << ((master * 2) + queue);
-	CDBG("%s:%d CCI_QUEUE_START_ADDR\n", __func__, __LINE__);
-	msm_camera_io_w_mb(val, cci_dev->base + CCI_QUEUE_START_ADDR);
-
-	CDBG("%s:%d E wait_for_completion_timeout\n",
-		__func__, __LINE__);
-	rc = wait_for_completion_timeout(&cci_dev->
-		cci_master_info[master].reset_complete, CCI_TIMEOUT);
-	if (rc <= 0) {
-		pr_err("%s: wait_for_completion_timeout %d\n",
-			 __func__, __LINE__);
-		if (rc == 0)
-			rc = -ETIMEDOUT;
-		msm_cci_flush_queue(cci_dev, master);
-		goto ERROR;
-	} else {
-		rc = cci_dev->cci_master_info[master].status;
-	}
-	CDBG("%s:%d X wait_for_completion_timeout\n", __func__,
-		__LINE__);
+	rc = msm_cci_run_queue(cci_dev, master, queue, false);
 
 ERROR:
 	mutex_unlock(&cci_dev->cci_master_info[master].mutex);
@@ -780,7 +804,13 @@ static struct msm_cam_clk_info *msm_cci_get_clk(struct cci_device *cci_dev,
 /* disable_irq() waits for any handler publishing an ACK to finish. */
 static void msm_cci_stop_irq(struct cci_device *cci_dev)
 {
+	int i;
+
 	disable_irq(cci_dev->irq->start);
+	for (i = 0; i < NUM_MASTERS; i++) {
+		cci_dev->cci_master_info[i].state = CCI_IDLE;
+		INIT_COMPLETION(cci_dev->cci_master_info[i].done);
+	}
 	atomic_set(&cci_dev->init_pending, 0);
 	INIT_COMPLETION(cci_dev->init_done);
 	cci_dev->init_drain = false;
@@ -804,6 +834,10 @@ static int32_t msm_cci_init(struct v4l2_subdev *sd,
 	}
 	if (cci_dev->ref_count) {
 		bool initialized;
+
+		if (msm_cci_busy(cci_dev, MASTER_0) ||
+		    msm_cci_busy(cci_dev, MASTER_1))
+			return -EAGAIN;
 
 		master = c_ctrl->cci_info->cci_i2c_master;
 		if (master >= MASTER_MAX || master < 0)
@@ -1029,65 +1063,78 @@ static int32_t msm_cci_config(struct v4l2_subdev *sd,
 	return rc;
 }
 
+static void msm_cci_master_irq(struct cci_device *dev, int master, u32 irq)
+{
+	struct msm_camera_cci_master_info *m = &dev->cci_master_info[master];
+	bool m0 = master == MASTER_0;
+	u32 expected;
+
+	switch (m->state) {
+	case CCI_WAIT_HALT:
+		if (irq & (m0 ? CCI_IRQ_STATUS_0_I2C_M0_Q0Q1_HALT_ACK_BMSK :
+			       CCI_IRQ_STATUS_0_I2C_M1_Q0Q1_HALT_ACK_BMSK))
+			m->state = CCI_RESET_QUEUED;
+		return;
+	case CCI_WAIT_READ:
+		expected = m0 ? CCI_IRQ_STATUS_0_I2C_M0_RD_DONE_BMSK :
+				CCI_IRQ_STATUS_0_I2C_M1_RD_DONE_BMSK;
+		break;
+	case CCI_WAIT_Q0:
+		expected = m0 ? CCI_IRQ_STATUS_0_I2C_M0_Q0_REPORT_BMSK :
+				CCI_IRQ_STATUS_0_I2C_M1_Q0_REPORT_BMSK;
+		break;
+	case CCI_WAIT_Q1:
+		expected = m0 ? CCI_IRQ_STATUS_0_I2C_M0_Q1_REPORT_BMSK :
+				CCI_IRQ_STATUS_0_I2C_M1_Q1_REPORT_BMSK;
+		break;
+	default:
+		return;
+	}
+
+	/* Errors take precedence over a report in the same status word. */
+	if (irq & (m0 ? CCI_IRQ_STATUS_0_I2C_M0_ERROR_BMSK :
+			CCI_IRQ_STATUS_0_I2C_M1_ERROR_BMSK)) {
+		m->status = -EINVAL;
+		m->state = CCI_WAIT_HALT;
+		msm_camera_io_w_mb(BIT(master), dev->base + CCI_HALT_REQ_ADDR);
+	} else if (irq & expected) {
+		m->state = CCI_IDLE;
+		complete(&m->done);
+	}
+}
+
 static irqreturn_t msm_cci_irq(int irq_num, void *data)
 {
-	uint32_t irq;
-	struct cci_device *cci_dev = data;
-	irq = msm_camera_io_r_mb(cci_dev->base + CCI_IRQ_STATUS_0_ADDR);
-	msm_camera_io_w_mb(irq, cci_dev->base + CCI_IRQ_CLEAR_0_ADDR);
-	msm_camera_io_w_mb(0x1, cci_dev->base + CCI_IRQ_GLOBAL_CLEAR_CMD_ADDR);
-	msm_camera_io_w_mb(0x0, cci_dev->base + CCI_IRQ_GLOBAL_CLEAR_CMD_ADDR);
-	CDBG("%s CCI_I2C_M0_STATUS_ADDR = 0x%x\n", __func__, irq);
+	struct cci_device *dev = data;
+	struct msm_camera_cci_master_info *m = dev->cci_master_info;
+	unsigned long flags;
+	u32 irq;
+	int i;
+
+	spin_lock_irqsave(&dev->irq_lock, flags);
+	irq = msm_camera_io_r_mb(dev->base + CCI_IRQ_STATUS_0_ADDR);
+	msm_camera_io_w_mb(irq, dev->base + CCI_IRQ_CLEAR_0_ADDR);
+	msm_camera_io_w_mb(1, dev->base + CCI_IRQ_GLOBAL_CLEAR_CMD_ADDR);
+	msm_camera_io_w_mb(0, dev->base + CCI_IRQ_GLOBAL_CLEAR_CMD_ADDR);
+
+	/* An ACK in this sample predates any reset issued below. */
 	if (irq & CCI_IRQ_STATUS_0_RST_DONE_ACK_BMSK) {
-		if (atomic_xchg(&cci_dev->init_pending, 0))
-			complete(&cci_dev->init_done);
-		if (cci_dev->cci_master_info[MASTER_0].reset_pending == TRUE) {
-			cci_dev->cci_master_info[MASTER_0].reset_pending =
-				FALSE;
-			complete(&cci_dev->cci_master_info[MASTER_0].
-				reset_complete);
-		}
-		if (cci_dev->cci_master_info[MASTER_1].reset_pending == TRUE) {
-			cci_dev->cci_master_info[MASTER_1].reset_pending =
-				FALSE;
-			complete(&cci_dev->cci_master_info[MASTER_1].
-				reset_complete);
+		if (atomic_xchg(&dev->init_pending, 0)) {
+			complete(&dev->init_done);
+		} else {
+			for (i = 0; i < NUM_MASTERS; i++) {
+				if (m[i].state != CCI_WAIT_RESET)
+					continue;
+				m[i].state = CCI_IDLE;
+				complete(&m[i].done);
+				break;
+			}
 		}
 	}
-	if ((irq & CCI_IRQ_STATUS_0_I2C_M0_RD_DONE_BMSK) ||
-		(irq & CCI_IRQ_STATUS_0_I2C_M0_Q0_REPORT_BMSK) ||
-		(irq & CCI_IRQ_STATUS_0_I2C_M0_Q1_REPORT_BMSK)) {
-		cci_dev->cci_master_info[MASTER_0].status = 0;
-		complete(&cci_dev->cci_master_info[MASTER_0].reset_complete);
-	}
-	if ((irq & CCI_IRQ_STATUS_0_I2C_M1_RD_DONE_BMSK) ||
-		(irq & CCI_IRQ_STATUS_0_I2C_M1_Q0_REPORT_BMSK) ||
-		(irq & CCI_IRQ_STATUS_0_I2C_M1_Q1_REPORT_BMSK)) {
-		cci_dev->cci_master_info[MASTER_1].status = 0;
-		complete(&cci_dev->cci_master_info[MASTER_1].reset_complete);
-	}
-	if (irq & CCI_IRQ_STATUS_0_I2C_M0_Q0Q1_HALT_ACK_BMSK) {
-		cci_dev->cci_master_info[MASTER_0].reset_pending = TRUE;
-		msm_camera_io_w_mb(CCI_M0_RESET_RMSK,
-			cci_dev->base + CCI_RESET_CMD_ADDR);
-	}
-	if (irq & CCI_IRQ_STATUS_0_I2C_M1_Q0Q1_HALT_ACK_BMSK) {
-		cci_dev->cci_master_info[MASTER_1].reset_pending = TRUE;
-		msm_camera_io_w_mb(CCI_M1_RESET_RMSK,
-			cci_dev->base + CCI_RESET_CMD_ADDR);
-	}
-	if (irq & CCI_IRQ_STATUS_0_I2C_M0_ERROR_BMSK) {
-		pr_err("%s:%d MASTER_0 error 0x%x\n", __func__, __LINE__, irq);
-		cci_dev->cci_master_info[MASTER_0].status = -EINVAL;
-		msm_camera_io_w_mb(CCI_M0_HALT_REQ_RMSK,
-			cci_dev->base + CCI_HALT_REQ_ADDR);
-	}
-	if (irq & CCI_IRQ_STATUS_0_I2C_M1_ERROR_BMSK) {
-		pr_err("%s:%d MASTER_1 error 0x%x\n", __func__, __LINE__, irq);
-		cci_dev->cci_master_info[MASTER_1].status = -EINVAL;
-		msm_camera_io_w_mb(CCI_M1_HALT_REQ_RMSK,
-			cci_dev->base + CCI_HALT_REQ_ADDR);
-	}
+	for (i = 0; i < NUM_MASTERS; i++)
+		msm_cci_master_irq(dev, i, irq);
+	msm_cci_next_reset_locked(dev);
+	spin_unlock_irqrestore(&dev->irq_lock, flags);
 	return IRQ_HANDLED;
 }
 
@@ -1141,13 +1188,13 @@ static void msm_cci_init_cci_params(struct cci_device *new_cci_dev)
 {
 	uint8_t i = 0, j = 0;
 
+	spin_lock_init(&new_cci_dev->irq_lock);
 	init_completion(&new_cci_dev->init_done);
 	atomic_set(&new_cci_dev->init_pending, 0);
 	for (i = 0; i < NUM_MASTERS; i++) {
 		new_cci_dev->cci_master_info[i].status = 0;
 		mutex_init(&new_cci_dev->cci_master_info[i].mutex);
-		init_completion(&new_cci_dev->
-			cci_master_info[i].reset_complete);
+		init_completion(&new_cci_dev->cci_master_info[i].done);
 		for (j = 0; j < NUM_QUEUES; j++) {
 			if (j == QUEUE_0)
 				new_cci_dev->cci_i2c_queue_info[i][j].

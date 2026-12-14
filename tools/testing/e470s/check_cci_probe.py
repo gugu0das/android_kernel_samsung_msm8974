@@ -29,7 +29,7 @@ class Platform(Driver):
 
     def stubs(self):
         for name in ('printk', '__dynamic_pr_debug', '__mutex_init',
-                     'mutex_destroy', '__init_waitqueue_head'):
+                     'mutex_destroy', '__init_waitqueue_head', '__raw_spin_lock_init'):
             self.hook(name, lambda *_: 0)
         for name, fn in {
                 'kmem_cache_alloc_trace': lambda cache, mask, n, *_: self.alloc(n),
@@ -89,7 +89,7 @@ class Platform(Driver):
         return 0
 
     def alloc(self, size):
-        if size in (792, 828):  # FIX24, FIX25 with a separate init completion
+        if size in (792, 828, 844):  # FIX24, FIX25 init completion, FIX26 IRQ lock
             self.ctrl_size = size
         elif self.fail in ('count', 'optional'):
             # Old code truncates negative counts to u8. Stop that allocation here.
