@@ -3723,6 +3723,10 @@ static int mdss_fb_handle_buf_sync_ioctl(struct msm_sync_pt_data *sync_pt_data,
 	}
 
 skip_retire_fence:
+	/* R5 requests one release point before PLAY, with no acquire fences. */
+	if (sync_pt_data->legacy_rotator)
+		sync_pt_data->legacy_release_pending =
+			!buf_sync->flags && !buf_sync->acq_fen_fd_cnt;
 	mutex_unlock(&sync_pt_data->sync_mutex);
 
 	if (buf_sync->flags & MDP_BUF_SYNC_FLAG_WAIT)

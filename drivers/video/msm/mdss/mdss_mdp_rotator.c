@@ -649,6 +649,7 @@ static struct msm_sync_pt_data *mdss_mdp_rotator_sync_pt_create(
 		return NULL;
 	sync_pt_data->fence_name = "rot-fence";
 	sync_pt_data->threshold = 1;
+	sync_pt_data->legacy_rotator = rot->legacy_rotator;
 	snprintf(timeline_name, sizeof(timeline_name),
 					"mdss_rot_%d", id);
 	sync_pt_data->timeline = sw_sync_timeline_create(timeline_name);
@@ -843,7 +844,7 @@ static int mdss_mdp_rotator_config(struct msm_fb_data_type *mfd,
 
 static int mdss_mdp_rotator_create(struct msm_fb_data_type *mfd,
 			   struct mdp_overlay *req,
-			   struct mdss_mdp_format_params *fmt)
+			   struct mdss_mdp_format_params *fmt, bool legacy)
 {
 	struct mdss_overlay_private *mdp5_data = mfd_to_mdp5_data(mfd);
 	struct mdss_mdp_rotator_session *rot;
@@ -860,6 +861,7 @@ static int mdss_mdp_rotator_create(struct msm_fb_data_type *mfd,
 	mutex_lock(&rot->lock);
 
 	rot->pid = current->tgid;
+	rot->legacy_rotator = legacy;
 	list_add(&rot->list, &mdp5_data->rot_proc_list);
 
 	req->id = rot->session_id;
@@ -938,7 +940,7 @@ static int mdss_mdp_rotator_config_ex(struct msm_fb_data_type *mfd,
 }
 
 int mdss_mdp_rotator_setup(struct msm_fb_data_type *mfd,
-			   struct mdp_overlay *req)
+			   struct mdp_overlay *req, bool legacy)
 {
 	struct mdss_mdp_format_params *fmt;
 	int ret = 0;
@@ -956,7 +958,7 @@ int mdss_mdp_rotator_setup(struct msm_fb_data_type *mfd,
 	}
 
 	if (req->id == MSMFB_NEW_REQUEST) {
-		ret = mdss_mdp_rotator_create(mfd, req, fmt);
+		ret = mdss_mdp_rotator_create(mfd, req, fmt, legacy);
 	} else if (req->id & MDSS_MDP_ROT_SESSION_MASK) {
 		ret = mdss_mdp_rotator_config_ex(mfd, req, fmt);
 	} else {
@@ -1016,6 +1018,8 @@ int mdss_mdp_rotator_play(struct msm_fb_data_type *mfd,
 	int ret;
 	u32 flgs;
 	struct mdss_mdp_data src_buf;
+	struct msm_sync_pt_data *sync;
+	bool release_on_error = false;
 
 	rot = mdss_mdp_rot_mgr_get_session(req->id);
 	if (!rot) {
@@ -1031,6 +1035,16 @@ int mdss_mdp_rotator_play(struct msm_fb_data_type *mfd,
 
 	mdss_iommu_ctrl(1);
 	mutex_lock(&rot->lock);
+
+	/* Consume the legacy request once. Queued work owns its own signal. */
+	sync = rot->rot_sync_pt_data;
+	if (rot->use_sync_pt && rot->legacy_rotator && sync) {
+		mutex_lock(&sync->sync_mutex);
+		release_on_error = sync->legacy_release_pending &&
+				   !atomic_read(&sync->commit_cnt);
+		sync->legacy_release_pending = false;
+		mutex_unlock(&sync->sync_mutex);
+	}
 
 	ret = mdss_mdp_data_get(&src_buf, &req->data, 1, flgs);
 	if (ret) {
@@ -1068,7 +1082,16 @@ int mdss_mdp_rotator_play(struct msm_fb_data_type *mfd,
 	if (ret)
 		pr_err("rotator queue error session id=%x\n", req->id);
 
+	/* A successfully queued frame is completed by commit_work. */
+	goto out;
+
 dst_buf_fail:
+	/* No worker will run for a failed buffer import or mapping. */
+	if (release_on_error) {
+		atomic_inc(&sync->commit_cnt);
+		mdss_fb_signal_timeline(sync);
+	}
+out:
 	mutex_unlock(&rot->lock);
 	mdss_iommu_ctrl(0);
 	return ret;

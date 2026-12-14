@@ -170,6 +170,8 @@ struct msm_sync_pt_data {
 	atomic_t commit_cnt;
 	bool flushed;
 	bool async_wait_fences;
+	bool legacy_rotator;
+	bool legacy_release_pending; /* protected by sync_mutex */
 
 	struct mutex sync_mutex;
 	struct notifier_block notifier;

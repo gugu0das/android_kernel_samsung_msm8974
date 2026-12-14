@@ -1051,7 +1051,7 @@ static int mdss_mdp_overlay_set(struct msm_fb_data_type *mfd,
 	int ret;
 
 	if (req->flags & MDSS_MDP_ROT_ONLY) {
-		ret = mdss_mdp_rotator_setup(mfd, req);
+		ret = mdss_mdp_rotator_setup(mfd, req, false);
 		return ret;
 	}
 
@@ -4408,7 +4408,7 @@ static int mdss_mdp_rot_set_34(struct msm_fb_data_type *mfd, void __user *argp)
 	memmove(raw + next, raw + start, len - start);
 	memset(raw + start, 0, next - start);
 	create = req->id == MSMFB_NEW_REQUEST;
-	ret = mdss_mdp_overlay_set(mfd, req);
+	ret = mdss_mdp_rotator_setup(mfd, req, true);
 	if (ret)
 		goto out;
 

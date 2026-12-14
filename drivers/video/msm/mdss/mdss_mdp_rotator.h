@@ -44,6 +44,7 @@ struct mdss_mdp_rotator_session {
 	struct mdss_mdp_data dst_buf;
 
 	bool use_sync_pt;
+	bool legacy_rotator;
 	struct list_head head;
 	struct list_head list;
 	struct msm_sync_pt_data *rot_sync_pt_data;
@@ -83,7 +84,7 @@ static inline u32 mdss_mdp_get_rotator_dst_format(u32 in_format, u32 in_rot90,
 }
 
 int mdss_mdp_rotator_setup(struct msm_fb_data_type *mfd,
-			   struct mdp_overlay *req);
+			   struct mdp_overlay *req, bool legacy);
 int mdss_mdp_rotator_release(struct mdss_mdp_rotator_session *rot);
 int mdss_mdp_rotator_release_all(void);
 struct msm_sync_pt_data *mdss_mdp_rotator_sync_pt_get(
