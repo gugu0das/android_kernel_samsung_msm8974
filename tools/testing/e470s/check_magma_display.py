@@ -43,6 +43,8 @@ def measure(build, mode):
             flags.append(arg)
             take = True
     fields = dict(
+        overlay_size="sizeof(struct mdp_overlay)",
+        overlay_set="MSMFB_OVERLAY_SET",
         commit="MSMFB_DISPLAY_COMMIT",
         size="sizeof(struct mdp_display_commit)",
         video="MIPI_VIDEO_PANEL",
@@ -53,7 +55,7 @@ def measure(build, mode):
         "fb_info": "par fbops var",
         "fb_ops": "fb_ioctl",
         "msm_fb_data_type": (
-            "index panel.type panel_info pdev mdp.ioctl_handler "
+            "index fbi wait_for_kickoff panel.type panel_info pdev mdp.ioctl_handler "
             "op_enable ioctl_ref_cnt msm_fb_backup.disp_commit "
             "commits_pending shutdown_pending"
         ),
@@ -64,11 +66,13 @@ def measure(build, mode):
         "mdp_display_commit": "flags wait_for_finish var " + ("roi" if old else "l_roi r_roi"),
     }
     groups["msm_fb_data_type"] += " mdp.private1"
-    groups["mdss_overlay_private"] = "ctl mdata pipes_used"
+    groups["mdss_overlay_private"] = "ctl mdata pipes_used rot_proc_list"
     if old:
         groups["msm_fb_data_type"] += " panel_power_on"
     else:
         groups["msm_fb_data_type"] += " panel_power_state split_mode mdp.pre_commit_fnc"
+        groups["mdss_mdp_pipe"] = "mixer_left"
+        groups["mdss_mdp_mixer"] += " ctl"
         groups["mdss_panel_data"] += " defer_splash_kickoff panel_info.dynamic_switch_pending"
         groups["mdss_dsi_ctrl_pdata"] = "panel_data"
         groups["mdss_util_intf"] = "iommu_ctrl"
