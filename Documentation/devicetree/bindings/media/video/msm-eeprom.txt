@@ -69,6 +69,17 @@ Optional properties -EEPROM Camera Multimodule
 - qcom,cmm-data-size - Camera MultiModule data size.
 
 
+SPI EEPROM identification
+- qcom,spiop,read, qcom,spiop,readseq and qcom,spiop,queryid are the SPI
+  read, sequential read and ID query descriptors. Each takes three cells
+  for the opcode, address length and dummy length.
+- qcom,eeprom-id specifies one manufacturer and device pair in two cells.
+- On samsung,jactivelteskt only, if qcom,eeprom-id is absent, the board
+  may supply both qcom,eeprom-id0 and qcom,eeprom-id1. Each must have
+  exactly two cells with values in the range 0..255. The two response
+  bytes must match one complete pair. A supplied qcom,eeprom-id always
+  takes precedence.
+
 Example:
 
     eeprom0: qcom,eeprom@60 {
