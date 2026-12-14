@@ -1253,7 +1253,7 @@ static int msm_camera_pinctrl_init(struct msm_camera_power_ctrl_t *ctrl)
 	if (IS_ERR_OR_NULL(sensor_pctrl->gpio_state_active)) {
 		pr_err("%s:%d Failed to get the active state pinctrl handle\n",
 			__func__, __LINE__);
-		return -EINVAL;
+		goto put_pinctrl;
 	}
 	sensor_pctrl->gpio_state_suspend
 		= pinctrl_lookup_state(sensor_pctrl->pinctrl,
@@ -1261,9 +1261,14 @@ static int msm_camera_pinctrl_init(struct msm_camera_power_ctrl_t *ctrl)
 	if (IS_ERR_OR_NULL(sensor_pctrl->gpio_state_suspend)) {
 		pr_err("%s:%d Failed to get the suspend state pinctrl handle\n",
 				__func__, __LINE__);
-		return -EINVAL;
+		goto put_pinctrl;
 	}
 	return 0;
+
+put_pinctrl:
+	devm_pinctrl_put(sensor_pctrl->pinctrl);
+	sensor_pctrl->pinctrl = NULL;
+	return -EINVAL;
 }
 
 int msm_camera_power_up(struct msm_camera_power_ctrl_t *ctrl,
@@ -1304,11 +1309,13 @@ int msm_camera_power_up(struct msm_camera_power_ctrl_t *ctrl,
 			goto request_failed;
 	}
 	if (ctrl->cam_pinctrl_status) {
-		ret = pinctrl_select_state(ctrl->pinctrl_info.pinctrl,
+		rc = pinctrl_select_state(ctrl->pinctrl_info.pinctrl,
 			ctrl->pinctrl_info.gpio_state_active);
-		if (ret)
-			pr_err("%s:%d cannot set pin to active state",
-				__func__, __LINE__);
+		if (rc < 0) {
+			pr_err("%s:%d cannot set pin to active state: %d\n",
+				__func__, __LINE__, rc);
+			goto power_up_failed;
+		}
 	}
 	for (index = 0; index < ctrl->power_setting_size; index++) {
 		CDBG("%s index %d\n", __func__, index);
