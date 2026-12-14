@@ -101,7 +101,7 @@ class Stop(Window):
         assert (self.word(q-4) & 255) == int(enabled)
         assert self.word(q) == self.word(q+4) == q and not self.locks
 
-    def replay(self, test, layout, show):
+    def replay(self, test, layout, show, samples=None):
         self.version, self.begin, self.end, resume, switch, after_signal = layout
         self.c5 = False
         self.test = test
@@ -154,6 +154,12 @@ class Stop(Window):
             assert self.marks() == before
         else:
             assert self.word(self.sym['e470s_exec_signal']) == self.signalled
+        if samples is not None and test in ('credit', 'queued', 'one_gap', 'lost_tail'):
+            # Worker has signalled. The model has not restored PID 1 yet.
+            assert self.word(self.sym['exec_switch_pending']) & 255
+            before_resume = bytes(u.mem_read(RING+8, self.word(RING+4)))
+            assert not any(k in ('S8_SWITCH', 'S8_WAIT_OUT', 'S6_MM_IN')
+                           for k, _ in self.marks())
         worker = u.context_save()
         u.context_restore(caller)
         if switch:
@@ -200,6 +206,11 @@ class Stop(Window):
         else:
             assert observed == expected+end and not lost
         raw = bytes(u.mem_read(RING+8, self.word(RING+4)))
+        if samples is not None and test in ('credit', 'queued', 'one_gap', 'lost_tail'):
+            # The linked wait consumed its signal and returned. The modeled
+            # caller reached self.end even if the writer missed every sample.
+            assert raw.startswith(before_resume)
+            samples[test] = before_resume, raw, lost
         tag = b'E470D1 3.10.84-e470s-dsi-boot6 id=00000005 I20C%d_BUILD rc=0\n' % self.version
         out = list(decode(tag+raw+b'\nsbl1_ddr_init\n'+tag+raw,
                           first=True, **{f'c{self.version}': True}))
@@ -238,15 +249,20 @@ def main():
           'switch call', hex(switch) if switch else None)
     dt = release_dtbs(raw)
     assert set(dt) == {(chip, rev) for chip in (0x7e015201, 0xb8015201) for rev in (0, 3)}
+    samples = {} if args.capture and version == 8 else None
     for i, (chip, rev) in enumerate(sorted(dt)):
         for test in CASES:
             case = Stop(z)
             try:
-                case.replay(test, layout, not i)
+                case.replay(test, layout, not i, samples if not i else None)
             except Exception:
                 print('at', test, hex(case.u.reg_read(UC_ARM_REG_PC)), case.trace, case.marks())
                 raise
         print('PASS', hex(chip), rev, len(CASES), 'shared ARM completion cases')
+
+    if samples is not None:
+        from check_resume_evidence import compare
+        compare(samples, first[-4:])
 
 
 if __name__ == '__main__':

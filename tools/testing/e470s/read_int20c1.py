@@ -108,6 +108,33 @@ def decode(data, *, c2=False, c3=False, c4=False, c5=False, c6=False, c7=False, 
         yield 'No %s marker. Cannot identify INT20-C%d.' % (tag.decode(), version)
 
 
+def pid1_evidence(rows):
+    """Summarize positive observations in one already delimited C7/C8 boot."""
+    steps = {}
+    for line in rows:
+        parts = line.split()
+        if len(parts) == 3 and parts[0].isdigit() and '=' in parts[2]:
+            steps[parts[1]] = int(parts[2].split('=', 1)[1])
+    if not any(k in steps for k in ('I20C7_BUILD', 'I20C8_BUILD')):
+        return 'PID1 build unavailable'
+    # SIG_OUT can be printed after the waiter proceeds. A switch can also
+    # predate the wait. Keep observations independent of the last line.
+    markers = ('S6_WORK_OUT', 'S8_CB_RET', 'S8_SIG_IN', 'S8_COMPLETE',
+               'S8_CREDIT', 'S8_WAKE', 'S8_SIG_OUT', 'S8_SWITCH',
+               'S8_WAIT_OUT', 'S6_STOP_RET', 'S6_SCHED_OUT', 'S6_MM_IN',
+               'E5_MM_RET', 'S8_GAP', 'S6_LOG_LOST')
+    observed = ' '.join('%s=%d' % (k, steps[k]) for k in markers if k in steps)
+    if not observed:
+        return 'PID1 no migration or MM evidence'
+    if 'S6_MM_IN' in steps or 'E5_MM_RET' in steps:
+        result = 'MM path observed'
+    elif any(k in steps for k in ('S8_WAIT_OUT', 'S6_STOP_RET', 'S6_SCHED_OUT')):
+        result = 'caller return observed'
+    else:
+        result = 'caller return unconfirmed, missing tail possible'
+    return 'PID1 '+result+' | '+observed
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('capture', type=Path)
@@ -120,7 +147,14 @@ if __name__ == '__main__':
     group.add_argument('--c4', action='store_true', help='only INT20-C4 sessions')
     group.add_argument('--c3', action='store_true', help='only INT20-C3 sessions')
     group.add_argument('--c2', action='store_true', help='only INT20-C2 sessions')
+    parser.add_argument('--pid1', action='store_true', help='summarize first C7/C8 resume evidence')
     args = parser.parse_args()
-    for event in decode(load(args.capture), c2=args.c2, c3=args.c3, c4=args.c4, c5=args.c5, c6=args.c6,
-                        c7=args.c7, c8=args.c8, first=args.first):
-        print(event)
+    if args.pid1 and not (args.first and (args.c7 or args.c8)):
+        parser.error('--pid1 requires --first and either --c7 or --c8')
+    events = decode(load(args.capture), c2=args.c2, c3=args.c3, c4=args.c4, c5=args.c5,
+                    c6=args.c6, c7=args.c7, c8=args.c8, first=args.first)
+    if args.pid1:
+        print(pid1_evidence(events))
+    else:
+        for event in events:
+            print(event)
