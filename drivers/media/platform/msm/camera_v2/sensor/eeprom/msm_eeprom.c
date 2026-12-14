@@ -467,22 +467,56 @@ static struct v4l2_subdev_ops msm_eeprom_subdev_ops = {
 		}							\
 	}
 
+/* Samsung JACTIVE describes two alternative manufacturer/device pairs. */
+static int jactive_eeprom_id(struct device_node *np, const char *key,
+			    u8 *mfr, u8 *dev)
+{
+	const __be32 *cells;
+	u32 manufacturer, device;
+	int len;
+
+	cells = of_get_property(np, key, &len);
+	if (!cells || len != 2 * sizeof(*cells))
+		return -EINVAL;
+	manufacturer = be32_to_cpu(cells[0]);
+	device = be32_to_cpu(cells[1]);
+	if (manufacturer > 0xff || device > 0xff)
+		return -EINVAL;
+	*mfr = manufacturer;
+	*dev = device;
+	return 0;
+}
+
 static int msm_eeprom_spi_parse_of(struct msm_camera_spi_client *spic)
 {
+	struct device_node *np = spic->spi_master->dev.of_node;
 	int rc = -EFAULT;
 	uint32_t tmp[3];
+
 	msm_eeprom_spi_parse_cmd(spic, "qcom,spiop,read", read, tmp, 3);
 	msm_eeprom_spi_parse_cmd(spic, "qcom,spiop,readseq", read_seq, tmp, 3);
 	msm_eeprom_spi_parse_cmd(spic, "qcom,spiop,queryid", query_id, tmp, 3);
 
-	rc = of_property_read_u32_array(spic->spi_master->dev.of_node,
-					"qcom,eeprom-id", tmp, 2);
+	/* An explicit single ID takes precedence, even on JACTIVE. */
+	if (of_machine_is_compatible("samsung,jactivelteskt") &&
+	    !of_find_property(np, "qcom,eeprom-id", NULL)) {
+		rc = jactive_eeprom_id(np, "qcom,eeprom-id0",
+				       &spic->mfr_id0, &spic->device_id0);
+		if (rc)
+			return rc;
+		return jactive_eeprom_id(np, "qcom,eeprom-id1",
+					 &spic->mfr_id1, &spic->device_id1);
+	}
+
+	rc = of_property_read_u32_array(np, "qcom,eeprom-id", tmp, 2);
 	if (rc) {
 		pr_err("%s: Failed to get eeprom id\n", __func__);
 		return rc;
 	}
 	spic->mfr_id0 = tmp[0];
+	spic->mfr_id1 = tmp[0];
 	spic->device_id0 = tmp[1];
+	spic->device_id1 = tmp[1];
 
 	return 0;
 }
@@ -491,19 +525,18 @@ static int msm_eeprom_match_id(struct msm_eeprom_ctrl_t *e_ctrl)
 {
 	int rc;
 	struct msm_camera_i2c_client *client = &e_ctrl->i2c_client;
+	struct msm_camera_spi_client *spic = client->spi_client;
 	uint8_t id[2];
 
 	rc = msm_camera_spi_query_id(client, 0, &id[0], 2);
 	if (rc < 0)
 		return rc;
-	CDBG("%s: read 0x%x 0x%x, check 0x%x 0x%x\n", __func__, id[0],
-		id[1], client->spi_client->mfr_id0,
-			client->spi_client->device_id0);
-	if (id[0] != client->spi_client->mfr_id0
-		    || id[1] != client->spi_client->device_id0)
-		return -ENODEV;
+	CDBG("%s: read 0x%x 0x%x\n", __func__, id[0], id[1]);
+	if ((id[0] == spic->mfr_id0 && id[1] == spic->device_id0) ||
+	    (id[0] == spic->mfr_id1 && id[1] == spic->device_id1))
+		return 0;
 
-	return 0;
+	return -ENODEV;
 }
 
 static int msm_eeprom_get_dt_data(struct msm_eeprom_ctrl_t *e_ctrl)
