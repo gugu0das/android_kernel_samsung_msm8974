@@ -2,6 +2,14 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT44 후속 · 2026-12-15 19:47 KST · 회전 PLAY 전 할당 실패와 반환 펜스
+
+- 기준 `a9045e60a34`에서 R5 기본 화면의 set → hwc_sync → draw → displayCommit → closeAcquireFds를 실행했다. INT44 `4f4fc837671`와 삼성 3.4 `5cc10ab0f1b`의 커널 Image, vmlinux 코드 구간, r00/r03 × 두 칩 DTB를 확인했다. 새 INT44 실기기 로그는 없었다.
+- 삼성 3.4와 INT44 기본·BWC 해제 대조에서 ARM 격리 96개 시나리오, 336프레임. 할당 실패 84회에서 회전 펜스 발급 후 화면 쪽이 복제 FD를 참조했다. PLAY 없이 DISPLAY_COMMIT을 호출하고 복제 FD를 닫았다. 단일 화면 set은 -1, 레이어의 원본 FD는 미완료였다. 같은 세션의 재시도 72회에서 다음 정상 회전 작업자 실행 후 앞선 84개 점도 완료 조건을 만족했다. 41차 대조 12회는 PLAY 진입 뒤 입력 버퍼 확보에 실패해 -5 반환 전에 완료됐다.
+- 화면 요청이 접수되고 두 번 모두 대기 만료를 모의하면 INT44 56건에서 FRAME_READY의 NOTIFY_BAD 뒤 믹서 설정 시 MDSS_SCREEN_FORCE_BLANK를 요청하고 기본값으로 복귀해 다음 프레임 재설정을 표시했다. 삼성 3.4 28건은 같은 조건에서 NOTIFY_OK를 반환했다. 실제 경과 시간·작업자 동시성·화면 출력·부팅 원인은 확인하지 않았다. 커널에서 PLAY 지연과 미제출을 구별할 취소 근거가 없어 보호 분기와 기능은 유지했다.
+- 작업방 `e470s-rot-fence.eYYsF1ut/E470S-INT44-R5-release-fence.zip`의 SHA-256은 `73be965cbb39e3de2df86e0435cd5b6867487c9a66df86d27d645549487579d5`다. 새 폴더에서 `bash replay.sh`를 실행해 CSV와 JSON의 바이트 일치를 확인했다.
+- 다음은 실패 직후 재시도 없이 회전 레이어가 제거될 때 UNSET과 세션 종료가 미완료 반환 펜스를 어떻게 처리하는지 확인한다.
+
 ## INT44 후속 · 2026-12-15 KST · 같은 회전 세션에서 해상도 전환과 복구
 
 - 직전 점검 `cc02b971500` 이후 배포 INT44 `4f4fc837671`와 부팅 확인 삼성 3.4 `5cc10ab0f1b`를 대조했다. 양쪽 ARM Image와 각각 네 DT 해시를 확인했다. MagMa R5 단일 영상의 90도 회전에서 같은 객체와 세션을 유지하고 HWC draw, 두 커널의 mdss_mdp_rotator_setup과 평면 배치 계산을 격리 실행했다.
