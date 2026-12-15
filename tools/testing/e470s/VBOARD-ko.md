@@ -34,6 +34,41 @@ python3 -B "$f" "$INT49" "$INT50" --full --lab "$LAB" --rom "$ROM" --out "$OUT"
   2 GiB 가상 SD의 원본과 각 사본은 메모리 파일로만 다룬다. 네트워크와
   호스트 장치를 연결하지 않는다. 가상 직렬 로그와 결과 JSON은 로컬에만 남긴다.
 
+## 코어별 절전 거절 수정본 검사
+
+위의 INT49·50 배포본 검사는 계속 실행한다. 수정본은 별도의 압축 전 ARM
+커널과 같은 빌드의 심벌표를 사용한다. ARM GCC 4.8과 호스트 GCC로 아래처럼
+준비한다. `SRC`는 해당 커밋을 푼 소스 디렉터리이고 `O`는 별도 빌드
+디렉터리다. 스크립트는 수정본 검사가 추가된 통합 트리에서 실행한다.
+
+```sh
+export ARCH=arm CROSS_COMPILE=arm-eabi-
+make -C "$SRC" O="$O" HOSTCC="gcc -fcommon" jactivelteskt_defconfig
+make -C "$SRC" O="$O" HOSTCC="gcc -fcommon" KCFLAGS=-g0 KAFLAGS=-g0 \
+    vmlinux modules qcom/msm8974-sec-jactive-r00.dtb qcom/msm8974-sec-jactive-r03.dtb
+arm-eabi-objcopy -O binary -R .comment -S "$O/vmlinux" "$O/arm.raw"
+python3 -B tools/testing/e470s/check_cpu_pm_veto.py "$O/arm.raw" "$O/System.map" --profile fixed
+```
+
+검사는 내장 설정의 SHA-256을 INT50과 대조하고 커널에서 직접 읽은
+kallsyms와 심벌표의 주요 함수 주소를 비교한다. 출력한 커널 해시와 소스
+출처도 빌드 기록으로 대조한다. 이 입력으로는 패키지 일치 여부를 판단하지 않는다.
+
+| 기대값 | 별도로 준비하는 소스 | 통지 취소 대상 | 거절 후 절전 호출 |
+|---|---|---|---|
+| `before` | `19c9b971404` | 불일치 재현 | 진입 |
+| `count` | `2658e96a264` | 정확 | 진입 |
+| `driver-only` | `9f7c45ccc73`의 별도 사본에서 `kernel/cpu_pm.c`만 `19c9b971404`로 대체 | 불일치 재현 | 중단 |
+| `fixed` | `9f7c45ccc73` | 정확 | 중단 |
+
+처음 세 대조군에서 종료값 0은 남은 오류를 재현했다는 뜻이다. 초기화되지
+않은 값은 빌드마다 달라질 수 있다. 기본값인 `fixed`만 수정 합격을 판정한다.
+거절 앞에서 성공한 수신자에게만 등록 순서대로 취소를 한 번씩 보내야 한다.
+거절 시 클러스터 준비, 하위 절전, 정상 종료 통지, 절전 시간 계상이 모두
+없고 다음 정상 시도가 성공해야 한다. 타이머를 명시적으로 요청하거나 쓰지
+않는 두 추가 조건은 합성 입력이다. 시스템 suspend 대조군은 클러스터와
+전원 함수를 모의 처리해 호출 순서만 확인한다.
+
 ## 무엇을 실행하는가
 
 | 검사 | 실제 코드와 입력 | 대체한 부분과 판정 한계 |

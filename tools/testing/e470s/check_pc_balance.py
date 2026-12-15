@@ -26,7 +26,14 @@ MM = D + 0x18000
 LOCAL_EVT, BC_EVT, SET_MODE = D + 0x1c000, D + 0x1d000, D + 0x3900
 
 
-def exercise(image, s, profile, mode, other, veto_probe=False):
+def exercise(image, s, profile, mode, other, veto_probe=False, *,
+             count_fixed=False, reject_entry=False, timer_policy='cluster',
+             veto_errno=1):
+    assert veto_probe or (not count_fixed and not reject_entry and
+                          timer_policy == 'cluster' and veto_errno == 1)
+    assert timer_policy == 'cluster' or (mode == 2 and timer_policy in ('explicit', 'none'))
+    assert 1 <= veto_errno <= 4095
+    broadcast = timer_policy != 'none'
     # msm8974-perf has a smaller sync_lock without DEBUG_SPINLOCK.
     sync = CL + (680 if profile == 'caf' else 692)
     old = profile == 'samsung34'
@@ -37,8 +44,8 @@ def exercise(image, s, profile, mode, other, veto_probe=False):
     u.mem_write(BASE, image)
     u.mem_map(D, 0x20000)
     events = []
-    # The optional INT50 control observes the deployed behavior, including
-    # the unwanted entry after a veto. It is not a post-fix acceptance test.
+    # With both fixes off the INT50 control still requires unwanted entry.
+    # Candidate expectations come from a separate runner, never the trace.
     block, callback = D + 0x1e000, D + 0x1e100
     notifications, results, return_sites = [], [], set()
     clock = 0
@@ -84,9 +91,9 @@ def exercise(image, s, profile, mode, other, veto_probe=False):
                 assert vm.reg_read(UC_ARM_REG_LR) == s['cpu_suspend_abort']
             if name == 'msm_cpu_pm_enter_sleep':
                 if not old:
-                    assert rd(LOCAL_EVT + 48) == 1
-                    assert rd(s['tick_broadcast_oneshot_mask']) == (other | 4)
-                    wanted = other | 4
+                    assert rd(LOCAL_EVT + 48) == (1 if broadcast else 3)
+                    assert rd(s['tick_broadcast_oneshot_mask']) == (other | (4 if broadcast else 0))
+                    wanted = other | (4 if timer_policy == 'cluster' else 0)
                     assert votes() == (wanted, wanted, wanted,
                                        wanted if mode == 3 else other), votes()
                 assert (a, b) == (mode, 1), (a, b, mode)
@@ -96,7 +103,8 @@ def exercise(image, s, profile, mode, other, veto_probe=False):
             assert b in (0, 1, 2) and c == 0
             index = (a - block) // 16
             notifications.append((b, index))
-            val = 0x8002 if b == 0 and index == veto else 1  # NOTIFY_BAD or OK
+            # notifier_from_errno(-errno) or NOTIFY_OK
+            val = (0x8000 | (1 + veto_errno)) if b == 0 and index == veto else 1
         elif name == 'cpuidle_get_cpu_driver':
             val = DRV
         elif name == 'ktime_get':
@@ -131,7 +139,9 @@ def exercise(image, s, profile, mode, other, veto_probe=False):
             if not old and case == 'early':
                 # Model a tick already pending on exit.
                 wr(s['tick_broadcast_pending_mask'], 4)
-            if resumed:
+            if case in ('resume', 'early'):
+                # The backend input must not depend on whether we expect
+                # this kernel to stop before issuing the call.
                 # Synthetic return after MMU restore. No firmware execution.
                 assert IDLE < saved_sp < IDLE + 8128
                 vm.reg_write(UC_ARM_REG_SP, saved_sp)
@@ -194,7 +204,7 @@ def exercise(image, s, profile, mode, other, veto_probe=False):
     else:
         wr(s['cpu_cluster'] + offset(2), CL)
         wr(CL + 664, CPU)
-        wr(CL + 652, 2)
+        wr(CL + 652, 2 if timer_policy == 'cluster' else 3)
         wr(CL + 644, 3)
         # A non-final CPU and an existing L2 provider. CPU1 optionally
         # holds a PC vote that must survive CPU2's round trip.
@@ -205,7 +215,7 @@ def exercise(image, s, profile, mode, other, veto_probe=False):
             wr(CL + 680, 0xffffffff)
             wr(CL + 684, 0xffffffff)
         for i, threshold in enumerate((2, 2, 3)):
-            wr(CL + 44 + i * 76, threshold)
+            wr(CL + 44 + i * 76, threshold if timer_policy == 'cluster' else 3)
         wr(CPU + 224, len(LEVELS))
         wr(s['lpm_pdev'], D + 0x15000)
         avail = D + 0x16000
@@ -213,6 +223,8 @@ def exercise(image, s, profile, mode, other, veto_probe=False):
         for i, table in enumerate(LEVELS):
             wr(avail + 40 * i, 1)
             wr(CPU + 28 * i + 4, i)
+            if timer_policy == 'explicit' and i == mode:
+                wr(CPU + 28 * i + 8, 1)
             u.mem_write(CPU + 28 * i + 12, struct.pack('<4I', *table))
         wr(sync, other)
         for i in range(3):
@@ -275,6 +287,13 @@ def exercise(image, s, profile, mode, other, veto_probe=False):
     cases = ['abort', 'resume'] + ([] if old else ['nomap']) + ['early']
     if veto_probe:
         assert profile == 'fixed'  # INT50 includes the earlier accounting fix
+        if reject_entry:
+            def check_entry(vm, addr, size, name):
+                assert not refused, name
+
+            for name in ('cluster_prepare', 'lpm_stats_cpu_enter'):
+                addr = s[name]
+                u.hook_add(uc.UC_HOOK_CODE, check_entry, name, begin=addr, end=addr)
         wr(s['cpu_pm_notifier_chain'], block)
         for i in range(3):
             wr(block + i * 16, callback)
@@ -282,7 +301,7 @@ def exercise(image, s, profile, mode, other, veto_probe=False):
         u.hook_add(uc.UC_HOOK_CODE, hook, 'listener', begin=callback, end=callback)
         cases = [('resume', None)]
         for i in range(3):
-            # Model a successful backend if the caller ignores -EPERM.
+            # Model a successful backend if the caller ignores the error.
             cases += [('resume', i), ('resume', i), ('resume', None)]
     else:
         cases = [(case, None) for case in cases]
@@ -293,7 +312,8 @@ def exercise(image, s, profile, mode, other, veto_probe=False):
         notifications.clear()
         events.clear()
         saved_sp = 0
-        resumed = case in ('resume', 'early')
+        refused = reject_entry and veto is not None
+        resumed = case in ('resume', 'early') and not refused
         delta = {'resume': 200000, 'early': 1000}.get(case, 10000)
         wr(s['idmap_pgd'], 0 if case == 'nomap' else BASE)
         # Model a fresh governor selection consuming any prior update.
@@ -316,19 +336,32 @@ def exercise(image, s, profile, mode, other, veto_probe=False):
         charged = resumed or profile != 'fixed'
         index = 0 if old else mode
         report = index if charged else 0xfffffffc  # ARM -EINTR
-        want = expected(profile, mode, case, resumed, report)
+        if refused:
+            report = (1 << 32) - veto_errno
+            want = [('sched_set_cpu_cstate', 2, mode + 1),
+                    ('timer', 4), ('local_timer', 1), 'cpu_pm_enter',
+                    ('timer', 5), ('local_timer', 3),
+                    ('sched_set_cpu_cstate', 2, 0), ('menu', report)]
+        else:
+            want = expected(profile, mode, case, resumed, report)
+        if not broadcast:
+            want = [e for e in want if not isinstance(e, tuple)
+                    or e[0] not in ('timer', 'local_timer')]
         assert events == want, (profile, mode, other, case, events, want)
         if veto_probe:
-            assert results == [0 if veto is None else 0xffffffff], results
+            assert results == [0 if veto is None else (1 << 32) - veto_errno], results
             rollback = [i for event, i in notifications if event == 1]
+            if count_fixed and veto is not None:
+                assert rollback == list(range(veto)), (veto, rollback)
             called = 3 if veto is None else veto + 1
             assert notifications == ([(0, i) for i in range(called)] +
                                      [(1, i) for i in rollback] +
-                                     [(2, i) for i in range(3)]), notifications
+                                     ([] if refused else [(2, i) for i in range(3)])), notifications
             if veto is None:
                 assert not rollback
             else:
-                assert 'msm_cpu_pm_enter_sleep' in events and 'scm' in events
+                assert ('msm_cpu_pm_enter_sleep' in events) == (not refused)
+                assert ('scm' in events) == (not refused)
                 observations.append((veto, rollback))
         residency = (1 if old else 3) * delta // 1000 if charged else 0
         hits += int(charged)
@@ -349,7 +382,7 @@ def exercise(image, s, profile, mode, other, veto_probe=False):
             assert owner == following
             assert rd(menu) == report and rd(menu + 4) == int(charged)
             successes += int(resumed)
-            failures += int(not resumed)
+            failures += int(not resumed and not refused)
             pm_time += delta if resumed else 0
             actual = struct.unpack('<IIQQ', u.mem_read(level + 216, 24))
             assert actual == (successes, failures, pm_time, 0), actual
