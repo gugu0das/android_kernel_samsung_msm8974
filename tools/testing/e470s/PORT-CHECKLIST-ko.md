@@ -2,6 +2,89 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT49 후속 · CPU 절전 명령 선택과 웜부트 벡터
+
+배포 소스는 `77090e48456`, 기존 검증 기준은 `26be405a4f0`, 수정은
+`c9551cec2f9`다. 배포본을 교체하지 않았다. 기존 로그에 수정 결과를
+소급해 적용하지 않는다.
+
+### 실기기에서 확인한 범위
+
+INT49의 검사값과 `I49_60CD29E5`가 맞는 첫 일반 부팅만 판독했다.
+이후 리커버리 진입 과정은 제외했다. `init/main.c`의 초기화 번호와
+INT49 `System.map`을 대조하면 웜부트 주소 등록 `msm_pm_boot_init`
+(06c), SPM 드라이버 등록 (080), PM 드라이버 (357), 절전 레벨 등록
+(35a)의 반환값은 각각 0이다. 개별 CPU가 절전 프로그램을 실행했거나
+복귀 벡터를 거쳤는지는 이 값으로 알 수 없다.
+
+1. `/init` 열기 성공 후 CPU0의 이동 작업에서 CPU2 큐에 PID 1을 넣었다.
+   `kernel/sched/core.c`에서 큐 등록 직후 `cstate`를 읽고 E2를 쓴다.
+   `idx + 1 = 4`는 네 DT 모두 `pc`다. `drivers/cpuidle/lpm-levels.c`는
+   코어·클러스터 준비 전에 이 값을 설정하고 복귀 정리 뒤에 지운다.
+2. 선점 검사 중 T2가 기록되면 관찰이 시작된다. `gic_raise_softirq`는
+   SGIR 쓰기와 장벽을 지난 뒤 C2를 쓴다. C는 단일 대상 마스크 `0x04`,
+   2는 논리 CPU2다. 선점 검사에서 돌아와 앞서 읽은 값을 42로 쓴다.
+   즉 4를 읽은 시점은 C2보다 앞이고, 42를 기록한 시점은 C2보다 뒤다.
+3. `msm_pm_spm_power_collapse`는 SPM 설정 후 온라인 코어의 복귀 주소를
+   지정하고 `cpu_suspend`를 호출한다. 이번 실행의 실제 명령, 전원 차단,
+   취소, 웜부트 진입은 미관측이다. 절전 함수가 T2 직전에 돌아와 정리
+   중이어도 4가 남을 수 있다. 복귀 슬롯 공백만으로 정지를 확정할 수 없다.
+4. 기존 GIC 처리의 EOI 후 기록과 IPI 처리, PID 1 선택·실행 재개·대기 반환
+   기록은 비었다. `S8_CREDIT`과 `S8_SIG_OUT`은 작업자 쪽 완료 통지까지다.
+   패닉과 사용자 공간 실행도 미확인이다.
+
+### 수정 근거와 비교
+
+- 부팅 확인 삼성 `5cc10ab0`의 [명령 등록과 선택](https://github.com/gugu0das/android_kernel_samsung_msm8974/blob/54ec8a5e8bac69f5bf0629abd61ab0e284f3a839/arch/arm/mach-msm/spm_devices.c#L393-L394)은 요청의 RPM 통지 여부를 구분한다. 링크의 M_2.8과 비교한
+  `spm_devices.c`, `msm-pm.c`, `pm-boot.c`, `idle-v7.S` 네 파일은 동일하다.
+  양쪽 배포 DT에서 CPU별 SPC와 PC의 바이트열은 각각 일치한다.
+- [LG G2 KR v2](https://github.com/CAFans/android_kernel_lge_msm8974/blob/251c5495f8380c0d8d6c21282a83cb394fcbc41f/arch/arm/boot/dts/lge/msm8974-g2-kr/msm8974-v2-g2-kr.dts)는 `msm8974-v2-lge.dtsi`와 `msm8974-v2.dtsi`를 통해 같은
+  [전원 DT](https://github.com/CAFans/android_kernel_lge_msm8974/blob/251c5495f8380c0d8d6c21282a83cb394fcbc41f/arch/arm/boot/dts/qcom/msm8974-v2-pm.dtsi#L77-L80)를 포함한다.
+  두 프로그램을 같은 모드로 등록한 [선택 코드](https://github.com/CAFans/android_kernel_lge_msm8974/blob/251c5495f8380c0d8d6c21282a83cb394fcbc41f/drivers/soc/qcom/spm_devices.c#L188-L222)와 하위 SPM, PM, 웜부트 코드가 INT49와 같다.
+  [fe6c032d63f](https://github.com/CAFans/android_kernel_lge_msm8974/commit/fe6c032d63f998fb41e3fbaa1fec567653c7c4be)는 SAW2 v3.0의 단일 프로그램과 비트 17을 지원하면서 기존
+  `notify_rpm` 비교를 제거했다. 동일 증상의 실기기 해결 사례는 확인되지 않았다.
+- [Qualcomm 공통 DT](https://android.googlesource.com/kernel/msm/+/f4648b6df3276458c69b1cde0260ea99bc39e136/arch/arm/boot/dts/msm8974_pm.dtsi#60)도 두 명령을 구분하지만 세부 시퀀스와 레벨 체계가 다르다.
+  [Nexus 5 설정](https://android.googlesource.com/device/lge/hammerhead/+/ca41e3918ef5709fdce6da1c5416c3b940ef060e/init.hammerhead.rc#252)은 충전 모드와 부팅 완료 시점의 정책이다. 부팅 완료 시 full PC idle은 CPU0,
+  standalone idle은 CPU0~3에 쓴다. 첫 exec 이전의 E470S에 복사하지 않았다.
+
+INT49의 단일 모드 검색은 RPM 통지를 요청해도 앞의 SPC를 골랐다.
+`samsung,jactivelteskt` CPU, SAW2 v2.1, 전용 handshake 속성 없음,
+두 명령이 함께 존재하는 경우에만 통지 요청 시 뒤의 PC를 선택한다.
+DT 값이나 전원 정책, GIC 복원, 워치독 설정은 바꾸지 않았다.
+
+### ARM 회귀와 한계
+
+같은 GCC 4.8 및 `jactivelteskt_defconfig`의 압축 해제 커널과 해당 심벌표,
+배포 INT49와 삼성 3.4의 두 원본 이미지를 쓴다. Unicorn 2.1.4에서 실행한다.
+
+```sh
+cd tools/testing/e470s
+python3 -B check_spm_pair.py "$OLD/Image" "$OLD/System.map" "$INT49" "$SAMSUNG34" --before
+python3 -B check_spm_pair.py "$NEW/Image" "$NEW/System.map" "$INT49" "$SAMSUNG34"
+for suite in check_sgi_window check_pc_balance check_rpm_reject
+do
+    python3 -B "$suite.py" "$NEW/Image" "$NEW/System.map"
+done
+```
+
+- 수정 전후 각각 probe 28회와 모드 요청 144회. r00/r03 × 두 칩 × CPU0~3의
+  SPC/PC 오프셋이 17/17에서 17/35로 분리됐다. 수정 전 바이너리에 수정 후
+  기대값을 적용하면 `SPM_CTL` 0x111 대 0x231에서 실패한다. WFI·retention,
+  단일 명령, L2, 다른 보드, v3, handshake 유무 대조를 포함한다.
+- 별도로 각 빌드에서 PC 함수 48회(취소 16, 복귀 32)를 실행했다. 삼성은 CPU
+  번호, 3.10은 클러스터 × 4 + 코어 번호를 쓴다. DT의 단일 클러스터에서
+  CPU2는 둘 다 슬롯 2다. 3.10에서 복귀 주소 기록과 캐시 정리 요청 범위를
+  검사하고, 32회 모두 MMU가 꺼진 주소에서 `cpu_resume` 분기 목적지까지
+  확인했다. 실제 버전 값, MMIO, CPU ID, 캐시 가시성, 펌웨어 및 suspend 결과는
+  모의 입력이다. Krait 레지스터·MMU 복구와 인터럽트 전달은 실측하지 않았다.
+- ARM vmlinux, 모듈 17개와 두 DTB 빌드 통과. 네 QCDT 항목의 DTB와 설정,
+  모듈 목록·심벌 표는 INT49와 동일하다. SGI 33건, 절전 정리 16전이,
+  RPM 거절·재시도 6묶음도 통과했다.
+
+다음 한 가지는 같은 CPU2 실행 시도에서 **선택된 SAW 명령과 복귀 결과**를
+연결해 취소 반환과 웜부트 벡터 진입을 구분하는 것이다. 이 변경만으로
+실기기 부팅 정지 원인을 확정할 수 없다.
+
 ## INT49 · PID 1 이동 시점의 SGI와 절전 복귀 관측
 
 기준은 통합 `60cd29e5943`과 배포 INT48이다. INT48의 첫 일반 부팅에서
