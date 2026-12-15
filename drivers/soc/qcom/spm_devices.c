@@ -36,6 +36,7 @@ struct msm_spm_power_modes {
 struct msm_spm_device {
 	struct list_head list;
 	bool initialized;
+	bool split_cpu_pc;
 	const char *name;
 	struct msm_spm_driver_data reg_data;
 	struct msm_spm_power_modes *modes;
@@ -207,6 +208,17 @@ static int msm_spm_dev_set_low_power_mode(struct msm_spm_device *dev,
 			if (dev->modes[i].mode != mode)
 				continue;
 
+			/*
+			 * JACTIVE SAW2 v2.1 uses two programs, not the v3
+			 * handshake bit. Select PC before masking notify_rpm.
+			 * A lone program remains the default for both calls.
+			 */
+			if (dev->split_cpu_pc && notify_rpm &&
+			    mode == MSM_SPM_MODE_POWER_COLLAPSE &&
+			    i + 1 < dev->num_modes &&
+			    dev->modes[i + 1].mode == mode)
+				i++;
+
 			if (!dev->allow_rpm_hs && notify_rpm)
 				notify_rpm = false;
 
@@ -242,6 +254,10 @@ static int msm_spm_dev_init(struct msm_spm_device *dev,
 
 	if (ret)
 		goto spm_failed_init;
+
+	if (dev->reg_data.major != 2 || dev->reg_data.minor != 1 ||
+	    dev->allow_rpm_hs)
+		dev->split_cpu_pc = false;
 
 	for (i = 0; i < dev->num_modes; i++) {
 
@@ -467,9 +483,10 @@ static struct msm_spm_device *msm_spm_get_device(struct platform_device *pdev)
 	char *key = "qcom,name";
 	int cpu = get_cpu_id(pdev->dev.of_node);
 
-	if ((cpu >= 0) && cpu < num_possible_cpus())
+	if ((cpu >= 0) && cpu < num_possible_cpus()) {
 		dev = &per_cpu(msm_cpu_spm_device, cpu);
-	else if ((cpu == 0xffff) || (cpu < 0))
+		dev->split_cpu_pc = of_machine_is_compatible("samsung,jactivelteskt");
+	} else if ((cpu == 0xffff) || (cpu < 0))
 		dev = devm_kzalloc(&pdev->dev, sizeof(struct msm_spm_device),
 					GFP_KERNEL);
 
@@ -566,6 +583,7 @@ static int msm_spm_dev_probe(struct platform_device *pdev)
 		{"qcom,saw2-spm-cmd-wfi", MSM_SPM_MODE_CLOCK_GATING},
 		{"qcom,saw2-spm-cmd-ret", MSM_SPM_MODE_RETENTION},
 		{"qcom,saw2-spm-cmd-gdhs", MSM_SPM_MODE_GDHS},
+		/* Keep the standalone and RPM programs adjacent, in order. */
 		{"qcom,saw2-spm-cmd-spc", MSM_SPM_MODE_POWER_COLLAPSE},
 		{"qcom,saw2-spm-cmd-pc", MSM_SPM_MODE_POWER_COLLAPSE},
 	};
