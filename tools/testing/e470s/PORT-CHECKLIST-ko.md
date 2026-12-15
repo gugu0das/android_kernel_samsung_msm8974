@@ -2,6 +2,15 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT44 후속 · 2026-12-15 KST · 회전 레이어 제거와 미완료 반환 펜스
+
+- 직전 `c36d5f19698` 다음 검증. 신규 INT44 실기기 로그 없음. 배포 INT44 `4f4fc837671`와 부팅 확인 삼성 3.4 `5cc10ab0f1b`의 압축 해제 Image, vmlinux 코드, r00/r03 × 두 칩 DT를 대조했다.
+- R5 단일 화면에서 사용자 공간 할당 실패로 PLAY를 보내지 않은 뒤 회전 레이어를 빼고 화면 대상만 남겼다. ARM 격리에서 실제 HWC prepare, RotMgr::configDone, MdssRot::close를 거쳐 세션별 UNSET `0x40046d88`이 한 번씩 성공했다. 종료를 한 번 더 요청하는지 RotMgr에서 확인했고 추가 호출은 없었다. 소비자가 보관한 회전 FD로 R5 ZIP의 libsync·libc, 두 커널의 sync_fence_ioctl 및 poll을 실행했다.
+- 96건 240프레임 중 60개 세션에서 미완료 72개를 확인했다. INT44 기본과 BWC 해제 대조 각 24개는 sync_timeline_destroy에서 오류로 종료됐다. poll은 POLLERR, 커널 반환은 -ENOENT, sync_wait(fd, 0)은 -1과 errno 2였다. 삼성 3.4는 타임라인을 보존해 24개 모두 관측 종료까지 대기 상태였다. poll은 0, 커널은 -ETIME, 사용자 errno는 62였다. 먼저 완료된 168개는 양쪽 모두 성공을 유지했다. 미제출 회전을 성공 처리할 근거가 없어 기능은 유지했다.
+- FD 관리·시스템 호출 전달·할당과 물리 장치, 잠금·작업 순서 및 화면 대기는 모의했다. 동기화 자료 구조와 종료 시 상태 전환은 실제 ARM 코드로 확인했다. 화면 참조를 먼저 반납한 순서다. 실기기 실행 지연·화면·PID 1은 미확인이다.
+- 작업방 `e470s-rot-unset.HuYUBeCz/E470S-INT44-R5-rotation-unset.zip` SHA-256은 `2a195655f83bb6179703e80b4ab34e653ee5a15b1106f4073920a12361e6833b`다. 압축 해제 후 `bash replay.sh`로 CSV와 JSON이 바이트 단위로 일치했다. 원본 이미지 없이 `python3 -B verify_result.py`로 기록을 대조할 수 있다.
+- 다음은 화면 쪽에서 회전 펜스를 아직 기다리는 동안 UNSET이 먼저 가능한지 호출 순서와 잠금을 확인하고, 가능한 경우 대기 결과를 대조한다.
+
 ## INT44 후속 · 2026-12-15 19:47 KST · 회전 PLAY 전 할당 실패와 반환 펜스
 
 - 기준 `a9045e60a34`에서 R5 기본 화면의 set → hwc_sync → draw → displayCommit → closeAcquireFds를 실행했다. INT44 `4f4fc837671`와 삼성 3.4 `5cc10ab0f1b`의 커널 Image, vmlinux 코드 구간, r00/r03 × 두 칩 DTB를 확인했다. 새 INT44 실기기 로그는 없었다.
