@@ -2,6 +2,89 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT47 후속 · 2026-12-15 23:47 KST · CPU2의 마지막 절전 검사 이후
+
+새 INT47 실기기 로그는 없었다. [앞선 통계 점검](INT47-IDLE-ko.md)의 32건과
+별개로, CPU2가 마지막 재스케줄 플래그를 읽은 뒤 CPU0이 요청한 경우를 검사했다.
+정상 입력에서 IRQ 복귀 결함을 재현하지 못해 커널 동작은 유지했다.
+
+### 무엇을 실행했나
+
+- `check_idle_return.py`는 CPU2의 idle 루프에서 시작한다. 마지막 플래그 읽기를
+  실행 경로에서 찾고 그 명령 직후, WFI 경계, 별도 깨움 직후에 CPU0의
+  `resched_task()`를 각각 실행했다. 3.10의 검사 위치는 `lpm_cpuidle_enter`,
+  삼성 3.4는 `cpuidle_idle_call`이다. Cortex-A15 모형에 ARMv7 코드를 사용했다.
+- CPU0이 먼저 `TIF_NEED_RESCHED`를 설정했다. CPU2가 그 전에 읽어 둔 값으로
+  검사를 통과한 경우, SGIR 쓰기 뒤에도 PM 호출에 도달했다. 가상 깨움 이후
+  CPU2가 IRQ를 허용한 시점부터 모의 INTACK와 예외 프레임을 공급했다.
+  `__irq_svc → gic_handle_irq → EOI → handle_IPI → scheduler_ipi` 경로에서
+  일반 레지스터, SP, LR, CPSR과 복귀 PC를 검증했다. 빈 wake_list와 별도
+  스케줄러 작업이 없는 조건이다. 복귀 직후에도 재스케줄 플래그가 남아
+  `schedule_preempt_disabled()`에서 선점 카운트가 1에서 0으로 바뀌고
+  `schedule()`에 진입했다. PID 1이 선택되거나 실행됐는지는 검사하지 않았다.
+- 삼성 3.4의 retention 복귀는 클럭 허용 후 SPM 클럭 게이팅 요청,
+  3.10은 두 요청이 역순이었다. 양쪽 모두 IRQ를 허용하기 전에 두 호출을
+  마쳤다. 삼성 3.4의 retention은 비교를 위해 선택기에 넣은 입력이다.
+  당시 실기기의 선택 모드나 실제 전원·클럭 복구는 확인되지 않았다.
+
+### 판정과 한계
+
+| 모의 조건 | 확인한 결과 |
+|---|---|
+| 마지막 읽기 직후, WFI 경계, 깨움 직후 송신 및 지연 전달 | 각각 한 번 처리하고 원래 명령으로 복귀한 뒤 스케줄러 진입 |
+| 송신 없이 별도 깨움 | 스케줄러 호출 없이 다음 idle 순환 진입 |
+| 송신 후 별도 깨움, IRQ 처리는 보류 | H2 없이도 플래그를 읽고 스케줄러 진입. 소프트웨어 IPI 대기 상태 유지 |
+| IRQ 처리 전에 기록 창 종료 | 실제 종료 함수를 모의 호출한 경우 H2 없이도 IRQ 처리·복귀 완료 |
+| 깨움 입력 보류 | WFI 경계에서 관측 종료. 물리적 정체를 입증하지 않음 |
+
+기록 창 종료는 진단 대조군이다. 정상 경로에는 `stop_one_cpu` 반환 후 W 표식 시도와
+`e470s_slot_end`가 있다. INT46AB의 첫 부팅에서 이 순서대로 종료됐다는 증거는 없다.
+T2만 있고 H2가 없을 때 수신 여부나 정지 위치를 확정할 수 없다.
+실제 WFI 대기, 전원 차단, GIC 라우팅과 전달 시각, RAM 보존은 재현하지 않았다.
+장치 등록과 시간·클럭·SPM·클러스터·RCU·tick 콜백은 시험 입력 또는 모의 호출이다.
+두 코어의 명령을 순서대로 교차 실행했다. 이전 50건·12건·32건은 합산하지 않았다.
+
+### 대조군과 재현
+
+[CAF 원본 251c5495f838](https://github.com/CAFans/android_kernel_lge_msm8974/commit/251c5495f8380c0d8d6c21282a83cb394fcbc41f)의
+Python 2 컴파일러 래퍼와 누락된 `fs/sreadahead_prof.h`로 전체 빌드가 중단됐다.
+ARM 비교에는 기존 `6478e734f27`의 `msm8974-perf_defconfig`를 사용했다.
+원본과 아래 10개 파일이 바이트 단위로 같았다. CAF에는 E470S용 진단이 없고
+IPI 대기 표시는 종류별 비트 대신 CPU별 불리언 하나다. 실물 LG 보드에 대한 시험은 수행하지 않았다.
+
+- `arch/arm/kernel/{entry-armv.S,process.c,smp.c}`, `arch/arm/configs/msm8974-perf_defconfig`
+- `drivers/cpuidle/{cpuidle.c,lpm-levels.c}`, `drivers/irqchip/irq-gic.c`, `drivers/power/qcom/msm-pm.c`
+- `kernel/cpu/idle.c`, `kernel/sched/core.c`
+
+ARM EABI GCC 4.8로 빌드한 각 커널의 비압축 Image와 같은 빌드의 System.map을 사용한다.
+시험은 Unicorn 2.1.4에서 실행하며, CPU2에 WFI와 retention 두 모드를 각각 입력한다.
+
+```sh
+testfile=tools/testing/e470s/check_idle_return.py
+python3 -B "$testfile" integrated/Image integrated/System.map
+python3 -B "$testfile" int47/Image int47/System.map
+python3 -B "$testfile" int46ab/Image int46ab/System.map --profile int46ab
+python3 -B "$testfile" samsung34/Image samsung34/System.map --profile samsung34
+python3 -B "$testfile" caf/Image caf/System.map --profile caf
+```
+
+| ARM 입력 | 전체 통과 | IRQ 처리 후 원래 PC 복귀 | schedule 진입 |
+|---|---:|---:|---:|
+| 통합 `fa5e5719bed` | 16 | 10 | 12 |
+| 배포 INT47 `5385c15febf` | 16 | 10 | 12 |
+| 배포 INT46AB `11fa75a7a9a` | 16 | 10 | 12 |
+| 삼성 3.4 `5cc10ab0` | 14 | 8 | 10 |
+| CAF 비교 `6478e734f27` | 14 | 8 | 10 |
+
+76건 모두 기대한 분기로 진행했다. IRQ를 공급한 46건은 모두 원래 PC로 복귀했다.
+처리를 보류하고 별도 깨움을 준 10건도 스케줄러에 도달했다. 요청을 보내지 않은
+10건과 깨움을 공급하지 않은 10건은 각각 재진입과 WFI 관측 종료 대조군이다.
+표의 건수는 기기에서 측정한 성공률이 아니다.
+
+**다음 한 가지**는 CPU2가 깊은 절전 모드를 선택한 경우에 한해,
+최종 검사 이후 대기 중인 재스케줄 요청이 있을 때 개별 CPU의 power collapse
+진입 취소와 복귀 경로를 확인하는 것이다.
+
 ## INT44 후속 · 2026-12-15 KST · 회전 레이어 제거와 미완료 반환 펜스
 
 - 직전 `c36d5f19698` 다음 검증. 신규 INT44 실기기 로그 없음. 배포 INT44 `4f4fc837671`와 부팅 확인 삼성 3.4 `5cc10ab0f1b`의 압축 해제 Image, vmlinux 코드, r00/r03 × 두 칩 DT를 대조했다.
