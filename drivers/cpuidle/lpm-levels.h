@@ -106,13 +106,21 @@ bool lpm_cluster_mode_allow(struct lpm_cluster *cluster,
 extern struct lpm_cluster *lpm_root_node;
 
 #ifdef CONFIG_SMP
+#ifdef CONFIG_E470S_IPI_PENDING
+DECLARE_PER_CPU(unsigned long, pending_ipi);
+#else
 extern DEFINE_PER_CPU(bool, pending_ipi);
+#endif
 static inline bool is_IPI_pending(const struct cpumask *mask)
 {
 	unsigned int cpu;
 
 	for_each_cpu(cpu, mask) {
+#ifdef CONFIG_E470S_IPI_PENDING
+		if (ACCESS_ONCE(per_cpu(pending_ipi, cpu)))
+#else
 		if per_cpu(pending_ipi, cpu)
+#endif
 			return true;
 	}
 	return false;

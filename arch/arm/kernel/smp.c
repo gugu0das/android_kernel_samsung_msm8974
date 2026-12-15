@@ -70,6 +70,11 @@ enum ipi_msg_type {
 	IPI_CPU_BACKTRACE,
 };
 
+#ifdef CONFIG_E470S_IPI_PENDING
+/* One bit per SGI class, not a count: equal requests may coalesce. */
+DEFINE_PER_CPU(unsigned long, pending_ipi);
+#endif
+
 static DECLARE_COMPLETION(cpu_running);
 
 static struct smp_operations smp_ops;
@@ -349,6 +354,10 @@ asmlinkage void __cpuinit secondary_start_kernel(void)
 
 	smp_store_cpu_info(cpu);
 
+#ifdef CONFIG_E470S_IPI_PENDING
+	/* The boot monitor may consume the wakeup SGI before Linux starts. */
+	clear_bit(IPI_WAKEUP, &per_cpu(pending_ipi, cpu));
+#endif
 	notify_cpu_starting(cpu);
 
 	calibrate_delay();
@@ -435,15 +444,23 @@ void __init smp_prepare_cpus(unsigned int max_cpus)
 }
 
 static void (*smp_cross_call)(const struct cpumask *, unsigned int);
+#ifndef CONFIG_E470S_IPI_PENDING
 DEFINE_PER_CPU(bool, pending_ipi);
+#endif
 
 static void smp_cross_call_common(const struct cpumask *cpumask,
 						unsigned int func)
 {
 	unsigned int cpu;
 
+#ifdef CONFIG_E470S_IPI_PENDING
+	BUILD_BUG_ON(NR_IPI > BITS_PER_LONG);
+	for_each_cpu(cpu, cpumask)
+		set_bit(func, &per_cpu(pending_ipi, cpu));
+#else
 	for_each_cpu(cpu, cpumask)
 		per_cpu(pending_ipi, cpu) = true;
+#endif
 
 	smp_cross_call(cpumask, func);
 }
@@ -724,7 +741,13 @@ void handle_IPI(int ipinr, struct pt_regs *regs)
 		       cpu, ipinr);
 		break;
 	}
+#ifdef CONFIG_E470S_IPI_PENDING
+	/* An unrelated SGI must not cancel an outstanding reschedule. */
+	if ((unsigned int)ipinr < NR_IPI)
+		clear_bit(ipinr, &per_cpu(pending_ipi, cpu));
+#else
 	per_cpu(pending_ipi, cpu) = false;
+#endif
 
 	set_irq_regs(old_regs);
 }
