@@ -2,6 +2,75 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT47 후속 · 2026-12-16 01:47 KST · CPU2가 마지막으로 합류할 때
+
+새 INT47 실기기 로그는 없었다. 통합 기준 `0c4acb3b586`에서 CPU2의
+클러스터 투표와 취소 이후 재합류를 확인했다. 이번 조건에서 투표가 남거나
+전원 요청을 중복 해제하는 오류는 재현되지 않아 커널 동작은 유지했다.
+
+### 어떤 경로가 열리는가
+
+- 배포 INT47과 삼성 3.4의 r00/r03 × 칩 두 종류에서 각각 네 DT를 확인했다.
+  INT47의 L2 기본값은 retention이다. GDHS와 L2 PC에는
+  `qcom,last-core-only`가 있고 L2 PC에만 `qcom,notify-rpm`이 있다.
+  `drivers/cpuidle/lpm-levels-of.c`는 기본 레벨의 최소 인덱스를 0으로 두고
+  나머지 두 레벨의 2와 3에서 클러스터 합류 기준 2를 정한다.
+- `drivers/cpuidle/lpm-levels.c`의 `cluster_select()`는 온라인 CPU가
+  둘 이상이면 GDHS와 L2 PC를 건너뛴다. `board-8974.c`가 지정한
+  `msm8974_smp_ops`는 `cpu_disable`을 지정하지 않아 ARM 기본 경로가
+  CPU0 오프라인 요청을 거절한다. 따라서 이 구성에서 CPU2가 마지막으로
+  합류해도 다른 코어가 온라인이다. CPU2 자체의 PC와 클러스터의 RPM
+  절전 요청은 구분해야 한다.
+- 삼성 3.4 `5cc10ab0`은 `qcom,allow-synced-levels`가 없고
+  `arch/arm/mach-msm/lpm_levels.c`에서 여러 코어가 켜져 있으면 L2를
+  기본 모드까지 허용한다. CPU2 기본값은 WFI라서 두 PC 모드는 선택 이후
+  진입점에 시험 입력으로 제공했다. PM 함수가 void여서 취소 결과는 비교하지 않았다.
+- [CAF 원본](https://github.com/CAFans/android_kernel_lge_msm8974/commit/251c5495f8380c0d8d6c21282a83cb394fcbc41f)과
+  ARM 비교 빌드 `6478e734f27`의 `lpm-levels.c`, `lpm-levels.h`와
+  `lpm-levels-of.c`는 동일하다. CAF에는 E470S의 종류별 IPI 비트가 없다.
+
+### 검증 결과
+
+`check_cluster_votes.py`는 ARMv7에서 코어별 레지스터와 스택을 분리하고,
+공유 메모리에 실제 합류·선택·설정·해제 코드를 실행한다. 3.10은
+`lpm_cpuidle_enter()`, 3.4는 `lpm_enter_low_power()`부터 시작한다.
+기존 70건은 반복하지 않았다. CPU 전원 함수의 반환, SPM·RPM·MPM,
+알림 수신자, 시간과 QoS는 모의 입력이다. 실시간 병렬 동작을 재현하지 않았다.
+
+| ARM 대상 | CPU2 시나리오 | 결과 |
+|---|---:|---|
+| 통합 `0c4acb3b586` | 24 | 취소 반환 -EINTR, 투표와 다음 진입 정상 |
+| 배포 INT47 `5385c15febf` | 24 | 이전 성공 번호 반환 확인, 투표 정리 정상 |
+| CAF msm8974-perf | 24 | 이전 성공 번호 반환 확인, 투표 정리 정상 |
+| 삼성 3.4 | 12 | 동기화 수·투표 수와 기본 L2 복귀 정상 |
+
+온라인 4개와 CPU0·2만 온라인인 경우, 단독 PC와 전체 PC를 조합했다.
+정상 복귀, CPU2 우선 복귀, 다른 코어 우선 복귀를 비교하고 3.10에서는
+IPI 대기, 지연 제약, 선택 도중 동기화 잠금이 풀렸을 때 다른 코어가 먼저
+빠지는 경우를 추가했다. 각 시나리오에서 재합류 후 모든 코어를 복귀시켰다.
+
+- 네 코어가 전체 PC에 투표해도 CPU2가 빠질 때 3.10 동기화 마스크는
+  `0xf → 0xb`였다. 나머지 코어의 투표가 보존되고 전부 복귀하면
+  오프라인 초기 비트만 남았다. CPU2의 클러스터 RPM·MPM 요청은 0회였다.
+- 별도 양성 대조로 각 빌드에서 CPU0만 온라인인 조건을 두 번 실행했다.
+  RPM 진입이 수락된 뒤 CPU PM이 취소되거나 정상 복귀해도 3.10의 RPM·MPM
+  종료와 클러스터 종료 통지는 각각 한 번이었다. 3.4도 두 번 모두 RPM·MPM
+  해제와 기본 L2 복귀가 확인됐다. 전원 공급자의 실제 응답은 검증하지 않았다.
+
+ARM GCC 4.8의 비압축 Image와 대응 System.map, Unicorn 2.1.4로 재현한다.
+
+```sh
+f=tools/testing/e470s/check_cluster_votes.py
+python3 -B "$f" current/Image current/System.map
+python3 -B "$f" int47/Image int47/System.map --profile int47
+python3 -B "$f" caf/Image caf/System.map --profile caf
+python3 -B "$f" samsung34/Image samsung34/System.map --profile samsung34
+```
+
+실기기에서 어떤 모드가 선택됐는지, CPU2가 실제 깨어났는지와 부팅 정체
+원인은 미확인이다. 다음은 CPU0 단독 대조군에서 RPM 진입 요청 자체가
+거절될 때 클러스터 PM 진입 통지와 실패 정리가 짝을 이루는지 확인한다.
+
 ## INT47 후속 · 2026-12-16 00:47 KST · CPU2 Power Collapse 취소와 복귀
 
 새 INT47 실기기 로그는 없었다. [앞선 취소 검사](INT47-IDLE-ko.md)는
