@@ -5,6 +5,8 @@ Run with Python 3, a matching uncompressed ARM Image and System.map.
 Use --baseline only with the unmodified INT46AB build. CPU index, per-CPU
 areas, online mask, GIC banks and delivery order are synthetic. Dispatch
 ends at the ISR callbacks. No hardware timing or physical delivery is tested.
+Optional --cluster-guard replays the inlined idle guard only for the two
+recorded binaries. The default test works independently of these offsets.
 """
 import argparse
 import hashlib
@@ -16,11 +18,19 @@ import unicorn as uc
 from unicorn.arm_const import (
     UC_CPU_ARM_CORTEX_A15, UC_ARM_REG_CP_REG, UC_ARM_REG_CPSR,
     UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_SP,
+    UC_ARM_REG_R4, UC_ARM_REG_R7, UC_ARM_REG_R9,
 )
 
 
-def check(image, symbols, baseline):
+def check(image, symbols, baseline, cluster_guard=False):
     assert __debug__, "assertions required"
+    if cluster_guard:
+        digest = ('f34e006dd81f1be1ed6632d799c8a908e32fa159392805c85644cf1fd9f8f5c7'
+                  if baseline else
+                  '663cffa424a9238499c9f1babda64d7b9f4f57f5941cb0ee63704d85a6ece03c')
+        if hashlib.sha256(image).hexdigest() != digest:
+            raise ValueError('cluster guard offsets require the matching recorded ARM image')
+
     cpu = uc.Uc(uc.UC_ARCH_ARM, uc.UC_MODE_ARM)
     cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
     assert symbols['_text'] == 0xc0008000 and len(image) < 0x1600000
@@ -167,6 +177,64 @@ def check(image, symbols, baseline):
         assert not pending(2)
     print('second send during handler: 2 cases, missed', interrupted_misses)
 
+    if not cluster_guard:
+        return
+
+    # Post-lock block from the two pinned ARM builds. Stop before any PM change.
+    # Start with a synthetic lock-held register frame. A pass reaches the
+    # default-level test. A refusal reaches the unlock and early return.
+    # Neither stop point executes a power-domain operation.
+    block = symbols['cluster_prepare']
+    assert block == 0xc07467fc
+    start, allow, decline = block + 0x2a8, block + 0x30c, block + 0x3b0
+    assert read(start) == 0xe59422b0 and read(allow) == 0xe5943290
+    assert read(start + 0x54) == (0xe7d03003 if baseline else 0xe7903003)
+    assert read(0xc0746d4c) == symbols['nr_cpu_ids']
+    assert read(0xc0746d50) == symbols['__per_cpu_offset']
+    displacement = (symbols['_raw_spin_lock'] - (start + 4)) // 4
+    assert read(start - 4) & 0xffffff == displacement & 0xffffff
+    stopped = []
+
+    def halt(u, addr, size, _):
+        stopped.append(addr)
+        u.emu_stop()
+
+    for pc in (allow, decline):
+        cpu.hook_add(uc.UC_HOOK_CODE, halt, begin=pc, end=pc)
+
+    def allowed(sync):
+        stopped.clear()
+        state = cpu.context_save()
+        cluster = dist + 0x5000
+        cpu.reg_write(UC_ARM_REG_R4, cluster)
+        cpu.reg_write(UC_ARM_REG_R7, 76)
+        cpu.reg_write(UC_ARM_REG_R9, 1)
+        cpu.reg_write(UC_ARM_REG_SP, stack + 2048)
+        write(stack + 2048 + 24, symbols['pending_ipi'])
+        write(cluster + 688, 15)
+        write(cluster + 692, sync)
+        cpu.emu_start(start, stop, count=1200)
+        cpu.context_restore(state)
+        assert len(stopped) == 1, stopped
+        return stopped[0] == allow
+
+    counts = [0] * 4
+    for target in (1, 2, 3):
+        for sent in permutations((2, 4)):
+            for first, last in permutations((2, 4)):
+                assert allowed(15) and not allowed(14)
+                for kind in sent:
+                    send(target, kind)
+                assert not allowed(15)
+                receive(target, first)
+                counts[0] += allowed(15)
+                counts[1] += allowed(14)
+                receive(target, last)
+                counts[2] += allowed(15)
+                counts[3] += allowed(14)
+    assert counts == [12 if baseline else 0, 0, 12, 0], counts
+    print('ARM cluster guard passes of 12 (pending sync/unsynced, drained sync/unsynced)', counts)
+
 
 if __name__ == '__main__':
     if not __debug__:
@@ -175,10 +243,12 @@ if __name__ == '__main__':
     args.add_argument('image', type=Path)
     args.add_argument('system_map', type=Path)
     args.add_argument('--baseline', action='store_true')
+    args.add_argument('--cluster-guard', action='store_true',
+                      help='also check the inlined idle guard on the two recorded builds')
     opts = args.parse_args()
     data = opts.image.read_bytes()
     names = {fields[2]: int(fields[0], 16) for fields in
              (line.split() for line in opts.system_map.read_text().splitlines())
              if len(fields) == 3}
     print('Image SHA256', hashlib.sha256(data).hexdigest())
-    check(data, names, opts.baseline)
+    check(data, names, opts.baseline, opts.cluster_guard)
