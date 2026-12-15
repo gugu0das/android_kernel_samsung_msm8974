@@ -28,7 +28,9 @@ LOCAL_EVT, BC_EVT, SET_MODE = D + 0x1c000, D + 0x1d000, D + 0x3900
 
 def exercise(image, s, profile, mode, other, veto_probe=False, *,
              count_fixed=False, reject_entry=False, timer_policy='cluster',
-             veto_errno=1):
+             veto_errno=1, deadlines=None):
+    if deadlines is not None:
+        assert veto_probe and count_fixed and reject_entry and timer_policy == 'cluster'
     assert veto_probe or (not count_fixed and not reject_entry and
                           timer_policy == 'cluster' and veto_errno == 1)
     assert timer_policy == 'cluster' or (mode == 2 and timer_policy in ('explicit', 'none'))
@@ -108,7 +110,10 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
         elif name == 'cpuidle_get_cpu_driver':
             val = DRV
         elif name == 'ktime_get':
-            clock += delta
+            if deadlines is not None and refused:
+                clock = deadlines.now
+            else:
+                clock += delta
             vm.mem_write(a, struct.pack('<Q', clock))
         elif name == 'tick_nohz_get_sleep_length':
             vm.mem_write(a, struct.pack('<Q', PAUSE[mode] * 1000))
@@ -162,6 +167,8 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
             events.append(name)
         vm.reg_write(UC_ARM_REG_R0, val)
         vm.reg_write(UC_ARM_REG_PC, vm.reg_read(UC_ARM_REG_LR))
+        if deadlines is not None and name == 'listener' and val != 1:
+            deadlines.on_refusal()
 
     wr(s['nr_cpu_ids'], 4)
     wr(rd(s['cpu_online_mask']), 15)
@@ -307,6 +314,8 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
         cases = [(case, None) for case in cases]
     hits = elapsed = successes = failures = pm_time = 0
     observations = []
+    if deadlines is not None:
+        deadlines.install(u, s, rd, wr, other)
     for case, veto in cases:
         results.clear()
         notifications.clear()
@@ -327,7 +336,10 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
         for reg, val in zip(REGS, (DEV, DRV, 0)):
             u.reg_write(reg, val)
         start = s['cpuidle_enter_state' if old else 'cpuidle_idle_call']
-        u.emu_start(start, END, count=20000)
+        if deadlines is not None and refused:
+            clock = deadlines.run(start, clock, PAUSE[mode] * 1000)
+        else:
+            u.emu_start(start, END, count=20000)
         assert u.reg_read(UC_ARM_REG_PC) == END and u.reg_read(UC_ARM_REG_R0) == 0
         assert u.reg_read(UC_ARM_REG_SP) == IDLE + 8128
         assert not masked() and rd(IDLE + 4) == 1
@@ -378,6 +390,8 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
             assert rd(s['tick_broadcast_oneshot_mask']) == other
             assert rd(s['tick_broadcast_pending_mask']) == 0
             assert rd(s['tick_broadcast_force_mask']) == 0
+            if deadlines is not None:
+                deadlines.check_restored()
             owner, following = struct.unpack("<HH", u.mem_read(CL + 672, 4))
             assert owner == following
             assert rd(menu) == report and rd(menu + 4) == int(charged)
