@@ -692,6 +692,8 @@ static int lpm_cpuidle_enter(struct cpuidle_device *dev,
 
 	if (need_resched()) {
 		dev->last_residency = 0;
+		/* Do not count an aborted entry as idle time. */
+		idx = -EINTR;
 		goto exit;
 	}
 
