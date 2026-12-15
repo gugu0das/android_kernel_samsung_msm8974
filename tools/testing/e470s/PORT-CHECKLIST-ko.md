@@ -2,6 +2,14 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT44 후속 · 2026-12-15 18:47 KST · MagMa R5의 MDSS 속성 해석
+
+- 통합 기준 `f6d77d75ce7`, INT44 `4f4fc837671`, 삼성 부팅 확인본 `5cc10ab0f1b`. 양쪽 배포 이미지의 r00·r03 × 두 칩 ID를 대조했다. 통합 기준과 INT44의 MDSS, ARM DTS·설정 및 msm_mdp.h에 차이가 없다. 새 INT44 실기기 로그가 없어 PID 1 재개와 첫 화면은 미확인이다.
+- 기본 패널 DT와 8974용 MDP 리비전 예시 3개를 각 커밋의 C show 함수에 넣어 24세트를 만들었다. 같은 버전·리비전의 네 DT 출력은 동일했다. E470 선택 HWC와 공통 libqdutils·liboverlay를 원본 ZIP 및 VM에 사용한 SHA-256과 대조했다. R5는 fb0의 `msm_fb_type → msm_fb_panel_info → mdp/caps → msm_fb_split` 순서로 읽었다. 비디오 모드, RGB/VIG/DMA 3/3/2, 축소·확대 4/20, decimation과 분할 0/0이 일치했다.
+- ARM 격리 42건 통과. caps 열기 실패와 열린 뒤 읽기 실패는 반환 레지스터가 0과 1로 다르지만 두 경우 모두 파이프·기능이 비어 있다. 정상 대조에서 92바이트 MDPVersion 객체의 차이는 BWC 한 비트였다. 기본 속성, 화면 0, 1920×1080 90도 회전에서 `configureNonSplit → setBwc → configRotator → MdssRot::setFlags` 뒤 플래그가 삼성 0x100000, INT44 0x100400이었다. features의 bwc만 바꾸면 결과가 역전됐다. 폭 2050 또는 모의 debug.disable.bwc=1에서는 추가 비트가 없었다.
+- 실제 하드웨어 리비전과 sysfs 값, 회전 제출 및 화면 출력은 미검증이다. 표준 라이브러리·속성 조회·회전 객체 공급을 모의했다. 기능 오작동이 입증되지 않아 커널·DT와 모호한 OVERLAY_PREPARE 처리는 그대로 유지했다. 작업방 `e470s-mdss-contract.Uw2ab1gf/E470S-INT44-R5-MDSS-evidence.zip`의 `bash replay.sh`로 두 결과 JSON을 재현했다. ZIP SHA-256은 `6060d48495d21137ecdf2043bff6aa011608392e2da643fb62ebd11e3ae17e92`다.
+- 다음은 BWC를 요청한 회전 버퍼에서 R5가 계산하는 출력 크기와 INT44가 요구하는 메모리 배치의 일치 여부다.
+
 ## 41 · R5 회전 버퍼 준비 실패 시 펜스 완료
 
 - 수정 `ea267d709c5` · 직전 통합 기준 `91a4a7a4096`. R5 hwc_sync의 회전 반복문은 별도 fb0 fd로 24바이트 BUFFER_SYNC(0x40186da2)를 보낸다. SET에서 발급된 세션 ID가 +8 위치에 있고 acquire 펜스 수와 flags는 0이었다.
