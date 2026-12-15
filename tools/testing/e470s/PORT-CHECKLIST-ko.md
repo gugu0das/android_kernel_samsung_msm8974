@@ -2,6 +2,76 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT47 후속 · 2026-12-16 02:47 KST · RPM이 클러스터 절전 요청을 거절할 때
+
+새 INT47 실기기 로그는 없었다. 통합 기준 `9af3f77adb7`에서 절전 요청이
+거절된 뒤 **L2는 복구되지만 클러스터 종료 통지와 실패 기록이 빠지는 문제**를
+ARM에서 재현했다. 배포 INT47과 삼성 3.4의 r00/r03 × 두 칩 DT를 확인했다.
+INT47의 `qcom,notify-rpm`은 `last-core-only`인 L2 PC에만 있어 이 시험은
+CPU0만 온라인으로 뒀다. 앞 회차 CPU2 합류 시험 84건은 반복하지 않았다.
+
+### 어느 단계에서 달라졌나
+
+- 삼성 3.4 `5cc10ab0`의 `arch/arm/mach-msm/rpm-smd.c`는 먼저 요청을
+  비우고 수신 인터럽트 마스킹 결과를 반환한다. 마스킹을 거절하면
+  `lpm_levels.c`는 진입 인덱스를 기록하지 않고 L2 기본값을 복원한다.
+  이 경로에는 3.10의 클러스터 PM 통지나 실패 통계가 없다.
+- 3.10 `drivers/soc/qcom/rpm-smd.c`는 마스킹 후 요청을 비운다.
+  마스킹 실패(`-ENODEV`) 때는 해제 0회, 요청 처리 실패(`-EAGAIN`) 때는
+  RPM 함수 내부에서 해제 1회였다. 두 경우 모두 MPM 진입과
+  `msm_rpm_exit_sleep()` 호출은 0회였다. RPM 코드는 그대로 뒀다.
+- 수정 전 `cluster_configure()`는 실패하면 L2를 복원해도 `last_level`을
+  기본값으로 남긴다. `cluster_unprepare()`는 투표를 회수한 뒤 종료 통지와
+  통계를 건너뛴다. `fb89f72fdcd`는 실패 시 통계를 닫고 기본 모드를 복구한
+  다음 준비를 마친 항목에만 종료를 통지한다. PM 수신자가 거절하면 RPM에
+  요청하지 않는다. 로컬 CPU가 기본 L2로 진행하는 기존 경로는 유지했다.
+- 클러스터 PM 수신자 3개 중 두 번째가 거절해도 세 곳 모두에 취소가 갔다.
+  `kernel/notifier.c`는 전달된 호출 수를 증가시킨다. `kernel/cpu_pm.c`의
+  `cpu_cluster_pm_enter()`에서 이 값을 0으로 초기화해, 거절 이전에
+  준비한 수신자만 취소하도록 했다. 클러스터 공통 코드에 적용되는 변경이다.
+
+### ARM 격리 회귀
+
+한 묶음은 같은 상태에서 정상 진입 → 같은 오류 두 번 → 정상 재시도다.
+3.10은 `lpm_cpuidle_enter()`부터, 3.4는 선택 후 `lpm_enter_low_power()`부터
+실행했다. 3.10은 SMD 마스킹·요청 처리 실패, L2 설정 실패, PM 통지 거절을
+비교했다. 아래 수는 각 빌드에서 실행한 진입 횟수다.
+
+| ARM 대상 | 횟수 | 결과 |
+|---|---:|---|
+| 삼성 3.4 | 4 | 마스킹 거절 후 L2 복귀와 재시도 정상 |
+| INT47 `5385c15febf`, 통합 수정 전 `0c4acb3b586`, CAF `6478e734f27` | 각 16 | RPM 거절 두 번을 포함한 4회 중 종료 집계 2회, 실패 0회. PM 거절 후에도 RPM 진입 |
+| 드라이버만 수정한 `fb89f72fdcd` | 16 | 종료 4회, 성공 2회, 실패 2회. PM 취소 대상 초과는 남음 |
+| 두 수정 적용 `3804328a1bb` | 24 | 모든 묶음에서 성공 2회, 실패 2회. 수신자 1·2·3번 각각 거절 시 취소 대상 0·1·2개 |
+
+통합 수정 전 커널은 `9af3f77adb7`과 시험·문서만 다르다. CAF 비교 빌드의
+LPM, RPM, CPU PM, notifier 및 클러스터 통계 소스는 CAFans `251c5495f838`과
+일치했다. 실제 ARM 코드에서 PM 통지, RPM 진입·복귀, 클러스터 통계,
+타이머 요청과 투표·잠금 정리를 확인했다. SMD 마스킹, 요청 처리 오류,
+SPM·MPM, 수신자, 시간과 CPU 전원 함수의 성공 반환은 모의 입력이다.
+실제 RPM 응답과 IRQ 전달, CPU2 재개, 전원 종료 원인은 확인하지 못했다.
+
+두 수정이 포함된 ARM 커널과 모듈 17개를 빌드했다. 최종 설정과 모듈 목록,
+심볼 버전은 INT47과 일치했다. r00/r03 DTB는 배포 INT47의 QCDT 네 항목과
+패딩을 제외하고 각각 일치했다. 휴대폰용 부트 이미지는 만들지 않았다.
+
+GCC 4.8의 비압축 ARM Image, 해당 System.map과 Unicorn 2.1.4로 재현한다.
+이전 빌드 프로필은 당시 관측값을 확인한다. 수정 전 통합본은 기본 검사를
+마스킹 실패에서, 드라이버 단독 수정본은 취소 대상 검사에서 통과하지 못했다.
+
+```sh
+f=tools/testing/e470s/check_rpm_reject.py
+python3 -B "$f" samsung34/Image samsung34/System.map --profile samsung34
+python3 -B "$f" int47/Image int47/System.map --profile int47
+python3 -B "$f" before/Image before/System.map --profile before
+python3 -B "$f" caf/Image caf/System.map --profile caf
+python3 -B "$f" driver/Image driver/System.map --profile driver-only
+python3 -B "$f" fixed/Image fixed/System.map
+```
+
+다음은 개별 코어의 `cpu_pm_enter()`가 거절될 때 `cpu_prepare()` 이후
+타이머와 통지 정리가 짝을 이루는지 확인한다.
+
 ## INT47 후속 · 2026-12-16 01:47 KST · CPU2가 마지막으로 합류할 때
 
 새 INT47 실기기 로그는 없었다. 통합 기준 `0c4acb3b586`에서 CPU2의
