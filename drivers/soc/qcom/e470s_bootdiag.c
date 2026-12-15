@@ -2,6 +2,7 @@
 /* Bounded boot milestones in the Samsung sec_log ABI used by E470S recovery. */
 #include <linux/e470s_bootdiag.h>
 #include <linux/fs.h>
+#include <linux/crc32.h>
 #include <linux/sched.h>
 #include <linux/ptrace.h>
 #include <linux/uaccess.h>
@@ -91,6 +92,41 @@ void __init e470s_diag_reserve(void)
 	claimed = true;
 }
 
+#ifdef CONFIG_SMP
+/*
+ * One frame for the first traced exec. Publish an aligned pair of words
+ * per event in the existing ring. No printk, allocation or additional
+ * locks from runqueue, context switch or IPI paths.
+ */
+static bool slot_used;
+static int slot_live;
+static u32 slot_start, slot_at, slot_crc;
+static unsigned long slot_claims;
+static atomic_t slot_writers = ATOMIC_INIT(0);
+static int slot_pick;
+int e470s_sampling;
+int e470s_rx_cpu; /* target + 1, valid only after a TX decision */
+
+void e470s_slot_end(void)
+{
+	ACCESS_ONCE(slot_live) = 0;
+	ACCESS_ONCE(e470s_sampling) = 0;
+	ACCESS_ONCE(e470s_rx_cpu) = 0;
+}
+
+/* Called under ring_lock. Close admission before testing outstanding
+ * writers. A colliding append may fail, but must never wait for a CPU.
+ * No frame or coordinates are ever reused within this boot. */
+static bool slot_allows_append(u32 end)
+{
+	if (likely(!slot_used || end - slot_start <= RING_SIZE))
+		return true;
+	e470s_slot_end();
+	smp_mb();
+	return atomic_read(&slot_writers) == 0;
+}
+#endif
+
 /* The position is committed only after the complete line is in uncached RAM.
  * Leave magic, pre-existing text and the adjacent sec_dbg allocation alone. */
 static bool append_locked(const char *line, unsigned int len)
@@ -100,6 +136,10 @@ static bool append_locked(const char *line, unsigned int len)
 
 	if (pos > U32_MAX - len)
 		return false;
+#ifdef CONFIG_SMP
+	if (!slot_allows_append(pos + len))
+		return false;
+#endif
 	for (i = 0; i < len; i++)
 		writeb_relaxed(line[i], ring + DATA_OFFSET + ((pos + i) &
 					(RING_SIZE - 1)));
@@ -108,6 +148,104 @@ static bool append_locked(const char *line, unsigned int len)
 	mb();
 	return true;
 }
+
+#ifdef CONFIG_SMP
+void e470s_slot_arm(unsigned int src, unsigned int dst)
+{
+	unsigned long flags;
+	unsigned long long tick;
+	char line[208];
+	u32 pos, crc, len, start, at;
+
+	if (!ring || !test_bit(E470S_BEGIN, &seen[0]) || src >= 4 || dst >= 4)
+		return;
+	tick = sched_clock();
+	if (!tick || !raw_spin_trylock_irqsave(&ring_lock, flags))
+		return;
+	if (slot_used || readl_relaxed(ring) != LOG_MAGIC)
+		goto out;
+	pos = readl_relaxed(ring + 4);
+	if (pos < session_start || pos > U32_MAX - sizeof(line))
+		goto out;
+	len = scnprintf(line, sizeof(line),
+		"\nS44ID %08x %016llx %08x\n", session_start, tick, pos);
+	start = len;
+	len += scnprintf(line + len, sizeof(line) - len,
+		"S44V1 %08x %016llx %08x s%u d%u pid1 ",
+		session_start, tick, pos, src, dst);
+	crc = crc32_le(~0U, (u8 *)line + start, len - start) ^ ~0U;
+	len += scnprintf(line + len, sizeof(line) - len, "%08x ", crc);
+	while ((pos + len) & 3)
+		line[len++] = ' ';
+	at = pos + len;
+	BUILD_BUG_ON(E44_COUNT * 8 > sizeof(line) - 128);
+	memset(line + len, '.', E44_COUNT * 8);
+	len += E44_COUNT * 8;
+	line[len++] = '\n';
+	if (!append_locked(line, len))
+		goto out;
+	slot_start = pos;
+	slot_at = at;
+	slot_crc = crc;
+	slot_used = true;
+	smp_wmb();
+	ACCESS_ONCE(slot_live) = 1;
+out:
+	raw_spin_unlock_irqrestore(&ring_lock, flags);
+}
+
+/* Each cell is single-assignment. An incomplete pair contains a dot
+ * or fails the per-session, per-index token check in the reader. */
+void e470s_slot_stamp(unsigned int index, char what, unsigned int cpu)
+{
+	static const char hex[] = "0123456789abcdef";
+	u32 at, crc;
+	u8 __iomem *a, *b;
+	u8 key[3];
+	union { char ch[8]; u32 w[2]; } v;
+	int i;
+
+	if (index >= E44_COUNT || cpu >= 4 || !ACCESS_ONCE(slot_live))
+		return;
+	atomic_inc(&slot_writers);
+	smp_mb();
+	if (!ACCESS_ONCE(slot_live))
+		goto out;
+	smp_rmb();
+	if (index == E44_RUN && ACCESS_ONCE(slot_pick) != cpu + 1)
+		goto out;
+	if (test_and_set_bit(index, &slot_claims))
+		goto out;
+	at = slot_at + index * 8;
+	a = ring + DATA_OFFSET + (at & (RING_SIZE - 1));
+	b = ring + DATA_OFFSET + ((at + 4) & (RING_SIZE - 1));
+	if (readl_relaxed(ring) != LOG_MAGIC ||
+	    readl_relaxed(a) != 0x2e2e2e2e ||
+	    readl_relaxed(b) != 0x2e2e2e2e)
+		goto out;
+	key[0] = index;
+	key[1] = v.ch[0] = what;
+	key[2] = v.ch[1] = '0' + cpu;
+	crc = crc32_le(~slot_crc, key, sizeof(key)) ^ ~0U;
+	for (i = 7; i >= 2; i--, crc >>= 4)
+		v.ch[i] = hex[crc & 15];
+	writel_relaxed(v.w[0], a);
+	wmb();
+	writel_relaxed(v.w[1], b);
+	mb();
+	if (index == E44_PICK)
+		ACCESS_ONCE(slot_pick) = cpu + 1;
+	if (index == E44_RUN)
+		ACCESS_ONCE(e470s_sampling) = 0;
+	if (index == E44_QUEUE && ACCESS_ONCE(slot_live))
+		ACCESS_ONCE(e470s_sampling) = 1;
+	if (index == E44_REQ && what == 'T' && ACCESS_ONCE(slot_live))
+		ACCESS_ONCE(e470s_rx_cpu) = cpu + 1;
+out:
+	smp_mb();
+	atomic_dec(&slot_writers);
+}
+#endif
 
 /* Init thread and bounded S1 receive-side milestones, including IRQ.
  * Drop a sample on contention. Never wait for a failed CPU or log from

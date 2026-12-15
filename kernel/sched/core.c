@@ -567,25 +567,45 @@ static inline void init_hrtick(void)
  * the target CPU.
  */
 #ifdef CONFIG_SMP
+#ifdef CONFIG_E470S_BOOTDIAG
+/* The paired runqueue locks serialize requests for this exact current
+ * task during the traced check_preempt_curr. No task pointer escapes it. */
+static struct task_struct *exec_resched_target;
+static inline void exec_resched_mark(struct task_struct *p, char why)
+{
+	if (unlikely(ACCESS_ONCE(exec_resched_target) == p))
+		e470s_slot_stamp(E44_REQ, why, task_cpu(p));
+}
+#else
+static inline void exec_resched_mark(struct task_struct *p, char why) {}
+#endif
 void resched_task(struct task_struct *p)
 {
 	int cpu;
 
 	assert_raw_spin_locked(&task_rq(p)->lock);
 
-	if (test_tsk_need_resched(p))
+	if (test_tsk_need_resched(p)) {
+		exec_resched_mark(p, 'D');
 		return;
+	}
 
 	set_tsk_need_resched(p);
 
 	cpu = task_cpu(p);
-	if (cpu == smp_processor_id())
+	if (cpu == smp_processor_id()) {
+		exec_resched_mark(p, 'L');
 		return;
+	}
 
 	/* NEED_RESCHED must be visible before we test polling */
 	smp_mb();
-	if (!tsk_is_polling(p))
+	if (!tsk_is_polling(p)) {
+		exec_resched_mark(p, 'T');
 		smp_send_reschedule(cpu);
+	} else {
+		exec_resched_mark(p, 'P');
+	}
 }
 
 void resched_cpu(int cpu)
@@ -2742,6 +2762,10 @@ void set_task_cpu(struct task_struct *p, unsigned int new_cpu)
 	}
 
 	__set_task_cpu(p, new_cpu);
+#ifdef CONFIG_E470S_BOOTDIAG
+	if (unlikely(ACCESS_ONCE(e470s_sampling)) && is_global_init(p))
+		e470s_slot_stamp(E44_MOVE, 'M', new_cpu);
+#endif
 }
 
 struct migration_arg {
@@ -2773,6 +2797,10 @@ static bool exec_switch_pending;
 static noinline void e470s_exec_switched(void)
 {
 	if (!is_global_init(current))
+		return;
+	if (ACCESS_ONCE(e470s_sampling))
+		e470s_slot_stamp(E44_RUN, 'R', raw_smp_processor_id());
+	if (!ACCESS_ONCE(exec_switch_pending))
 		return;
 	ACCESS_ONCE(exec_switch_pending) = false;
 	e470s_exec_step("S8_SWITCH", raw_smp_processor_id());
@@ -4521,12 +4549,18 @@ void sched_exec(void)
 			e470s_exec_step("S6_STOP_IN", dest_cpu);
 #ifdef CONFIG_E470S_BOOTDIAG
 		if (trace_exec)
+			e470s_slot_arm(src_cpu, dest_cpu);
+		if (trace_exec)
 			ACCESS_ONCE(exec_switch_pending) = true;
 #endif
 		rc = stop_one_cpu(task_cpu(p), migration_cpu_stop, &arg);
 #ifdef CONFIG_E470S_BOOTDIAG
 		if (trace_exec)
 			ACCESS_ONCE(exec_switch_pending) = false;
+		if (trace_exec) {
+			e470s_slot_stamp(E44_WAIT, 'W', raw_smp_processor_id());
+			e470s_slot_end();
+		}
 #endif
 		if (trace_exec)
 			e470s_exec_step("S6_STOP_RET", rc);
@@ -4898,6 +4932,10 @@ need_resched:
 	if (likely(prev != next)) {
 		rq->nr_switches++;
 		rq->curr = next;
+#if defined(CONFIG_E470S_BOOTDIAG) && defined(CONFIG_SMP)
+		if (unlikely(ACCESS_ONCE(e470s_sampling)) && is_global_init(next))
+			e470s_slot_stamp(E44_PICK, 'S', raw_smp_processor_id());
+#endif
 		++*switch_count;
 
 #ifdef CONFIG_ARCH_WANTS_CTXSW_LOGGING
@@ -4906,7 +4944,8 @@ need_resched:
 #endif
 		context_switch(rq, prev, next); /* unlocks the rq */
 #if defined(CONFIG_E470S_BOOTDIAG) && defined(CONFIG_SMP)
-		if (unlikely(ACCESS_ONCE(exec_switch_pending)))
+		if (unlikely(ACCESS_ONCE(exec_switch_pending) ||
+			     ACCESS_ONCE(e470s_sampling)))
 			e470s_exec_switched();
 #endif
 		/*
@@ -7000,14 +7039,20 @@ EXPORT_SYMBOL_GPL(set_cpus_allowed_ptr);
  *
  * Returns non-zero if task was successfully migrated.
  */
-static int __migrate_task(struct task_struct *p, int src_cpu, int dest_cpu)
+static int __migrate_task(struct task_struct *p, int src_cpu, int dest_cpu,
+			  bool trace)
 {
 	struct rq *rq_dest, *rq_src;
 	bool moved = false;
 	int ret = 0;
 
-	if (unlikely(!cpu_active(dest_cpu)))
+	if (unlikely(!cpu_active(dest_cpu))) {
+#ifdef CONFIG_E470S_BOOTDIAG
+		if (trace)
+			e470s_slot_stamp(E44_QUEUE, 'I', task_cpu(p));
+#endif
 		return ret;
+	}
 
 	rq_src = cpu_rq(src_cpu);
 	rq_dest = cpu_rq(dest_cpu);
@@ -7015,11 +7060,21 @@ static int __migrate_task(struct task_struct *p, int src_cpu, int dest_cpu)
 	raw_spin_lock(&p->pi_lock);
 	double_rq_lock(rq_src, rq_dest);
 	/* Already moved. */
-	if (task_cpu(p) != src_cpu)
+	if (task_cpu(p) != src_cpu) {
+#ifdef CONFIG_E470S_BOOTDIAG
+		if (trace)
+			e470s_slot_stamp(E44_QUEUE, 'A', task_cpu(p));
+#endif
 		goto done;
+	}
 	/* Affinity changed (again). */
-	if (!cpumask_test_cpu(dest_cpu, tsk_cpus_allowed(p)))
+	if (!cpumask_test_cpu(dest_cpu, tsk_cpus_allowed(p))) {
+#ifdef CONFIG_E470S_BOOTDIAG
+		if (trace)
+			e470s_slot_stamp(E44_QUEUE, 'F', task_cpu(p));
+#endif
 		goto fail;
+	}
 
 	/*
 	 * If we're not on a rq, the next wake-up will ensure we're
@@ -7029,8 +7084,29 @@ static int __migrate_task(struct task_struct *p, int src_cpu, int dest_cpu)
 		dequeue_task(rq_src, p, 0);
 		set_task_cpu(p, dest_cpu);
 		enqueue_task(rq_dest, p, 0);
+#ifdef CONFIG_E470S_BOOTDIAG
+		if (trace) {
+			e470s_slot_stamp(E44_QUEUE, 'E', dest_cpu);
+			ACCESS_ONCE(exec_resched_target) = rq_dest->curr;
+		}
+#endif
 		check_preempt_curr(rq_dest, p, 0);
+#ifdef CONFIG_E470S_BOOTDIAG
+		if (trace) {
+			ACCESS_ONCE(exec_resched_target) = NULL;
+			/* First decision wins. A scheduling class may also
+			 * observe an existing request and never call resched_task. */
+			e470s_slot_stamp(E44_REQ,
+				test_tsk_need_resched(rq_dest->curr) ? 'D' : 'N',
+				dest_cpu);
+		}
+#endif
 		moved = true;
+	} else {
+#ifdef CONFIG_E470S_BOOTDIAG
+		if (trace)
+			e470s_slot_stamp(E44_QUEUE, 'O', task_cpu(p));
+#endif
 	}
 done:
 	ret = 1;
@@ -7061,13 +7137,20 @@ fail:
 static int migration_cpu_stop(void *data)
 {
 	struct migration_arg *arg = data;
+	bool trace = false;
+
+#ifdef CONFIG_E470S_BOOTDIAG
+	trace = arg->trace_exec;
+	if (trace)
+		e470s_slot_stamp(E44_WORK, 'C', raw_smp_processor_id());
+#endif
 
 	/*
 	 * The original target cpu might have gone down and we might
 	 * be on another cpu but it doesn't matter.
 	 */
 	local_irq_disable();
-	__migrate_task(arg->task, raw_smp_processor_id(), arg->dest_cpu);
+	__migrate_task(arg->task, raw_smp_processor_id(), arg->dest_cpu, trace);
 	local_irq_enable();
 #ifdef CONFIG_E470S_BOOTDIAG
 	/* No rq or pi lock held. The observed CPU can differ from the pick.
@@ -7151,7 +7234,7 @@ static void migrate_tasks(unsigned int dead_cpu)
 		dest_cpu = select_fallback_rq(dead_cpu, next);
 		raw_spin_unlock(&rq->lock);
 
-		__migrate_task(next, dead_cpu, dest_cpu);
+		__migrate_task(next, dead_cpu, dest_cpu, false);
 
 		raw_spin_lock(&rq->lock);
 	}
