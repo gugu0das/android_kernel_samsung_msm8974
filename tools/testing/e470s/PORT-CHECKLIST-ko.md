@@ -2,6 +2,96 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT47 후속 · 2026-12-16 00:47 KST · CPU2 Power Collapse 취소와 복귀
+
+새 INT47 실기기 로그는 없었다. [앞선 취소 검사](INT47-IDLE-ko.md)는
+전원 관리 함수를 호출하기 전의 재스케줄 요청을 다뤘다. 이번에는 호출한 뒤
+전원 관리 함수가 실패를 반환한 경우를 확인했다. 직전 76건은 반복하지 않았다.
+
+### 재현과 수정
+
+- `drivers/power/qcom/msm-pm.c`의 `msm_pm_collapse()`에서 펌웨어 호출이
+  그대로 돌아오면 0을 반환한다. `arch/arm/kernel/sleep.S`의
+  `cpu_suspend_abort`가 0을 1로 바꾸므로 `!cpu_suspend(...)`는 거짓이다.
+  정상 복귀는 `cpu_resume_after_mmu`를 거쳐 0을 반환한다.
+- 기존 `lpm_cpuidle_enter()`는 실패도 선택한 상태 번호로 반환했다.
+  `lpm_stats_cpu_exit()`는 실패를 기록하지만 `cpuidle_enter_state()`는
+  성공 횟수·시간을 더하고 `menu_reflect()`는 갱신을 요청했다.
+  동일한 결과가 배포 INT47, 통합 기준 `e141f2a2335`, CAF 대조군에서 나왔다.
+- 복원을 모두 마친 뒤 PM 실패에만 `-EINTR`를 반환하도록 바꿨다.
+  공통 통계의 마지막 체류 시간은 0이 되고 성공 횟수·누적 시간과 menu 이력은
+  늘지 않는다. 바깥 `cpuidle_idle_call()`은 계속 0을 반환한다.
+  정상 복귀와 이전 재스케줄 취소 처리는 유지했다. 공통 Qualcomm 드라이버의
+  변경으로 이 경로를 사용하는 다른 보드에도 적용된다. 절전 선택 기준과
+  하드웨어 제어 순서는 유지했다.
+
+### ARM 시험과 범위
+
+`check_pc_balance.py`는 3.10의 `cpuidle_idle_call()`에서 시작한다.
+온라인 CPU 4개, CPU2가 마지막 코어가 아닌 조건에서 다른 코어의 투표가
+없거나 CPU1의 투표가 남은 경우를 각각 구성했다. 모의 QoS 2000 µs와
+예상 유휴 900/5000 µs로 실제 LPM 선택기가 `standalone_pc`와 `pc`를
+선택했다. r00/r03 × 두 칩의 CPU 모드 순서와 클러스터 최소 인덱스
+2·2·3이 동일했다. `lpm-levels-of.c`는 자식 순서와 모드 이름으로 파싱한다.
+
+각 조건에서 펌웨어 호출 복귀로 취소 → 정상 재시도 → 매핑 준비가 없는
+합성 오류(`idmap_pgd` 없음) → 타이머 이벤트가 대기 중인 조기 정상 복귀를
+한 VM에서 실행했다. 같은 조건당 PM은 성공 2회·실패 2회를 기록했다.
+공통 통계는 수정 전 4회·663 µs에서 수정 후 2회·603 µs가 됐다.
+시간은 시험 시계 입력이다. 수정 전 커널을 수정 후 기준으로 검사하면
+첫 취소에서 실패하는 것도 확인했다.
+
+| 대조군 | 전환 수 | 확인 결과 |
+|---|---:|---|
+| 배포 INT47 `5385c15febf` | 16 | 실패 8건을 공통 통계에서 성공으로 집계 |
+| 통합 수정 전 `e141f2a2335` | 16 | 동일한 8건 재현 |
+| CAF `6478e734f27` msm8974-perf | 16 | 동일한 8건 재현 |
+| 수정 후 jactivelteskt | 16 | 실패 8건 제외, 정상·조기 복귀 8건 유지 |
+| 삼성 3.4 `5cc10ab0` | 6 | 두 모드에 취소·정상·조기 복귀를 입력해 정리 순서 비교 |
+
+[CAF 원본](https://github.com/CAFans/android_kernel_lge_msm8974/commit/251c5495f8380c0d8d6c21282a83cb394fcbc41f)과
+CAF 비교 빌드의 cpuidle 코어·menu·LPM 드라이버와 파서, msm-pm·lpm-stats,
+ARM sleep.S·suspend.c, CPU PM·GIC, clockevents·tick-broadcast 소스는 동일했다.
+CAF 설정에서는 JTAG 저장·복원 호출이 빠진다. 삼성 3.4는
+`arch/arm/mach-msm/pm-data.c`의 CPU2 기본 설정에서 두 모드가 꺼져 있어
+`cpuidle_enter_state()`에 단일 선택지를 공급했다. 이 비교로 3.4의 실제
+부팅 중 선택 모드를 추정하지 않았다.
+
+- 전체 PC에서 CPU→L2 클럭 해제, L2→CPU 복구를 확인했다. 단독 PC는 두
+  클럭을 건드리지 않았다. SPM 설정·복구, 부트 벡터와 CPU PM 통지가 짝을
+  이뤘고, 3.10에서 CPU2의 클러스터 투표만 지워졌다. 삼성 3.4는 클럭
+  해제 안쪽에서 CPU PM을 호출하며 복귀 뒤 `cpu_count`가 원래 값으로 돌아왔다.
+- 3.10에서 방송 타이머 마스크와 로컬 타이머의 shutdown→oneshot,
+  조기 복귀 시 pending 해제, 다른 코어 비트 보존을 검사했다. 3.4는
+  방송 타이머 진입·종료 통지까지 비교했다. 두 커널 모두 정리 중 IRQ가
+  마스킹됐고 반환 시 허용됐다.
+- 두 배포본의 DT 모두 `qcom,msm-qgic2`다. 삼성 3.4의 `arch/arm/common/gic.c`는
+  기본 GIC의 CPU PM 알림을 등록한다. 3.10과 CAF의 `drivers/irqchip/irq-gic.c`는
+  이 compatible에서 `skip_cluster_collapse_activites`를 설정해 해당 등록을 생략한다.
+  시험은 빈 CPU PM 알림 체인에서 수행했다. 펌웨어·잠금 인계, MMU 복원,
+  클럭·SPM·타이머 장치 콜백을 모의했다. 실물 GIC의 상태 보존과 IRQ 수신,
+  전원 차단 여부, PID 1 진행 및 리셋 원인은 미확인이다.
+
+### 재현
+
+ARM GCC 4.8 비압축 Image와 동일 빌드의 System.map, Unicorn 2.1.4를 사용한다.
+
+```sh
+f=tools/testing/e470s/check_pc_balance.py
+python3 -B "$f" before/Image before/System.map --profile before
+python3 -B "$f" caf/Image caf/System.map --profile caf
+python3 -B "$f" samsung34/Image samsung34/System.map --profile samsung34
+python3 -B "$f" fixed/Image fixed/System.map
+```
+
+수정 후 ARM vmlinux와 모듈 17개가 빌드됐다. 설정·모듈 목록·Module.symvers는
+수정 전과 동일하고 두 DTB는 배포 INT47의 QCDT 네 항목과 일치했다.
+비압축 커널 SHA-256은 `c20d5f28833923c1e9aef2081f1a2da90ef75bd46bf6f174a041258e7dec7711`이다.
+새 휴대폰 이미지는 만들지 않았다.
+
+다음 확인 한 가지는 CPU2가 마지막 동기화 코어일 때 PC 취소 후
+클러스터 전원 투표가 한 번만 해제되는지 확인하는 것이다.
+
 ## INT47 후속 · 2026-12-15 23:47 KST · CPU2의 마지막 절전 검사 이후
 
 새 INT47 실기기 로그는 없었다. [앞선 통계 점검](INT47-IDLE-ko.md)의 32건과
