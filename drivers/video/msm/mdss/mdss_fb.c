@@ -23,6 +23,7 @@
 #include <linux/device.h>
 #include <linux/dma-mapping.h>
 #include <linux/dma-buf.h>
+#include <linux/e470s_bootdiag.h>
 #include <linux/fb.h>
 #include <linux/init.h>
 #include <linux/ioport.h>
@@ -2821,6 +2822,17 @@ static int __mdss_fb_sync_buf_done_callback(struct notifier_block *p,
 			sync_pt_data->temp_fen_cnt = 0;
 			ret = mdss_fb_wait_for_fences(sync_pt_data,
 				sync_pt_data->temp_fen, fence_cnt);
+#ifdef CONFIG_E470S_BOOTDIAG
+			/* This result belongs to fb0, not necessarily to a
+			 * rotator. Keep both error and timeout semantics.
+			 */
+			if (!mfd->index && (ret == -ENOENT || ret == -ETIME)) {
+				static unsigned long reported;
+
+				if (!test_and_set_bit(ret == -ETIME, &reported))
+					e470s_diag_step("G46_FB_WAIT", ret);
+			}
+#endif
 		}
 		if (mfd->idle_time && !mod_delayed_work(system_wq,
 					&mfd->idle_notify_work,

@@ -14,6 +14,7 @@
 #define pr_fmt(fmt)	"%s: " fmt, __func__
 
 #include <linux/errno.h>
+#include <linux/e470s_bootdiag.h>
 #include <linux/list.h>
 #include <linux/mutex.h>
 #include <linux/types.h>
@@ -982,11 +983,29 @@ static int mdss_mdp_rotator_finish(struct mdss_mdp_rotator_session *rot)
 int mdss_mdp_rotator_release(struct mdss_mdp_rotator_session *rot)
 {
 	int rc;
+#ifdef CONFIG_E470S_BOOTDIAG
+	static unsigned long reported;
+	struct msm_sync_pt_data *sync;
+	bool pending;
+#endif
 
 	rc = mdss_mdp_rotator_finish(rot);
+#ifdef CONFIG_E470S_BOOTDIAG
+	/* Snapshot after the existing worker flush. No fence is signalled
+	 * here. A pending request alone cannot identify a HAL failure.
+	 */
+	sync = rot->rot_sync_pt_data;
+	pending = rot->legacy_rotator && sync &&
+		  ACCESS_ONCE(sync->legacy_release_pending) &&
+		  !atomic_read(&sync->commit_cnt);
+#endif
 	mdss_mdp_data_free(&rot->src_buf);
 	mdss_mdp_data_free(&rot->dst_buf);
 	mdss_mdp_rotator_session_free(rot);
+#ifdef CONFIG_E470S_BOOTDIAG
+	if (pending && !test_and_set_bit(0, &reported))
+		e470s_diag_step("G46_ROT_CLOSE", rc);
+#endif
 
 	return rc;
 }
