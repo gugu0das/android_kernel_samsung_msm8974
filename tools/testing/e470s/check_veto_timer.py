@@ -33,6 +33,7 @@ CASES = ('pending', 'past', 'equal', 'future', 'none')
 class Deadlines:
     def __init__(self, case, fault=None):
         self.case, self.fault = case, fault
+        self.pause_for_send = case == 'pending'
         self.hits = []
 
     def deadline(self, dev):
@@ -98,12 +99,13 @@ class Deadlines:
         u.reg_write(UC_ARM_REG_R0, 0)
         u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
 
-    def call(self, addr, cpu, arg):
+    def call(self, addr, cpu, arg, stack=None):
         # Interrupts run on isolated stacks, sharing the actual masks and
         # clock devices. Keep the interrupted CPU2 register frame intact.
         u = self.u
         saved = u.context_save()
-        stack = D + (0x4000 if cpu == 0 else 0x6000)
+        if stack is None:
+            stack = D + (0x4000 if cpu == 0 else 0x6000)
         self.wr(stack + 4, 1)
         self.wr(stack + 20, cpu)
         u.reg_write(UC_ARM_REG_CPSR, 0xd3)
@@ -131,13 +133,18 @@ class Deadlines:
             self.now += (self.due - self.now) // 2
         elif self.case != 'none':
             self.now = self.due + int(self.case == 'past')
-        if self.case == 'pending':
+        if self.pause_for_send:
             self.u.emu_stop()
 
     def broadcast(self):
         assert self.deadline(BC_EVT) <= self.now
         self.call(self.rd(BC_EVT), 0, BC_EVT)
         assert self.deadline(BC_EVT) == self.peer_due
+
+    def interleave(self):
+        self.broadcast()
+        assert self.tx == 1 and self.rd(self.pending) == 2
+        assert self.masks() == (self.other | 4, 4, 0)
 
     def check_restored(self):
         # Also checked after each successful retry, including the last.
@@ -161,12 +168,10 @@ class Deadlines:
         u.emu_start(start, END, count=20000)
         assert self.refused
         deferred = self.case == 'pending'
-        if deferred:
+        if self.pause_for_send:
             resume = u.reg_read(UC_ARM_REG_PC)
             assert resume != END
-            self.broadcast()
-            assert self.tx == 1 and self.rd(self.pending) == 2
-            assert self.masks() == (self.other | 4, 4, 0)
+            self.interleave()
             u.emu_start(resume, END, count=20000)
         assert u.reg_read(UC_ARM_REG_PC) == END and not self.rx
         force = self.case in ('past', 'equal')
@@ -191,6 +196,13 @@ class Deadlines:
                 else:
                     self.call(self.rd(dev), 2, dev)
         assert self.tx == int(force or deferred)
+        self.deliver(local)
+        bc = [self.due] if self.due != MAX else []
+        assert self.programs[BC_EVT] == bc + ([self.peer_due] if self.other and bc else [])
+        self.hits.append(self.rx.count('callback'))
+        return self.now
+
+    def deliver(self, local):
         assert self.rd(self.pending) == self.tx * 2
         for _ in range(0 if self.fault == 'drop' else self.tx):
             self.wr(IFACE + 12, 1)
@@ -201,19 +213,20 @@ class Deadlines:
         want = ['EOI', 'handle_IPI', 'irq_enter', 'tick_receive_broadcast',
                 'callback', 'irq_exit'] if self.tx else (['callback'] if local else [])
         assert self.rx == want, self.rx
-        bc = [self.due] if self.due != MAX else []
-        assert self.programs[BC_EVT] == bc + ([self.peer_due] if self.other and bc else [])
-        self.hits.append(self.rx.count('callback'))
-        return self.now
 
 
-def run(raw, symbols):
+def checked_symbols(raw, symbols):
     if digest(raw) != RAW or digest(symbols) != MAP:
         raise ValueError('expected the pinned post-INT50 ARM kernel and map')
     pins = json.loads(Path(__file__).with_name('vboard_int50.json').read_text())
     assert digest(zlib.decompress(raw.split(b'IKCFG_ST', 1)[1], 31)) == pins['config']
     s = extract(raw)
     print('ARM', digest(raw))
+    return s
+
+
+def run(raw, symbols):
+    s = checked_symbols(raw, symbols)
 
     def check(timer, mode, peer):
         rows = exercise(raw, s, 'fixed', mode, peer, veto_probe=True,
