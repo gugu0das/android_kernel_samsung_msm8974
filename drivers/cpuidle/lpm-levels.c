@@ -14,6 +14,7 @@
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
+#include <linux/e470s_bootdiag.h>
 #include <linux/slab.h>
 #include <linux/platform_device.h>
 #include <linux/mutex.h>
@@ -716,6 +717,11 @@ static int lpm_cpuidle_enter(struct cpuidle_device *dev,
 	trace_cpu_idle_enter(idx);
 	lpm_stats_cpu_enter(idx);
 	success = msm_cpu_pm_enter_sleep(cluster->cpu->levels[idx].mode, true);
+#if defined(CONFIG_E470S_BOOTDIAG) && defined(CONFIG_SMP)
+	/* First observed return during the window. May predate SGI receipt. */
+	if (unlikely(ACCESS_ONCE(e470s_rx_cpu) == dev->cpu + 1))
+		e470s_slot_stamp(E49_BACK, success ? 'Y' : 'N', dev->cpu);
+#endif
 	lpm_stats_cpu_exit(idx, success);
 	trace_cpu_idle_exit(idx, success);
 	cluster_unprepare(cluster, cpumask, idx, true);

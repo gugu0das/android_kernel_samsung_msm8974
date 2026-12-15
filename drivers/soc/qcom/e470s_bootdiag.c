@@ -105,12 +105,14 @@ static unsigned long slot_claims;
 static atomic_t slot_writers = ATOMIC_INIT(0);
 static int slot_pick;
 int e470s_sampling;
+int e470s_tx_cpu; /* sender + 1, bounded by the traced check_preempt_curr */
 int e470s_rx_cpu; /* target + 1, valid only after a TX decision */
 
 void e470s_slot_end(void)
 {
 	ACCESS_ONCE(slot_live) = 0;
 	ACCESS_ONCE(e470s_sampling) = 0;
+	ACCESS_ONCE(e470s_tx_cpu) = 0;
 	ACCESS_ONCE(e470s_rx_cpu) = 0;
 }
 
@@ -154,7 +156,7 @@ void e470s_slot_arm(unsigned int src, unsigned int dst)
 {
 	unsigned long flags;
 	unsigned long long tick;
-	char line[208];
+	char line[224];
 	u32 pos, crc, len, start, at;
 
 	if (!ring || !test_bit(E470S_BEGIN, &seen[0]) || src >= 4 || dst >= 4)
@@ -171,7 +173,7 @@ void e470s_slot_arm(unsigned int src, unsigned int dst)
 		"\nS44ID %08x %016llx %08x\n", session_start, tick, pos);
 	start = len;
 	len += scnprintf(line + len, sizeof(line) - len,
-		"S44V1 %08x %016llx %08x s%u d%u pid1 ",
+		"S44V2 %08x %016llx %08x s%u d%u pid1 ",
 		session_start, tick, pos, src, dst);
 	crc = crc32_le(~0U, (u8 *)line + start, len - start) ^ ~0U;
 	len += scnprintf(line + len, sizeof(line) - len, "%08x ", crc);
@@ -207,6 +209,9 @@ void e470s_slot_stamp(unsigned int index, char what, unsigned int cpu)
 
 	if (index >= E44_COUNT || cpu >= 4 || !ACCESS_ONCE(slot_live))
 		return;
+	/* Avoid taking a writer reference again on later idle returns. */
+	if (index >= E49_TX && test_bit(index, &slot_claims))
+		return;
 	atomic_inc(&slot_writers);
 	smp_mb();
 	if (!ACCESS_ONCE(slot_live))
@@ -239,8 +244,10 @@ void e470s_slot_stamp(unsigned int index, char what, unsigned int cpu)
 		ACCESS_ONCE(e470s_sampling) = 0;
 	if (index == E44_QUEUE && ACCESS_ONCE(slot_live))
 		ACCESS_ONCE(e470s_sampling) = 1;
-	if (index == E44_REQ && what == 'T' && ACCESS_ONCE(slot_live))
+	if (index == E44_REQ && what == 'T' && ACCESS_ONCE(slot_live)) {
 		ACCESS_ONCE(e470s_rx_cpu) = cpu + 1;
+		ACCESS_ONCE(e470s_tx_cpu) = raw_smp_processor_id() + 1;
+	}
 out:
 	smp_mb();
 	atomic_dec(&slot_writers);

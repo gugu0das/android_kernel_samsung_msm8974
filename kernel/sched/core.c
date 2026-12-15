@@ -7045,6 +7045,9 @@ static int __migrate_task(struct task_struct *p, int src_cpu, int dest_cpu,
 	struct rq *rq_dest, *rq_src;
 	bool moved = false;
 	int ret = 0;
+#ifdef CONFIG_E470S_BOOTDIAG
+	unsigned int state = 0;
+#endif
 
 	if (unlikely(!cpu_active(dest_cpu))) {
 #ifdef CONFIG_E470S_BOOTDIAG
@@ -7086,6 +7089,8 @@ static int __migrate_task(struct task_struct *p, int src_cpu, int dest_cpu,
 		enqueue_task(rq_dest, p, 0);
 #ifdef CONFIG_E470S_BOOTDIAG
 		if (trace) {
+			/* Software selection at enqueue, not residency. */
+			state = ACCESS_ONCE(rq_dest->cstate);
 			e470s_slot_stamp(E44_QUEUE, 'E', dest_cpu);
 			ACCESS_ONCE(exec_resched_target) = rq_dest->curr;
 		}
@@ -7094,10 +7099,13 @@ static int __migrate_task(struct task_struct *p, int src_cpu, int dest_cpu,
 #ifdef CONFIG_E470S_BOOTDIAG
 		if (trace) {
 			ACCESS_ONCE(exec_resched_target) = NULL;
+			ACCESS_ONCE(e470s_tx_cpu) = 0;
 			/* First decision wins. A scheduling class may also
 			 * observe an existing request and never call resched_task. */
 			e470s_slot_stamp(E44_REQ,
 				test_tsk_need_resched(rq_dest->curr) ? 'D' : 'N',
+				dest_cpu);
+			e470s_slot_stamp(E49_IDLE, state <= 4 ? '0' + state : 'U',
 				dest_cpu);
 		}
 #endif

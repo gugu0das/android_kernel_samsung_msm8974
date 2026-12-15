@@ -752,6 +752,10 @@ void handle_IPI(int ipinr, struct pt_regs *regs)
 	set_irq_regs(old_regs);
 }
 
+#ifdef CONFIG_E470S_BOOTDIAG
+const unsigned int e470s_reschedule_ipi = IPI_RESCHEDULE;
+#endif
+
 void smp_send_reschedule(int cpu)
 {
 	BUG_ON(cpu_is_offline(cpu));

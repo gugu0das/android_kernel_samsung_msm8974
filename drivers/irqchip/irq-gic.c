@@ -24,6 +24,7 @@
  * registers are banked per-cpu for these sources.
  */
 #include <linux/init.h>
+#include <linux/e470s_bootdiag.h>
 #include <linux/kernel.h>
 #include <linux/err.h>
 #include <linux/module.h>
@@ -500,6 +501,16 @@ static asmlinkage void __exception_irq_entry gic_handle_irq(struct pt_regs *regs
 		if (irqnr < 16) {
 			writel_relaxed_no_log(irqstat, cpu_base + GIC_CPU_EOI);
 #ifdef CONFIG_SMP
+#ifdef CONFIG_E470S_BOOTDIAG
+			/* Reuse the acknowledged SGI. No second INTACK read.
+			 * The source interface is not a request identifier. */
+			if (unlikely(ACCESS_ONCE(e470s_rx_cpu) ==
+				     raw_smp_processor_id() + 1) &&
+			    irqnr == e470s_reschedule_ipi)
+				e470s_slot_stamp(E49_IAR,
+					'A' + ((irqstat >> 10) & 7),
+					raw_smp_processor_id());
+#endif
 			handle_IPI(irqnr, regs);
 #endif
 			uncached_logk(LOGK_IRQ, (void *)(uintptr_t)irqnr);
@@ -919,6 +930,21 @@ void gic_raise_softirq(const struct cpumask *mask, unsigned int irq)
 	writel_relaxed_no_log(sgir,
 			gic_data_dist_base(&gic_data[0]) + GIC_DIST_SOFTINT);
 	mb();
+#ifdef CONFIG_E470S_BOOTDIAG
+	/* A..H = one target interface. Z = empty, X = multiple.
+	 * This proves a posted write path, not remote delivery. */
+	if (unlikely(ACCESS_ONCE(e470s_tx_cpu) == raw_smp_processor_id() + 1) &&
+	    irq == e470s_reschedule_ipi) {
+		unsigned int dst = ACCESS_ONCE(e470s_rx_cpu) - 1;
+
+		if (dst < 4 && cpumask_equal(mask, cpumask_of(dst))) {
+			char target = !map ? 'Z' : (map & (map - 1)) ?
+				      'X' : 'A' + __ffs(map);
+
+			e470s_slot_stamp(E49_TX, target, dst);
+		}
+	}
+#endif
 }
 #endif
 

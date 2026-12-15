@@ -35,10 +35,12 @@ static inline bool e470s_mmss_rpm(u32 type, u32 id, u32 key) { return false; }
 struct completion;
 enum e470s_cell {
 	E44_WORK, E44_QUEUE, E44_REQ, E44_RX, E44_MOVE, E44_PICK, E44_RUN,
-	E44_WAIT, E44_COUNT
+	E44_WAIT, E49_TX, E49_IAR, E49_IDLE, E49_BACK, E44_COUNT
 };
 extern int e470s_sampling;
 extern int e470s_rx_cpu;
+extern int e470s_tx_cpu;
+extern const unsigned int e470s_reschedule_ipi;
 void e470s_slot_arm(unsigned int src, unsigned int dst);
 void e470s_slot_end(void);
 void e470s_slot_stamp(unsigned int index, char what, unsigned int cpu);
