@@ -641,11 +641,16 @@ unlock_return:
 			last_level, from_idle);
 }
 
-static inline void cpu_prepare(struct lpm_cluster *cluster, int cpu_index,
+static inline int cpu_prepare(struct lpm_cluster *cluster, int cpu_index,
 				bool from_idle)
 {
 	struct lpm_cpu_level *cpu_level = &cluster->cpu->levels[cpu_index];
 	unsigned int cpu = raw_smp_processor_id();
+	bool broadcast;
+	int ret = 0;
+
+	if (!from_idle)
+		return 0;
 
 	/* Use broadcast timer for aggregating sleep mode within a cluster.
 	 * A broadcast timer could be used in the following scenarios
@@ -657,14 +662,20 @@ static inline void cpu_prepare(struct lpm_cluster *cluster, int cpu_index,
 	 * next wakeup within a cluster, in which case, CPU switches over to
 	 * use broadcast timer.
 	 */
-	if (from_idle && (cpu_level->use_bc_timer ||
-			(cpu_index >= cluster->min_child_level)))
+	broadcast = cpu_level->use_bc_timer ||
+			cpu_index >= cluster->min_child_level;
+	if (broadcast)
 		clockevents_notify(CLOCK_EVT_NOTIFY_BROADCAST_ENTER, &cpu);
 
-	if (from_idle && ((cpu_level->mode == MSM_PM_SLEEP_MODE_POWER_COLLAPSE)
-		|| (cpu_level->mode ==
-			MSM_PM_SLEEP_MODE_POWER_COLLAPSE_STANDALONE)))
-		cpu_pm_enter();
+	if (cpu_level->mode == MSM_PM_SLEEP_MODE_POWER_COLLAPSE ||
+	    cpu_level->mode == MSM_PM_SLEEP_MODE_POWER_COLLAPSE_STANDALONE)
+		ret = cpu_pm_enter();
+
+	/* cpu_pm_enter() already unwound the listeners on refusal. */
+	if (ret && broadcast)
+		clockevents_notify(CLOCK_EVT_NOTIFY_BROADCAST_EXIT, &cpu);
+
+	return ret;
 }
 
 static inline void cpu_unprepare(struct lpm_cluster *cluster, int cpu_index,
@@ -692,6 +703,7 @@ static int lpm_cpuidle_enter(struct cpuidle_device *dev,
 	int idx = cpu_power_select(dev, cluster->cpu, &index);
 	const struct cpumask *cpumask = get_cpu_mask(dev->cpu);
 	struct power_params *pwr_params;
+	int ret;
 
 	if (idx < 0) {
 		local_irq_enable();
@@ -711,7 +723,13 @@ static int lpm_cpuidle_enter(struct cpuidle_device *dev,
 	sched_set_cpu_cstate(smp_processor_id(), idx + 1,
 		pwr_params->energy_overhead, pwr_params->latency_us);
 
-	cpu_prepare(cluster, idx, true);
+	ret = cpu_prepare(cluster, idx, true);
+	if (ret) {
+		sched_set_cpu_cstate(smp_processor_id(), 0, 0, 0);
+		dev->last_residency = 0;
+		idx = ret;
+		goto exit;
+	}
 
 	cluster_prepare(cluster, cpumask, idx, true);
 	trace_cpu_idle_enter(idx);
