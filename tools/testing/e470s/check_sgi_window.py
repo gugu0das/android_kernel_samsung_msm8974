@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""E470S INT48/49 first-exec reschedule evidence, Unicorn 2.1.4.
+"""E470S INT48/49/50 first-exec reschedule evidence, Unicorn 2.1.4.
 
 Execute ARM instructions from Image and System.map. IRQ banks, CPU identity,
 the destination thread, the clock and sleep return are inputs. The interrupt
@@ -16,7 +16,7 @@ from unicorn.arm_const import (
     UC_ARM_REG_R0, UC_ARM_REG_SP, UC_CPU_ARM_CORTEX_A15,
 )
 from check_cluster_votes import Cluster
-from check_idle_abort import BASE, CL, D, offset
+from check_idle_abort import BASE, CL, D, REGS, offset
 
 IFACE = D + 0x2000
 STACK, TASK, THREAD, END = D + 0x8000, D + 0xb000, D + 0xc000, D + 0xf000
@@ -59,7 +59,7 @@ class IdleWindow(Cluster):
         super().check_votes()
 
 
-def check(image, s, before):
+def check(image, s, before, boundary=False):
     vm = uc.Uc(uc.UC_ARCH_ARM, uc.UC_MODE_ARM)
     vm.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
     assert s['_text'] == BASE and len(image) < 0x1600000
@@ -74,14 +74,15 @@ def check(image, s, before):
     def rd(addr):
         return struct.unpack('<I', vm.mem_read(addr, 4))[0]
 
-    def call(name, cpu, arg):
+    def call(name, cpu, *args):
         wr(STACK + 20, cpu)
         wr(STACK + 4, 1)
         vm.reg_write(UC_ARM_REG_CPSR, 0xd3)
         vm.reg_write(UC_ARM_REG_CP_REG, (15, 0, 0, 13, 0, 0, 4, offset(cpu)))
         vm.reg_write(UC_ARM_REG_SP, STACK + 8128)
         vm.reg_write(UC_ARM_REG_LR, END)
-        vm.reg_write(UC_ARM_REG_R0, arg)
+        for reg, arg in zip(REGS, args):
+            vm.reg_write(reg, arg)
         vm.emu_start(s[name], END, count=10000)
         assert vm.reg_read(UC_ARM_REG_PC) == END, (name, events)
 
@@ -134,7 +135,13 @@ def check(image, s, before):
         # Model a nonblank cell without suppressing the actual IPI.
         if mode == 'busy-tx' and not before:
             wr(CELLS + 64, 0x21212121)
+        if boundary:
+            # Fixed INT49 first-attempt inputs, not observed migration in this VM.
+            call('e470s_slot_stamp', src, 0, ord('C'), src)
+            call('e470s_slot_stamp', src, 1, ord('E'), dst)
         call('resched_task', src, TASK)
+        if boundary:
+            call('e470s_slot_stamp', src, 10, ord('4'), dst)
         assert rd(THREAD) & 2
         sent = src != dst and mode != 'pending'
         traced = mode != 'untraced'
@@ -177,6 +184,23 @@ def check(image, s, before):
             else:
                 verify(vm, 9, chr(65 + src) + str(dst) if seen else None)
         assert rd(s['slot_writers']) == 0
+        if boundary:
+            for idx, tag in [(0, 'C0'), (1, 'E2'), (10, '42')]:
+                verify(vm, idx, tag)
+            for idx in [4, 5, 6, 7, 11]:
+                verify(vm, idx, None)
+            return bytes(vm.mem_read(CELLS, 96)), events.count('scheduler_ipi')
+
+    if boundary:
+        assert not before
+        absent, no_irq = run(0, 2, 4, 'no-delivery')
+        late, late_irq = run(0, 2, 4, 'closed')
+        received, irq = run(0, 2, 4, 'normal')
+        assert (no_irq, late_irq, irq) == (0, 1, 1)
+        assert absent == late and received != late
+        print('PASS CPU2 C0 E2 T2 C2 42: identical 96 bytes without IRQ and with '
+              'dispatch after slot closure, distinct with live RX')
+        return
 
     tests = [(src, dst, 1 << dst, 'normal') for src in range(4) for dst in range(4)]
     tests += [(0, 2, 4, m) for m in ('pending', 'untraced', 'closed',
@@ -202,7 +226,7 @@ def check(image, s, before):
             verify(c.u, 11, tag)
             returns += 1
     print('PASS ARM first sleep return retained on opposite retry', returns)
-    print('PASS SGI suite', 'INT48' if before else 'INT49', len(tests) + returns)
+    print('PASS SGI suite', 'INT48' if before else 'INT49+', len(tests) + returns)
 
 
 if __name__ == '__main__':

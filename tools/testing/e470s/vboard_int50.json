@@ -1,0 +1,90 @@
+{
+  "baseline": "e35f528292f35f0ae6a68a3165ae7d7c01b29f3d",
+  "boards": {
+    "7e015201-r00": "7b4d646f01ac4f8609ea8b2be63dab1de2397f80e0932a6ebc420ec00c489dac",
+    "7e015201-r03": "f197bfbe462564c0105f8713dea71d06d7b296c166ee1aceafe36bb053155293",
+    "b8015201-r00": "7b4d646f01ac4f8609ea8b2be63dab1de2397f80e0932a6ebc420ec00c489dac",
+    "b8015201-r03": "f197bfbe462564c0105f8713dea71d06d7b296c166ee1aceafe36bb053155293"
+  },
+  "boot_args": "console=null androidboot.hardware=qcom user_debug=31 msm_rtb.filter=0x3F androidboot.bootdevice=msm_sdcc.1",
+  "builds": {
+    "49": {
+      "boot": "53983f0851ab5b1e4244db022841a3209b09ec22199504326c360ab0b2712c4a",
+      "commit": "77090e484569f7e5ff6409f6be8f625431869d73",
+      "image": "8256affb0a3e4a3a68ef7ab94d83822ea3e31702a17651929a5732189cdd5a22",
+      "kernel": "00ccd0a0ad83d3d3326efecbc6f49a9a07ebb607d3ca2506694ea64b706cdbd9",
+      "marker": "I49_60CD29E5"
+    },
+    "50": {
+      "boot": "a2754bd2c159d58dd2845ac0ca93e0eb1d31c399ad44cdc9e175d02f3f33d057",
+      "commit": "557bcc1e7915a53d337f75e8b3c6045f2f0b13a0",
+      "image": "edbb94e08c3cd6e18d11f3d1a0e6e1edd3939a177e33e2e2e804eeb2a42c54f8",
+      "kernel": "e12e9ced5e21fb3f52d7a46663ccf8c8535af12efcfb93e45a722f522076593f",
+      "marker": "I50_E35F5282"
+    }
+  },
+  "config": "394d6661ff39a1e0539bfe55de35208955cebe7dc86ad4d5eae2a9419b187a16",
+  "cpio": "f2cc4cdb3d391dc008e9266d09b934f50e2c04f91715af440596b9644e3b1cf8",
+  "layout": {
+    "kernel": "0x8000",
+    "page": "0x800",
+    "ramdisk": "0x2000000",
+    "second_unused": "0xf00000",
+    "tags": "0x1e00000"
+  },
+  "memory_reg": {
+    "/memory": "0000000000000000",
+    "/memory/adsp_region@0": "0000000003f00000",
+    "/memory/audio_region@0": "0000000000614000",
+    "/memory/external_image_region@fa00000": "0fa0000000500000",
+    "/memory/peripheral_region@5d00000": "05d0000007d00000",
+    "/memory/qsecom_region@0": "0000000001100000",
+    "/memory/secure_region@0": "000000000fc00000"
+  },
+  "qcdt": "c24aad8e15b011b576adabce6ff639002300334260381a42991a31c8401c36fa",
+  "ramdisk": "64bb118ec863992722b825ca08f13b5c3bfcef06f13b72fa09298203caac4790",
+  "rd_files": {
+    "fstab.qcom": "6fb39135dadabec1026a4360556b7ce7ad22b7667b6d2785a99c663b3648d8a1",
+    "init": "dd9e4ae346ae188c7d88018a5de748aaade16c94121a9ba6cd9f8b805bc54f99",
+    "init.rc": "3111cc12af11d69685088010d179662f096fd5d6233c3262881155270bc89eb6",
+    "init.target.rc": "0e6b91e4522341809a9be99d2240654aa147c31805ebd3f8b6478f31404015ce",
+    "sbin/ueventd": "2d2c3fd77b6302709fdcb1c427721f83e26e25d13672caa216d6b377e529d9b0",
+    "sepolicy": "33370ca5a25255c9983fc965723756a8e48f30eb42281dd947af37921671aa19"
+  },
+  "review": "bc37c94c137bdd72de3783c7bdf1f69c671753fb",
+  "version": 1,
+  "vm": {
+    "assets": {
+      "alias.py": "5fa9e88a34386eee48c64a3b7ec0575bfa816cf90920e7a55bfe4cadfe45682e",
+      "disk.py": "5ed7565b36de60e859f8755a589fc06660037c151593d8cf4b8bec8d9e57d347",
+      "e470s_reader.py": "bba4a4d49a32b8d2d4bd7a8824194c4e1224256fc4f6c69bde4dc3b3d48dc9f2",
+      "guest/base-commit.txt": "1aa8b73058e85ac61f0f64065a8db334316e7a98de2a203b322bbd82393c170b",
+      "guest/config": "41f95048c10a5cd6e189a1ca37ccb17fe9de5dedcaba2120847b978b9f6fcaa5",
+      "guest/vexpress-v2p-ca15-quad.dtb": "2eceb07e178830861e39f1e5a6bd6146df63f8837e598806fd6d4f9367b2055d",
+      "observer/.config": "41f95048c10a5cd6e189a1ca37ccb17fe9de5dedcaba2120847b978b9f6fcaa5",
+      "observer/zImage": "3abc9b828d8f1d0cdcb6c9c25d2fd4e2bdfd7d25f15156cde608090feaa7678f",
+      "romfs.py": "9754bf472d774a681610c1bea2e4659a9c14d699aaaf7728e161343db5bad1f1",
+      "verify.py": "3ecbe7ad63104a167e5b10ccee20cc471a0c0fcb45830e38ba2f6891e7e379c2"
+    },
+    "cores": 4,
+    "cpio": {
+      "efs": "b87d5cc6d257232f1ccec9386df6d3532dcf1d15b3bd0bec7381fd99ceb49b96",
+      "none": "f41fa08e5c63487f0d9c57b021f807376153f9de0ef37550a60e92bd3e0fdd6e"
+    },
+    "gic_irqs": 96,
+    "gic_revision": 2,
+    "layers": [
+      "system/",
+      "nxteam/device/e470_gugu0das/system/"
+    ],
+    "machine": "vexpress-a15",
+    "qemu": "QEMU emulator version 10.0.13 (Debian 1:10.0.13+ds-0+deb13u1)",
+    "ram_mib": 512,
+    "source": "4f4fc837671e0ca8ee8f91c474c766ff47fdf8f1",
+    "system": {
+      "files_digest": "36788c0670497cd3d978ba41a59b2e0db4caec56bed0beda79ca4cef2023ac69",
+      "installer": "3a743b2a7fc6a5cc779d0585c2658727c64d0a260faa15ec53ac2a5ca66cb612",
+      "rom": "0ea536caebafc4d7665adaa25410f129c4a1a03bed18cd89c251f0cb2de3f8c3"
+    }
+  }
+}
