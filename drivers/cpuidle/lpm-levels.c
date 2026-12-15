@@ -442,7 +442,8 @@ static int cluster_configure(struct lpm_cluster *cluster, int idx,
 		bool from_idle)
 {
 	struct lpm_cluster_level *level = &cluster->levels[idx];
-	int ret, i;
+	struct lpm_cluster_level *fallback;
+	int ret, i, j;
 
 	spin_lock(&cluster->sync_lock);
 
@@ -473,8 +474,11 @@ static int cluster_configure(struct lpm_cluster *cluster, int idx,
 		/*
 		 * Notify that the cluster is entering a low power mode
 		 */
-		if (level->mode[i] == MSM_SPM_MODE_POWER_COLLAPSE)
-			cpu_cluster_pm_enter(cluster->aff_level);
+		if (level->mode[i] == MSM_SPM_MODE_POWER_COLLAPSE) {
+			ret = cpu_cluster_pm_enter(cluster->aff_level);
+			if (ret)
+				goto failed_set_mode;
+		}
 	}
 	if (level->notify_rpm) {
 		struct cpumask nextcpu;
@@ -496,13 +500,18 @@ static int cluster_configure(struct lpm_cluster *cluster, int idx,
 	return 0;
 
 failed_set_mode:
-	for (i = 0; i < cluster->ndevices; i++) {
-		int rc = 0;
-		level = &cluster->levels[cluster->default_level];
-		rc = cluster->lpm_dev[i].set_mode(&cluster->lpm_dev[i],
-				level->mode[i],
-				level->notify_rpm);
+	if (idx != cluster->default_level)
+		lpm_stats_cluster_exit(cluster->stats, idx, false);
+
+	fallback = &cluster->levels[cluster->default_level];
+	for (j = 0; j < cluster->ndevices; j++) {
+		int rc = cluster->lpm_dev[j].set_mode(&cluster->lpm_dev[j],
+				fallback->mode[j], fallback->notify_rpm);
 		BUG_ON(rc);
+
+		/* A failed enter rolls back its own notifier chain. */
+		if (j < i && level->mode[j] == MSM_SPM_MODE_POWER_COLLAPSE)
+			cpu_cluster_pm_exit(cluster->aff_level);
 	}
 	spin_unlock(&cluster->sync_lock);
 	return ret;
