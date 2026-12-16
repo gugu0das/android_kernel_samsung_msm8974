@@ -177,8 +177,7 @@ class Credit(Local):
                                   'enqueue_task', 'enqueue_task_fair', '__enqueue_entity',
                                   'check_preempt_curr'] if self.remote else [])
         assert self.cpu_writes == ([(0, 2)] if self.remote else [])
-        assert self.events == ['signal'] and self.left == [1] and self.marks() == self.signal_marks()
-        assert self.writes == [(0, 1)] and self.obj == self.original and self.node is None
+        self.check_notification()
         assert not self.states and not self.links and self.sent == list(self.send)
         self.cell(0, True, b'C0')
         self.cell(1, True, QUEUE_MARK[self.case_name])
@@ -194,10 +193,14 @@ class Credit(Local):
             self.u.ctl_remove_cache(sched, sched + 4)
             self.entries = [(INIT, self.rd(INIT + VRUNTIME))]
 
+    def check_notification(self):
+        assert self.events == ['signal'] and self.left == [1] and self.marks() == self.signal_marks()
+        assert self.writes == [(0, 1)] and self.obj == self.original and self.node is None
+
     def deliver(self, local):
         Mixed.deliver(self, local)
         assert self.scheduled == [int(self.remote)]
-        assert self.writes == [(0, 1)] and self.events == ['signal']
+        self.check_notification()
         self.check_queues(self.remote)
         self.cell(9, self.remote, b'A2')
         self.cell(3, self.remote, b'H2')

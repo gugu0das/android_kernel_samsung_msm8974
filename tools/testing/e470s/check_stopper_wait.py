@@ -295,6 +295,10 @@ class Stopper(Choice):
         self.before_worker()
         assert rd(stopper + 20) != stopper + 20
         self.setup_cpu0(WORK_TI)
+        self.run_worker(stopper)
+
+    def run_worker(self, stopper):
+        rd, s = self.rd, self.s
         self.execute(s['cpu_stopper_thread'], END, count=self.worker_limit)
         assert rd(stopper + 20) == rd(stopper + 24) == stopper + 20
         assert rd(s['e470s_exec_signal']) == self.obj and rd(self.obj) == 1
