@@ -2,6 +2,40 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT55 · MM 결과 쓰기만 실패하고 유실 보고가 남을 때
+
+기준 `84f19cacefd` · [고정 입력](vboard_int55.json) · [CLI 시험](check_int55_reader.py).
+새 `I55_8F72A13F` 실기기 자료는 확인되지 않았다. 배포 INT55 `53fcda67a39d`의
+ARM 기록 함수와 해시 고정 LogKit R2 CLI에서 신규 10건과 기존 회귀 83건이 통과했다.
+
+```sh
+# INT55는 배포 IMG, R2는 INT55-LogKit-R2.pyz, ORDER_LOG는 기존 check_resume_wait.py 출력
+python3 -B tools/testing/e470s/check_int55_reader.py "$INT55" "$R2" "$ORDER_LOG"
+```
+
+[실행 경로](../../../fs/exec.c)는 `bprm_mm_init`의 반환값을 검사하기 전에
+[기록기](../../../drivers/soc/qcom/e470s_bootdiag.c)의 `e470s_exec_mm_done`을 호출한다.
+모의 CPU3이 링 잠금을 잡은 동안 `E5_MM_RET` 쓰기를 시도했다. ARM이 `e470s_diag_step`에
+도달했을 때 링 위치가 그대로이고 내부 누계와 인자가 `S6_LOG_LOST=1`에 해당함을 확인했다.
+이 지점에서 문맥을 저장하고 CPU3의 원래 스택에서 잠금을 해제한 뒤 같은 명령부터 재개했다.
+보고 문자열과 누계는 배포 ARM 코드가 작성했다.
+
+| 대조 | 신규 건수 | 첫 일반 부팅의 판독 |
+|---|---:|---|
+| 정상, 스택 준비 실패, 할당 실패를 손실 없이 기록 | 3 | `E5_MM_RET`이 각각 0, −12, −12이며 앞선 단계와 일치 |
+| 같은 입력에서 `E5_MM_RET` 쓰기만 실패 | 3 | 모두 `S6_LOG_LOST=1`. 앞선 `S6_STACK_RET`이 0 또는 −12로 구분되고, 할당 실패는 `S6_ALLOC_RET=-12`까지 기록 |
+| 정상과 스택 실패에서 판독 대조용으로 스택 결과 줄만 추가 제외 | 2 | 남은 바이트와 CLI 판정이 모두 동일. 마지막 동기 표식은 `S6_STACK_IN` |
+| 다음 부팅에만 MM 성공 또는 실패 결과 포함 | 2 | 두 경우 모두 후속 부팅을 제외하고 첫 시도의 MM 반환값을 비워 둠 |
+
+스택 결과 줄 제외는 판독기 입력에만 적용했다. 두 번째 쓰기 실패가 발생한 것으로 집계하지 않았다.
+`S6_LOG_LOST`는 해당 보고 경로까지 진행했음을 보여 준다. 이 값만으로는 유실된 사건이나
+MM 반환값을 알 수 없다. CPU 교대, 단계 호출과 반환값, 부팅 전반부 및 TAR는 합성했다.
+MM 할당과 스택 준비 자체, 실기기 IRQ 수신, `/init` 실행은 검증하지 않았다.
+커널과 판독기를 유지했다. 고정 INT49/50 기본 검사도 기존 INT50 CPU PM 거절 오류를 포함해 기준과 일치했다.
+
+**다음 확인** MM 결과가 없을 때 같은 시도의 `E5_READ_RET`이 MM 준비 이후 도달을
+뒷받침하는 범위와 `/init` 실행을 구분한다.
+
 ## INT55 · S8_GAP과 S6_LOG_LOST가 구분하는 일반 로그 유실
 
 기준 `ed9a992b792` · [고정 입력](vboard_int55.json) · [CLI 시험](check_int55_reader.py).

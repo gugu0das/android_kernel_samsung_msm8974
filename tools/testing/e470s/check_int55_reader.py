@@ -52,7 +52,8 @@ def observations(path):
 
 
 def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True,
-          probe=None, cpu_trial=None, text_trial=None, loss_trial=None):
+          probe=None, cpu_trial=None, text_trial=None, loss_trial=None,
+          release_before_report=False):
     # Absolute byte offsets, distinct even when two launches share a TAR.
     sid = base + len(BOOT)
 
@@ -80,13 +81,14 @@ def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True
     def put(addr, val):
         vm.mem_write(addr, struct.pack('<I', val))
 
-    def call(name, *args, stack=SENDER):
+    def call(name, *args, stack=SENDER, until=END):
         vm.reg_write(UC_ARM_REG_SP, stack + 8128)
         vm.reg_write(UC_ARM_REG_LR, END)
         for r, a in zip(REGS, args):
             vm.reg_write(r, a)
-        vm.emu_start(symbols[name], END, count=100000 if name == 'e470s_slot_arm' else 10000)
-        assert vm.reg_read(UC_ARM_REG_PC) == END
+        limit = 100000 if name == 'e470s_slot_arm' else 10000
+        vm.emu_start(symbols[name], until, count=limit)
+        assert vm.reg_read(UC_ARM_REG_PC) == until
 
     def stamp(i, pair):
         call('e470s_slot_stamp', i, ord(pair[0]), int(pair[1]))
@@ -150,6 +152,8 @@ def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True
         # Model contention by holding an emulated ticket for one call.
         events, missed = loss_trial
         assert missed <= {name for name, _ in events}
+        if release_before_report:
+            assert missed == {'E5_MM_RET'} and events[-1][0] == 'E5_MM_RET'
         lock = symbols['ring_lock']
         # The emulated holder has its own ARM stack, task and CPU throughout.
         put(IDLE + 12, D + 0x10000)
@@ -169,6 +173,25 @@ def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True
             if name in missed:
                 call('_raw_spin_trylock', lock, stack=IDLE)
                 assert vm.reg_read(REGS[0]) == 1
+            if release_before_report and name == 'E5_MM_RET':
+                # Pause at the actual tail call after the failed append.
+                # CPU3 unlocks on its own stack before the report runs.
+                report = symbols['e470s_diag_step']
+                cursor = vm.mem_read(RING + 4, 4)
+                call('e470s_exec_mm_done', rc, until=report)
+                assert vm.mem_read(RING + 4, 4) == cursor
+                assert vm.mem_read(vm.reg_read(REGS[0]), 12) == b'S6_LOG_LOST\0'
+                assert vm.reg_read(REGS[1]) == 1
+                assert vm.mem_read(symbols['exec_lost'], 4) == struct.pack('<I', 1)
+                paused = vm.context_save()
+                call('_raw_spin_unlock', lock, stack=IDLE)
+                assert vm.mem_read(lock, 2) == vm.mem_read(lock + 2, 2)
+                vm.context_restore(paused)
+                vm.emu_start(vm.reg_read(UC_ARM_REG_PC), END, count=10000)
+                assert vm.reg_read(UC_ARM_REG_PC) == END
+                assert vm.mem_read(symbols['exec_lost'], 4) == struct.pack('<I', 1)
+                expected.append('S6_LOG_LOST rc=1')
+                continue
             if name == 'S8_SWITCH':
                 switched(rc, pending=True)
             elif name == 'E5_MM_RET':
@@ -294,7 +317,7 @@ def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True
     return prefix, raw, b'\n' + (after if tail else b'')
 
 
-def invoke(reader, buf, *, reject=None, selection='restored'):
+def invoke(reader, buf, *, reject=None, selection='restored', errors=()):
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp) / 'E470S-logs.tar'
         with tarfile.open(path, 'w') as archive:
@@ -315,7 +338,8 @@ def invoke(reader, buf, *, reject=None, selection='restored'):
         assert run.returncode == 0 and out['status'] == 'FIRST_INT55', out
         assert out['build'] == BUILD and out['tar_sha256'] == digest
         assert out['frame'] == 'validated' and out['loader_segment'] == 1
-        assert not out['user'] and 'INIT_EXEC' not in out['sync'] and not out['errors']
+        assert not out['user'] and 'INIT_EXEC' not in out['sync']
+        assert out['errors'] == list(errors), out['errors']
         assert not any(out['mount_rc'].values()) and out['selection'] == selection
         return out
 
@@ -579,6 +603,68 @@ def loss_matrix(image, symbols, reader):
     print('PASS UNKNOWN foreign loss report')
 
 
+def mm_report_matrix(image, symbols, reader):
+    # Same synthetic PID 1 prelude. A failed mm_alloc has no stack calls.
+    prelude = [('S8_SWITCH', 1), ('S8_WAIT_IN', 1), ('S8_WAIT_OUT', 1),
+               ('S6_STOP_RET', 0), ('S6_SCHED_OUT', 1), ('S6_MM_IN', 0)]
+    outcomes = {
+        'ok': [('S6_ALLOC_RET', 0), ('S6_STACK_IN', 0), ('S6_STACK_RET', 0)],
+        'stack': [('S6_ALLOC_RET', 0), ('S6_STACK_IN', 0), ('S6_STACK_RET', -12)],
+        'alloc': [('S6_ALLOC_RET', -12)],
+    }
+
+    def sample(case, busy, base=0):
+        prior = outcomes[case]
+        events = prelude + prior + [('E5_MM_RET', prior[-1][1])]
+        return b''.join(frame(image, symbols, 'pending', (), base=base, tick=56 if base else 55,
+                              loss_trial=(events, {'E5_MM_RET'} if busy else set()),
+                              release_before_report=busy))
+
+    def verify(data, case, busy, *, reduced=False, retry=b''):
+        prior = outcomes[case]
+        visible = prior[:-1] if reduced else prior
+        if not busy:
+            visible = visible + [('E5_MM_RET', prior[-1][1])]
+        errors = [f'{name}={rc}' for name, rc in visible if rc < 0]
+        out = invoke(reader, data + retry + RECOVERY, selection='selected_only', errors=errors)
+        assert out['later_launches_ignored'] == int(bool(retry))
+        assert out['loss_observed'] == busy and 'S8_GAP' not in out['worker_wait']
+        assert out['worker_wait'].get('S6_LOG_LOST') == (1 if busy else None)
+        assert out['last_pid1_path'] == visible[-1][0]
+        assert ('E5_MM_RET' in out['continuation']) == (not busy)
+        for name in ('S6_ALLOC_RET', 'S6_STACK_IN', 'S6_STACK_RET', 'E5_MM_RET'):
+            assert out['sync'].get(name) == dict(visible).get(name)
+        assert out['rescheduling'] == 'sgir_written_delivery_unobserved'
+        print('PASS MM report', case, busy, reduced, out['last_pid1_path'],
+              errors, out['later_launches_ignored'])
+        return out
+
+    partial = {}
+    for case in outcomes:
+        clean = sample(case, False)
+        verify(clean, case, False)
+        partial[case] = sample(case, True)
+        verify(partial[case], case, True)
+    assert partial['ok'] != partial['stack']
+
+    # CLI-only erasure, not another failed write. Keep the ARM loss count
+    # and compare both surviving byte streams, including the entire frame.
+    reduced = []
+    for case in ('ok', 'stack'):
+        data = partial[case]
+        start = data.rindex(b'\nE470D1 ', 0, data.index(b' S6_STACK_RET '))
+        stop = data.index(b'\n', start + 1) + 1
+        stripped = data[:start] + data[stop:]
+        reduced.append((stripped, verify(stripped, case, True, reduced=True)))
+    assert reduced[0] == reduced[1]
+
+    # Neither a later success nor a later error can fill in the missing rc.
+    first = reduced[0][0]
+    for case in ('ok', 'stack'):
+        retry = sample(case, False, base=len(first))
+        verify(first, 'ok', True, reduced=True, retry=retry)
+
+
 def compare(boot, reader, log):
     assert hashlib.sha256(reader.read_bytes()).hexdigest() == READER_SHA
     image, symbols = pinned(boot, '55')
@@ -623,6 +709,7 @@ def compare(boot, reader, log):
     cpu_matrix(image, symbols, reader)
     switch_text_matrix(image, symbols, reader)
     loss_matrix(image, symbols, reader)
+    mm_report_matrix(image, symbols, reader)
 
 
 if __name__ == '__main__':
