@@ -235,6 +235,44 @@ python3 -B tools/testing/e470s/check_stopper_wait.py "$O/arm.raw" "$O/System.map
 `done`은 두 경로 모두 1이고 `S8_CREDIT`과 `S8_WAKE`의 인자는 각각
 `!left`로 계산한 0과 1이다.
 
+### PID 1의 깨움 대상 선택과 실행 큐 등록
+
+위의 수정본 `9f7c45ccc73`과 동일한 ARM 커널·심벌표·내장 설정 해시를
+요구한다. 배포본 기본 검사와 별도로 실행한다.
+
+```sh
+python3 -B tools/testing/e470s/check_stopper_wake.py "$O/arm.raw" "$O/System.map"
+```
+
+- 이전 시험의 `other`에서 시작한다. CPU2가 절전 거절 통지를 받는 동안
+  CPU0에서 `sched_exec`을 호출한다. PID 1이 만든 완료 객체와 커널 스택을
+  끝까지 공유한다. 이번에는 `select_task_rq_fair`, `__migrate_task`,
+  `try_to_wake_up`을 ARM으로 실행한다. CPU2 실행 큐는 비어 있는 상태에서
+  시작한다. 호스트는 PID 1의 깨움 성공, 이동 CPU, 실행 큐 삽입을 대입하지 않는다.
+- 동등한 용량의 네 그룹에 초기 부하 2048·1024·0·1024를 준다. CPU1과
+  CPU3은 부하만 모의한다. CPU0에서 PID 1이 잠들면 실행 중이던 부하
+  한 단위가 빠진다. `sd_init_MC`와 `cpu_attach_domain`을 실행해
+  `sd_llc_id`를 얻는다. 실제 루트 도메인 등록은 대체한다.
+- MC 기본 플래그 `0x22f`와 `sched_wake_to_idle=0`을 유지한 대조군은
+  두 절전 모드와 세 거절 위치에서 6건이다. `sched_exec`은 CPU2를
+  선택하지만 잠든 뒤에는 CPU0으로 깨운다. CPU0 등록까지만 검사한다.
+- CPU2 등록 48건은 시험용 도메인에서 `SD_WAKE_AFFINE`을 빼고
+  `SD_BALANCE_WAKE`를 넣는다. 캐시 공유 플래그와 `TTWU_QUEUE`를 각각
+  켜고 끄며 두 IPI 순서도 바꾼다. 기능 비트는 ARM 검사 명령에서,
+  캐시 ID는 도메인 등록 뒤에 확인한다. 기능이 켜져야 `cpus_share_cache`의
+  실제 비교 피연산자 두 개도 읽힌다. 이 조건은 실기기 설정을 추정한 값이 아니다.
+- 캐시 ID가 다르고 기능이 켜진 12건에서만 CPU2의 `wake_list`에
+  PID 1의 노드가 하나 남아 있어야 한다. IRQ 전달 후 `scheduler_ipi`가
+  `sched_ttwu_pending`을 호출해 목록을 비운다. 나머지 36건은 CPU0이
+  CPU2 실행 큐에 바로 등록한다. 양쪽에서 CFS 트리 삽입과 상태 전환은
+  한 번씩 일어나야 한다. 다른 객체 통지, 맞지 않는 상태 마스크와
+  IRQ 전후 중복 깨움도 검사한다. 등록 직후에는 CPU2의 현재 태스크가
+  여전히 idle이다. 이후 태스크 선택, 스택 복원, 대기 반환을 따로 확인한다.
+- CPU0의 교체 스택 진입과 작업자 배치, 시계와 RCU 관리, 절전 거절,
+  인터럽트 전달 순서와 GIC 레지스터, IRQ 진입·종료 회계는 모의한다.
+  두 CPU를 교대로 실행한다. 실제 동시 실행·물리적 깨움·사용자 모드
+  진입과 재부팅 뒤 기록 보존은 검증 범위 밖이다.
+
 ## 무엇을 실행하는가
 
 | 검사 | 실제 코드와 입력 | 대체한 부분과 판정 한계 |
