@@ -148,7 +148,7 @@ class AfterMove(Credit):
             return Wake.track(self, u, addr, size, key)
         super().track(u, addr, size, key)
 
-    def block(self):
+    def begin_wait(self):
         u, s, rd = self.u, self.s, self.rd
         self.picking = True
         assert u.reg_read(UC_ARM_REG_PC) == s['schedule']
@@ -165,9 +165,19 @@ class AfterMove(Credit):
         # The source used the preemption path, but the destination now
         # enters the queued wait path. No completion has run yet.
         self.early, self.picking, self.phase = False, False, 'block'
-        self.execute(s['wait_for_completion'], s['tick_nohz_idle_enter'])
+
+    def block(self):
+        self.begin_wait()
+        self.execute(self.s['wait_for_completion'], self.s['tick_nohz_idle_enter'])
+        assert self.events == ['wait', 'block'] and not self.writes and not self.rd(self.obj)
+        assert self.rd(self.obj - 12) == 1
+        self.unlocked(self.obj + 4)
+        self.unlocked(INIT + 1096)
+        self.record_idle()
+
+    def record_idle(self):
+        u, s, rd = self.u, self.s, self.rd
         self.node_state(True)
-        assert self.events == ['wait', 'block'] and not self.writes and not rd(self.obj)
         assert rd(INIT) == 2 and rd(TI + 20) == 2 and not rd(INIT + ON_CPU)
         assert not rd(INIT + ON_RQ) and not rd(INIT + QUEUED)
         assert self.switches == [(TASK, INIT), (INIT, TASK)]
@@ -175,10 +185,10 @@ class AfterMove(Credit):
         assert rd(self.src + CURR) == AUX and rd(self.src + NR) == 1
         assert not any(rd(self.rq + field) for field in (NR, CFS_NR, H_NR, LEFT, WAKE_LIST))
         assert sorted(self.queue_ops) == [(20, self.node), (24, self.node)]
-        for lock in (self.obj + 4, self.rq, self.src, INIT + 1096):
-            self.unlocked(lock)
+        self.unlocked(self.rq)
+        self.unlocked(self.src)
         assert self.wake_ops == ['dequeue_task', 'dequeue_task_fair']
-        assert self.states == [(0, 2)] and self.obj == self.original and rd(self.obj - 12) == 1
+        assert self.states == [(0, 2)] and self.obj == self.original
         assert not self.masked() and rd(IDLE + 4) == 1 and not rd(IDLE)
         # IRQ and switch cells are single-assignment; the second dispatch
         # must not overwrite the evidence of the first.
@@ -189,14 +199,22 @@ class AfterMove(Credit):
         self.frames[INIT] = bytes(u.mem_read(TI, 8192))
         self.idle = u.context_save()
 
-    def notify(self):
+    def start_notify(self):
         self.phase, self.source = 'notify', True
         u, s = self.u, self.s
         u.context_restore(self.worker)
         assert u.reg_read(UC_ARM_REG_PC) == s['cpu_stop_signal_done']
         self.sent = []
         self.send = (RESCHED,)
-        u.emu_start(s['cpu_stop_signal_done'], END, count=self.worker_limit)
+
+    def notify(self):
+        self.start_notify()
+        self.finish_notify()
+        self.check_enqueued()
+
+    def finish_notify(self):
+        u, s = self.u, self.s
+        u.emu_start(u.reg_read(UC_ARM_REG_PC), END, count=self.worker_limit)
         assert u.reg_read(UC_ARM_REG_PC) == (s['e470s_exec_step'] if self.pause else END)
         self.worker = u.context_save()
         rd = self.rd
@@ -207,6 +225,9 @@ class AfterMove(Credit):
         self.node_state(True)
         for lock in (self.obj + 4, self.rq, self.src, INIT + 1096):
             self.unlocked(lock)
+
+    def check_enqueued(self):
+        rd = self.rd
         assert self.selections == [4, 16] and self.picks == [2]
         assert self.states == [(0, 2), (2, WAKING), (WAKING, 0)]
         assert self.enqueued == [(k, 0) for k in ('enqueue_task_fair', '__enqueue_entity', 'ttwu_do_wakeup')]
@@ -245,6 +266,10 @@ class AfterMove(Credit):
                               'picked', 'clear', 'curr', '__switch_to', 'restored', 'finish_task_switch']
         assert self.switches == [(TASK, INIT), (INIT, TASK), (TASK, INIT)]
         assert rd(self.rq + CURR) == self.selected == INIT and rd(INIT + ON_CPU) == 1
+        self.check_returned()
+
+    def check_returned(self):
+        u, rd, s = self.u, self.rd, self.s
         assert not rd(IDLE) and not rd(TASK + ON_CPU) and not rd(self.rq + LEFT)
         assert u.reg_read(UC_ARM_REG_SP) == TI + TOP and not rd(TI + 4) and not self.masked()
         assert self.obj is None and self.writes == [(0, 1), (1, 0)]
