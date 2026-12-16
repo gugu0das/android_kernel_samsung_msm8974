@@ -196,6 +196,45 @@ python3 -B tools/testing/e470s/check_irq_pick.py "$O/arm.raw" "$O/System.map"
 시계, 이전 절의 하드웨어 대체 범위는 유지한다. 실제 기기의 PID 1 대기
 복귀나 ELF 적재, Android 사용자 공간 실행은 이 시험의 판정 범위 밖이다.
 
+### PID 1의 stopper 완료 대기와 복귀
+
+같은 수정본 `9f7c45ccc73`의 압축 전 ARM 커널, 심벌표, 내장 설정 해시를
+검사한다. 시험별로 새 ARM 상태를 만들며 한 시험 안에서는 하나의 메모리를
+유지한다.
+
+```sh
+python3 -B tools/testing/e470s/check_stopper_wait.py "$O/arm.raw" "$O/System.map"
+```
+
+- CPU0에서 `sched_exec`을 직접 호출한다. 커널의 `stop_one_cpu`가 스택에
+  만든 완료 객체의 주소를 작업 큐 등록 때 읽어 두고 `cpu_stop_signal_done`,
+  `complete`, `wait_for_completion`에서 같은 주소인지 확인한다. 객체 수명
+  안에서만 `done` 쓰기 명령과 값을 대조한다.
+- `credit`은 작업 등록 중 선점 요청을 모의 입력으로 준다. 선점 경로로
+  PID 1이 전환되고 작업자가 먼저 통지한다. `queued`는 PID 1이 먼저
+  배타적 대기 노드를 등록하고 `schedule_timeout(MAX_SCHEDULE_TIMEOUT)`을
+  호출한다. 이때 사용한 커널 경로에는 만료 시각이 없다.
+- `other`는 별도 초기화한 객체에만 `complete`를 호출하고 `no-signal`은
+  작업자 실행을 보류한다. 두 조건 모두 원래 객체의 `completion_done`을
+  세 번 호출한다. 매번 미완료, 같은 대기 노드, PID 1의 비실행 상태,
+  대기 반환 없음이 확인돼야 한다. 세 번은 시험의 관찰 범위다.
+  이후 원래 작업을 처리해 같은 대기에서 정상 복귀하는지 확인한다.
+- CPU0의 `__switch_to`가 실제 호출자 스택을 저장하고 CPU2에서 앞 절의
+  IRQ 복귀와 CFS 선택, `__switch_to` 복원을 실행한다. 대기 노드를
+  등록했다면 한 번 제거한 뒤 완료를 한 번 소비해야 한다. 메모리 링의
+  `S8_WAIT_OUT=2`, `S6_STOP_RET=0`, 세 셀 `S2`·`R2`·`W2`의 CRC와
+  `sched_exec` 호출자의 시험 반환 주소까지 검사한다.
+- CPU0의 교체 대상 스택 진입, 작업자 실행 시점, 실행 큐 구성과 전송 측
+  잠금 소유, 시계, RCU, IRQ 전달, `select_task_rq_fair`, `wake_up_process`,
+  `__migrate_task`, 기록 허용 상태와 `try_to_wake_up` 결과는 모의 조건이다.
+  완료 객체 잠금과 대기열 순회, 통지와 소비는 ARM 코드를 실행한다.
+  CPU 간 실제 이동과 기기 부팅, 메모리 링의 재부팅 후 보존은 검증하지 않는다.
+
+두 절전 모드, 세 거절 위치, 두 IPI 전달 방식으로 조건별 12건이 통과해야 한다.
+`left`는 `__wake_up_common`의 남은 배타적 깨움 횟수다. 통지 시점의
+`done`은 두 경로 모두 1이고 `S8_CREDIT`과 `S8_WAKE`의 인자는 각각
+`!left`로 계산한 0과 1이다.
+
 ## 무엇을 실행하는가
 
 | 검사 | 실제 코드와 입력 | 대체한 부분과 판정 한계 |
