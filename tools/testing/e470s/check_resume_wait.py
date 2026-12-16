@@ -1,17 +1,17 @@
 """INT55: continue CPU2's post-MMU idle exit to the original sched_exec caller.
 
-Use one ARM VM per IRQ policy. The host alternates the two CPU contexts,
+Use one ARM VM per IRQ and publication order. The host alternates the two CPU contexts,
 supplies the idle resume point, IRQ timing, hardware, load and topology.
 The stopper starts on a modeled worker stack. PID 1 saves its own frame.
 """
 import argparse
 from pathlib import Path
 
-from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
+from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_SP
 
 from check_handoff_lock import Window, layout
 from check_idle_abort import END, IDLE, SENDER, TASK
-from check_irq_pick import CURR, INIT, ON_CPU, ON_RQ, RING
+from check_irq_pick import CURR, INIT, ON_CPU, ON_RQ, RING, hook
 from check_pc_balance import exercise
 from check_resume_irq import ResumePath
 from check_rpm_route import pinned
@@ -21,8 +21,10 @@ from check_timer_resched import RESCHED
 
 
 class ResumeWait(AfterMove, ResumePath):
-    def __init__(self, scenario, reg):
-        super().__init__(False, None)
+    def __init__(self, scenario, reg, pause=None):
+        assert pause in (None, 'S8_SIG_OUT')
+        super().__init__(False, pause)
+        self.order = []
         assert scenario in ('live', 'pending')
         self.scenario, self.reg = scenario, reg
         self.delivered = scenario == 'live'
@@ -77,6 +79,34 @@ class ResumeWait(AfterMove, ResumePath):
         assert self.rd(self.rq + CURR) == TASK and self.rd(TI + 20) == 2
         self.node_state(True)
         self.stalled = self.snapshot()
+        # Watch the original generation until both CPUs finish. Never
+        # dereference the retired completion when the worker runs last.
+        self.first = self.rd(self.s['e470s_s7_first'])
+        self.gen = self.rd(self.s['watched_gen'])
+        assert self.gen and self.first == (self.gen | 130)  # CPU2 token
+        hook(self.u, self.s['e470s_s7_report'], self.publication, 'report')
+        hook(self.u, self.s['e470s_slot_end'], self.publication, 'close')
+
+    def publication(self, u, addr, size, key):
+        rd, s = self.rd, self.s
+        assert rd(s['e470s_s7_first']) == self.first
+        stack = u.reg_read(UC_ARM_REG_SP) & ~8191
+        if key == 'report':
+            assert stack == WORK_TI and self.marks()[-1] == ('S8_SIG_OUT', 0)
+            assert rd(s['slot_live']) == int(not self.pause)
+            assert rd(s['watched_gen']) == (0 if self.pause else self.gen)
+            self.check_slot(27, None)
+            self.check_slot(WAIT, 'W2' if self.pause else None)
+            if self.pause:
+                assert self.obj is None and self.marks()[-2] == ('S6_STOP_RET', 0)
+                self.closed = self.snapshot()
+        else:
+            assert stack == TI and self.marks()[-1] == ('S8_WAIT_OUT', 2)
+            assert rd(s['slot_live']) and rd(s['watched_gen']) == self.gen
+            assert self.obj is None and self.writes == [(0, 1), (1, 0)]
+            self.check_slot(WAIT, 'W2')
+            self.check_slot(27, None if self.pause else 'F2')
+        self.order.append(key)
 
     def wake_irq(self):
         if self.delivered:
@@ -92,19 +122,29 @@ class ResumeWait(AfterMove, ResumePath):
         self.block()
         self.no_signal()
         self.notify()
-        # The worker publishes its first-read sample only after signalling.
-        self.check_slot(27, 'F2')
+        # Both runs have signalled and unlocked the same live object.
+        assert self.obj == self.original and self.writes == [(0, 1)]
+        assert self.order == ([] if self.pause else ['report'])
+        assert self.marks()[-1] == (('S8_WAKE', 1) if self.pause else ('S8_SIG_OUT', 0))
+        sample = None if self.pause else 'F2'
+        self.check_slot(27, sample)
         self.check_slot(WAIT, None)
         self.resume_caller()
         assert self.u.reg_read(UC_ARM_REG_PC) == END
         assert self.rd(self.pending) == (0 if self.delivered else 4)
         assert self.scheduled == ([1, 1] if self.delivered else [])
         assert self.rd(self.peer) == 1 << 4 and not self.rd(self.s['slot_writers'])
-        self.check_slot(27, 'F2')
+        assert self.order == (['close', 'report'] if self.pause else ['report', 'close'])
+        assert not self.rd(self.s['watched_gen']) and not self.rd(self.s['slot_live'])
+        self.check_slot(27, sample)
+        self.check_slot(WAIT, 'W2')
         self.returned = self.snapshot()
-        assert changed(self.stalled, self.returned) == [WAIT, 27]
-        print('PASS caller', self.scenario, self.events, self.writes,
-              'IRQ', len(self.scheduled), 'S8_WAIT_OUT=2 S6_STOP_RET=0')
+        if self.pause:
+            assert self.closed == self.returned
+        assert changed(self.stalled, self.returned) == ([WAIT] if self.pause else [WAIT, 27])
+        print('PASS caller', self.scenario, self.order, self.events, self.writes,
+              'IRQ', len(self.scheduled), 'W2 S8_WAIT_OUT=2 S6_STOP_RET=0',
+              's7-first', sample or 'blank')
 
 
 def changed(first, last):
@@ -115,18 +155,28 @@ def changed(first, last):
 def compare(path):
     raw, s = pinned(path, '55')
     reg = layout(path.read_bytes())
-    results = {}
-    for scenario in ('live', 'pending'):
-        probe = ResumeWait(scenario, reg)
-        handoff = Window('55', 'resume', 'scm_call_atomic1', 'H', reg)
-        assert exercise(raw, s, 'fixed', 3, 2, handoff=handoff, post_resume=probe) == 1
-        probe.verify()
-        results[scenario] = probe
-    live, held = results['live'], results['pending']
-    assert live.marks() == held.marks()
-    assert changed(live.stalled, held.stalled) == [3, 9]
-    assert changed(live.returned, held.returned) == [3, 9]
-    print('PASS only RX slots differ between delivery policies before and after completion')
+    pairs = {}
+    for pause in (None, 'S8_SIG_OUT'):
+        results = {}
+        for scenario in ('live', 'pending'):
+            probe = ResumeWait(scenario, reg, pause)
+            handoff = Window('55', 'resume', 'scm_call_atomic1', 'H', reg)
+            assert exercise(raw, s, 'fixed', 3, 2, handoff=handoff, post_resume=probe) == 1
+            probe.verify()
+            results[scenario] = probe
+        live, held = results['live'], results['pending']
+        assert live.marks() == held.marks()
+        assert changed(live.stalled, held.stalled) == [3, 9]
+        assert changed(live.returned, held.returned) == [3, 9]
+        for scenario, probe in results.items():
+            if pause:
+                normal = pairs[scenario]
+                assert normal.stalled == probe.stalled and normal.first == probe.first
+                assert normal.events == probe.events and normal.writes == probe.writes
+                assert changed(normal.returned, probe.returned) == [27]
+            else:
+                pairs[scenario] = probe
+    print('PASS only RX slots differ by IRQ delivery, only s7-first differs by report order')
 
 
 if __name__ == '__main__':
