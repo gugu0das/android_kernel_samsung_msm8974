@@ -191,9 +191,6 @@ class Choice(ReturnPath):
         curr = self.rq + CURR
         u.hook_add(uc.UC_HOOK_MEM_WRITE, self.changed, begin=curr, end=curr + 3)
         wr(MM + 40, 2)
-        for task, _ in self.entries:
-            u.mem_write(THREAD[task], self.frames[task])
-            assert rd(THREAD[task] + 12) == task
         wr(s['ring'], RING)
         wr(RING, 0x4d474f4c)
         wr(s['slot_crc'], CRC)
@@ -211,6 +208,16 @@ class Choice(ReturnPath):
         self.result = s['__schedule'] + 0x228
         assert rd(self.result) == 0xe1a09000
         hook(u, self.result, self.observe, 'picked')
+        self.install_frames()
+
+    def install_frames(self):
+        for task, _ in self.entries:
+            self.u.mem_write(THREAD[task], self.frames[task])
+            assert self.rd(THREAD[task] + 12) == task
+        self.watch_return()
+
+    def watch_return(self):
+        u, s, rd = self.u, self.s, self.rd
         # Common saved return PC, produced by the BL in __schedule.
         resume, = {rd(THREAD[t] + 64) for t, _ in self.entries}
         assert resume == s['__schedule'] + 0x568
