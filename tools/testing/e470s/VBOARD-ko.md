@@ -363,6 +363,40 @@ python3 -B tools/testing/e470s/check_stopper_after_move.py "$O/arm.raw" "$O/Syst
 실행 큐는 모의 조건이다. 동시 실행 환경의 지연 시간이나 실제 부팅 진행을
 이 결과에서 추정하지 않는다.
 
+### 대기 노드가 연결된 뒤 실행 큐에서 빠지기 전의 통지
+
+앞 절과 같은 고정 입력을 쓴다.
+
+```sh
+python3 -B tools/testing/e470s/check_stopper_race.py "$O/arm.raw" "$O/System.map"
+```
+
+CPU2가 PID 1을 처음 선택하고 `wait_for_completion`에서 대기 노드를
+연결한 뒤 완료 잠금을 푼다. 앞의 두 조건은 `schedule_timeout`이 호출한
+`schedule` 입구에서 태스크 상태 2, `on_rq=1`, `on_cpu=1`과 노드 양방향
+링크를 확인하고 CPU0 작업자를 재개한다. 시험 내부의 `block`은
+`schedule_timeout` 진입을 뜻한다. 실제 이탈은 별도로 관측한다.
+
+고정 ARM 빌드에서는 `kernel/sched/core.c`의 `ttwu_remote`가
+`try_to_wake_up`에 인라인됐다. 최초 읽기(+0x4c)와 실행 큐 잠금 후
+재검사(+0x90)의 기계어와 읽힌 레지스터, 잠금 소유자, 잠금 해제 후
+분기값(+0xc8)을 확인한다. 일반 경로에서는 `on_cpu` 읽기(+0xd4)도 확인한다.
+
+- `light`는 CPU0이 그대로 잠금을 잡는다. PID 1의 실행 큐 소속과
+  실행 CPU가 유지돼야 한다. 현재 태스크를 다시 고를 때 CFS 트리에
+  엔티티를 되넣는 `__enqueue_entity`는 깨움에 따른 `enqueue_task`와 구분한다.
+- `recheck`는 CPU0을 잠금 호출(+0x74) 직전에 멈춘다. CPU0이 완료 잠금과
+  PID 1의 PI 잠금을 유지하는 동안 CPU2가 실행 큐 이탈과 idle 전환을 끝낸다.
+  CPU0을 같은 명령에서 재개하고 잠금 후 재검사와 일반 깨움 경로를 추적한다.
+- `asleep`은 CPU2가 idle로 돌아간 뒤 CPU0이 처음 읽는 대조군이다.
+  두 이탈 경로 모두 `on_rq` 해제, `on_cpu` 해제, 실행 큐 재등록,
+  CPU2 실행 재개의 쓰기 순서를 확인한다.
+
+같은 메모리에서 CPU별 ARM 문맥을 번갈아 실행한다. 초기 부하와 시계,
+인터럽트 전달 및 작업자 실행 순서를 모의하고, 경합 중 호스트에서 잠금을
+풀거나 큐와 태스크 상태를 쓰지 않는다. 각 순서마다 절전 모드 2종,
+진입 거절 위치 3곳과 최초 IPI 전달 순서 2종을 조합한다.
+
 ## 무엇을 실행하는가
 
 | 검사 | 실제 코드와 입력 | 대체한 부분과 판정 한계 |
