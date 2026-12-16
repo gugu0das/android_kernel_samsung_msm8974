@@ -32,6 +32,8 @@ WAIT = 7
 
 
 class Stopper(Choice):
+    return_cpu = 2
+
     def __init__(self, trial, reverse):
         super().__init__({}, [(INIT, LOW)], 'open', reverse)
         self.trial = trial
@@ -193,7 +195,8 @@ class Stopper(Choice):
                 assert b == int(not self.left[0])
                 self.node_state(not self.early)
             if key == 'S8_WAIT_OUT':
-                assert state == TI and b == 2 and rd(self.obj) == 0
+                assert state == TI and b == rd(TI + 20) == self.return_cpu
+                assert rd(self.obj) == 0
                 assert not rd(s['e470s_exec_signal']) and self.writes == [(0, 1), (1, 0)]
                 self.node_state(False)
                 self.events.append('out')
