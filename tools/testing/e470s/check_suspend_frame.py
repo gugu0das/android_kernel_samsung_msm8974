@@ -64,20 +64,22 @@ def expected(case, phase):
         return prefix + '....' + after[1:] + '......'
     earlier = 'ABC' if phase == 'P' else '...'
     later = 'SWI' + result + 'JO'
-    skip = dict(P=0, C=0, S=1, W=2, I=3, M=3, H=3, Z=4, T=4, G=4)[phase]
+    skip = dict(P=0, C=0, S=1, W=2, I=3, M=3, Q=3, q=3, t=3, u=3, H=3, Z=4, T=4, G=4)[phase]
     return prefix + earlier + after + '.' * skip + later[skip:]
 
 
-def test(boot):
+def test(boot, version="53"):
     root = Path(__file__).parent
     common = (root / 'vboard_int50.json').read_bytes()
-    manifest = json.loads((root / 'vboard_int53.json').read_bytes())
+    manifest = json.loads((root / ('vboard_int' + version + '.json')).read_bytes())
     assert digest(common) == manifest['common_manifest']
     pins = json.loads(common)
-    pins['builds']['53'] = manifest
-    image, syms, _, _ = read_boot(boot, '53', pins)
+    pins['builds'][version] = manifest
+    image, syms, _, _ = read_boot(boot, version, pins)
     snapshots = {}
     for index, (case, site, phase) in enumerate(SITES + EXTRA):
+        if version == '54' and site == '_remote_spin_lock_rlock_id':
+            phase = 't'
         observer = Observer(case, site, expected(case, phase))
         veto = case == 'veto'
         pc.exercise(image, syms, 'fixed', 3, 2, veto_probe=veto,
@@ -103,7 +105,8 @@ def test(boot):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('boot', type=Path)
+    parser.add_argument('--version', choices=('53', '54'), default='53')
     args = parser.parse_args()
     if not __debug__:
         parser.error('assertions required')
-    test(args.boot.read_bytes())
+    test(args.boot.read_bytes(), args.version)

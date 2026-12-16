@@ -29,6 +29,13 @@ class Observer:
         self.snapshot = None
         self.width = 8 * (11 + len(expected))
 
+    def reach(self, u, s, start):
+        u.emu_start(start, s[self.site], count=20000)
+        return s[self.site]
+
+    def after_sample(self, u, s):
+        pass
+
     def run(self, u, s, start, case, veto):
         def read(addr):
             return struct.unpack('<I', u.mem_read(addr, 4))[0]
@@ -68,12 +75,11 @@ class Observer:
         write(s['slot_crc'], sgi.CRC)
         u.mem_write(cells, b'.' * self.width)
         write(s['slot_live'], 1)
-        addr = s[self.site]
         # Stop before any existing mocked callbacks can redirect the PC.
         # Invalidate previously translated blocks at the temporary stop,
         # including loop iterations executed on an earlier retry.
         u.ctl_flush_tb()
-        u.emu_start(start, addr, count=20000)
+        addr = self.reach(u, s, start)
         u.ctl_flush_tb()
         assert u.reg_read(UC_ARM_REG_PC) == addr, self.site
         assert u.reg_read(UC_ARM_REG_CPSR) & 128
@@ -90,6 +96,7 @@ class Observer:
         self.snapshot = bytes(u.mem_read(cells + 96, self.width - 96))
         assert self.snapshot[16:] == b'.' * (self.width - 112)
         u.context_restore(ctx)
+        self.after_sample(u, s)
         u.emu_start(addr, END, count=20000)
         assert u.reg_read(UC_ARM_REG_PC) == END
         assert read(s['slot_writers']) == 0

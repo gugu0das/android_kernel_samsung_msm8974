@@ -2,6 +2,52 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## 2026-12-16 KST · INT54 CPU2 클러스터와 S:7 인계 관측
+
+| 구분 | 결과 |
+|---|---|
+| 비교 기준 | INT53 `eac9c6791fa` · 통합 기준 `3ac7ea91610` |
+| 계측 빌드 | [7cb97e7acd8](https://github.com/gugu0das/android_kernel_samsung_msm8974/commit/7cb97e7acd80ce5b046fe43518bdfb3a27960a02) · `I54_3AC7EA91` · `S44V5` |
+| 고정 입력 | [INT53](vboard_int53.json) · [INT54](vboard_int54.json) · 기존 INT50 공통 매니페스트 |
+| 실기기 | INT53 첫 일반 부팅에서 CPU2에 PID 1 등록 후 SGIR 쓰기 확인. 두 시점 모두 `M2`. 수신, 절전 반환, PID 1 재개는 미관측. 앞선 3.4 복구 세션은 제외 |
+| 판단 | 정상 진행과 서로 다른 두 잠금 경합에서 모두 같은 표식이 나왔다. 교착이나 하드웨어 장애는 미확정. INT54는 진단만 변경했고 실기기 결과는 아직 없다 |
+
+[삼성 3.4](https://github.com/gugu0das/android_kernel_samsung_msm8974/blob/5cc10ab0f1b1af614dbfa24fba23ec592f95ad78/arch/arm/mach-msm/msm-pm.c#L1270)는
+`cpu_cnt_lock`과 DT의 동기화 허용 여부를 사용한다. 부팅 확인된 3.4의 네 DT에서 PM이 참조한
+레벨 노드에는 `qcom,allow-synced-levels`가 없다.
+[LG G2 CAF 3.10](https://github.com/CAFans/android_kernel_lge_msm8974/blob/251c5495f8380c0d8d6c21282a83cb394fcbc41f/drivers/cpuidle/lpm-levels.c#L1031)과
+현행 3.10은 클러스터 락을 잡은 채 L2 플래그를 계산하고 S:7을 얻은 뒤 클러스터 락을 놓는다.
+세 이미지의 r00/r03 × 두 칩에서 SFPB 공급자와 8개 슬롯을 확인했다.
+같은 증상을 해결했다는 직접 근거가 없어 인계 순서와 정책을 유지했다.
+
+**표식 판독**
+
+기존 두 시점의 CPU2 상태만 읽는다. `M2`는 콜백 직전, `m2`는 클러스터 없음,
+`Q2/q2`는 클러스터 락 호출 직전과 획득 후, `t2/u2`는 S:7 호출 직전과 획득 후다.
+`H2`는 클러스터 락 해제와 콜백 반환 뒤이며 캐시 정리와 펌웨어 호출보다 앞이다.
+`Q2`와 `t2`는 정상 통과 중에도 관측된다. 두 표본으로 대기 시간이나 전원 차단을 판정할 수 없다.
+기존 상태 워드와 27개 슬롯을 재사용한다. 대기 루프, MMU 비활성 구간, 초기 복귀 경로에
+출력, 잠금, 대기를 추가하지 않았다.
+
+**재현 명령**
+
+```sh
+python3 -B tools/testing/e470s/check_handoff_lock.py "$INT53" "$INT54" "$ROLLBACK"
+python3 -B tools/testing/e470s/check_suspend_frame.py --version 54 "$INT54"
+```
+
+- 최종 IMG에서 재추출한 ARM 코드로 빌드별 8개 지점 × 취소·정상 복귀 16건과 독립 콜백 대조 8건을 확인했다.
+  INT53의 2가지 표본이 INT54에서 6가지로 나뉜다. CPU1이 같은 락을 획득·해제하는 ARM 코드,
+  CPU2의 재시도와 SFPB 루프를 실행했다. 다른 소유자 값을 세 번 읽고 해제된 뒤 CPU2의 값 130을 읽었다.
+  취소 후 정상 재시도와 조기 반환을 대조했다. 코어 교대, 시각, IRQ 전달, MMIO 중재와 펌웨어의 해제는 모의다.
+- CPU PM 진입 거절 24건에서 하위 절전 진입 0건, 재시도 12건 성공. SGI 33건과 PID 1 깨움 순서 72건 통과.
+  ARM 커널과 17개 모듈을 빌드하고 INT53과 부트 레이아웃, 설정, 램디스크와 네 DT의 일치를 확인했다.
+- LogKit 수집 절차를 유지한다. 새 판독기는 INT53을 거부하며 기존 판독기는 같은 INT53 기록을 읽었다.
+  합성 세션 99건에서 48건을 식별하고 51건을 미확인으로 분리했다. 링 경계 357건과 꼬리 유실도 시험했다.
+  배포 파일 두 개를 다시 내려받아 바이트를 대조하고 잠금과 판독 시험을 재실행했다.
+
+**다음 확인** 첫 INT54 일반 부팅에서 두 표본을 같은 시도의 절전 반환, 수신 IRQ, PID 1 복원 표식과 대조한다.
+
 ## 2026-12-16 KST · INT53 CPU2 절전 준비 오류 처리와 복귀 경계
 
 | 항목 | 확인 결과 |

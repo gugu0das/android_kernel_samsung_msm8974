@@ -29,7 +29,9 @@ LOCAL_EVT, BC_EVT, SET_MODE = D + 0x1c000, D + 0x1d000, D + 0x3900
 def exercise(image, s, profile, mode, other, veto_probe=False, *,
              count_fixed=False, reject_entry=False, timer_policy='cluster',
              veto_errno=1, deadlines=None, idle_veto=None, observer=None,
-             saw_retry=False):
+             saw_retry=False, handoff=None):
+    if handoff is not None:
+        assert profile == 'fixed' and mode == 3 and not veto_probe
     if saw_retry:
         assert profile == 'fixed' and mode == 3 and not veto_probe
     if idle_veto is not None:
@@ -141,9 +143,14 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
         elif name == '_remote_spin_lock_rlock_id':
             assert masked() and b == 130, (a, b)
             events.append('handoff')
+            if handoff is not None:
+                handoff.enter(a, b)
+                return  # Run the linked dispatcher and polling loop.
         elif name == 'scm_call_atomic1':
             assert masked() and (a, b, c) == (1, 2, 0), (a, b, c)
             events.append('scm')
+            if handoff is not None:
+                handoff.monitor()
             if old:
                 assert rd(s['cpu_count']) == 1
             if not old and case == 'early':
@@ -301,6 +308,9 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
         # matching and non-matching DT identities. Here model its result.
         wr(s['jactive_idle'], 1)
         hooks.append('warn_slowpath_null')
+    if handoff is not None:
+        handoff.install(u, s, rd, wr)
+        hooks.append('uncached_logk')
     for name in hooks + watches:
         addr = s[name]
         u.hook_add(uc.UC_HOOK_CODE, hook, name, begin=addr, end=addr)
