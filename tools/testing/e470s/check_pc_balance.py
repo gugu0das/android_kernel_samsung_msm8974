@@ -150,7 +150,11 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
             assert masked() and (a, b, c) == (1, 2, 0), (a, b, c)
             events.append('scm')
             if handoff is not None:
-                handoff.monitor()
+                result = handoff.monitor()
+                if result is not None:
+                    # Only direct SCM fallthrough supplies an ARM return value.
+                    assert case == 'abort' and -(1 << 31) <= result < (1 << 31)
+                    val = result & 0xffffffff
             if old:
                 assert rd(s['cpu_count']) == 1
             if not old and case == 'early':

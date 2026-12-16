@@ -2,6 +2,35 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT55 · S:7 획득 뒤 일반 반환과 복귀 경로
+
+[INT55 고정 입력](vboard_int55.json)에서 추출한 ARM 명령으로 검사했다. 새 INT55 실기기 로그는 없었다.
+기존 첫 판독값 조합은 반복하지 않았다. 이번 관측은 CPU2가 클러스터 잠금을 놓고
+`scm_call_atomic1`에 도달한 시점부터다. 이때 CPU0 표본을 채취하는 순서를 모의했다.
+
+```sh
+python3 -B tools/testing/e470s/check_s7_return.py "$INT55"
+```
+
+| 모의 입력 | 실제 ARM 호출자에서 확인한 결과 | 같은 시도의 표식 |
+|---|---|---|
+| SCM 일반 반환 0 | 콜백 반환 0 → ARM 취소 경로 → `cpu_suspend` 반환 1 | `F2`, `H2 · H2`, `T2`, 후정리 `d2` |
+| SCM 일반 반환 −5 | 호출 직후 −5 확인 → 콜백 반환 0 → `cpu_suspend` 반환 1 | 위와 동일 |
+| MMU 복원 뒤 재개 지점부터 실행 | SCM 일반 반환 경로를 거치지 않고 `cpu_suspend` 반환 0 | `F2`, `H2 · H2`, `Z2`, 후정리 `D2` |
+
+- 위 3가지에 잠금 해제와 토큰 유지 가정을 각각 조합했다. 6건에서 취소, 재개, 매핑 거절, 조기 복귀까지 24회 전이를 확인했다.
+  같은 경로의 28칸 기록은 두 가정에서 바이트 단위로 일치했다. 유지 가정에서 다음 CPU2 요청은
+  새로 소유권을 얻지 않고도 기존 토큰 130을 읽었다. 이는 모의 중재 규칙에서 얻은 반례다.
+- [삼성 3.4](https://github.com/gugu0das/android_kernel_samsung_msm8974/blob/5cc10ab0f1b1af614dbfa24fba23ec592f95ad78/arch/arm/mach-msm/msm-pm.c#L490)는 조건부로 인계 잠금을 얻는다.
+  [LG G2 CAF](https://github.com/CAFans/android_kernel_lge_msm8974/blob/251c5495f8380c0d8d6c21282a83cb394fcbc41f/drivers/power/qcom/msm-pm.c#L218)와
+  [INT55](../../../drivers/power/qcom/msm-pm.c#L219)도 SCM 일반 반환 시 콜백이 0을 반환한다.
+  [ARM 취소 코드](../../../arch/arm/kernel/sleep.S#L89)가 이를 1로 바꾼다. `T2`로 SCM 오류 번호를 구분할 수 없다.
+- 펌웨어 명령 자체, 물리적인 잠금 해제, 전원 상태, IRQ 전달과 PID 1 재개는 미검증이다.
+  호스트에서 SCM 반환값과 MMU 복원 지점, SFPB 중재, 코어 교대와 시간을 모의했다. 제품 동작 변경은 없다.
+
+**다음 확인** INT55 첫 일반 부팅에서 같은 세대의 `suspend-result`가 `T2`, `Z2`, 미관측 중 어느 것인지 확인한다.
+`H2` 단독으로는 SCM 호출이나 잠금 해제를 단정할 수 없다.
+
 ## INT55 · CPU2 S:7 첫 판독과 같은 시도 구분
 
 [계측 코드](https://github.com/gugu0das/android_kernel_samsung_msm8974/commit/53fcda67a39d44fb5582d02ebd7e97494dd4d2a8) · 기준 `8f72a13fce1` · 빌드 `I55_8F72A13F` · `S44V6` · [고정 입력](vboard_int55.json)
