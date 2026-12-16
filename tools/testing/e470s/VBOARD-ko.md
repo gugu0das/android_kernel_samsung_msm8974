@@ -157,6 +157,45 @@ python3 -B tools/testing/e470s/check_irq_schedule.py "$O/arm.raw" "$O/System.map
 두 SVC 대조가 통과하고 마지막 줄에
 `PASS idle IRQ returns 156 schedule entries 102 idle again 6`이 나와야 한다.
 
+### CPU2 CFS 선택과 커널 스택 복원
+
+같은 `9f7c45ccc73` 수정본의 ARM 커널, 심벌표, 내장 설정 해시를 검사한다.
+
+```sh
+python3 -B tools/testing/e470s/check_irq_pick.py "$O/arm.raw" "$O/System.map"
+```
+
+앞 절의 IRQ 복귀 시험에서 방송 타이머가 이미 대기한 경우를 사용한다.
+한 예외에 타이머→재스케줄 순으로 전달하거나 두 예외에 반대로 전달한다.
+두 절전 모드와 세 거절 위치를 조합한다. 선택 후보가 둘이면 삽입 순서도
+뒤집는다. 각 조건은 별도 상태에서 실행한다.
+
+- CPU2의 초기 실행 태스크는 idle이다. 루트 CFS 그룹, CPU 허용 범위,
+  태스크 상태, 큐 계수, 시각과 가상 실행시간을 합성한다. 경쟁 태스크도
+  `SCHED_NORMAL`, nice 0이다. 후보가 둘이면 각 `vruntime`에 1 ms와
+  40 ms를 번갈아 준다. 트리 삽입은 ARM `__enqueue_entity`가 수행한다.
+  송신 측의 락 소유와 IRQ 전달은 합성하며, 선택 시에는 커널의 실행 큐
+  잠금과 해제 코드를 실행한다. 스케줄러가 선택할 포인터를 주입하지 않는다.
+- `schedule`에서 인라인 `pick_next_task`의 CFS 경로를 따라간다.
+  `pick_next_task_fair`의 반환, 기존 태스크의 요청 비트 해제, `rq->curr`
+  쓰기, `E44_PICK` 호출의 순서를 검사한다. 첫 표식은 아직 idle 스택에 있다.
+- 후보별로 별도 ARM 환경에서 CPU0의 `schedule`을 실행한다. 후보가 다른
+  태스크에 실행권을 넘길 때 `__switch_to`가 저장한 8 KiB 스택과
+  `thread_info`를 CPU2 시험의 입력으로 사용한다. CPU 간 실제 이동,
+  원래 대기 호출자와 시간 관계는 재현하지 않는다. CPU2는 같은 커널의
+  `__switch_to`로 r4–r11, SP와 PC를 복원한다. 저장값과 대조한 뒤
+  `finish_task_switch`와 실행 큐 잠금 해제를 거쳐 합성 호출자의
+  `schedule` 반환 주소에서 멈춘다.
+- 기록 창과 링은 메모리에 준비한다. 표식 쓰기는 커널의
+  `e470s_slot_stamp`를 실행한다. 전환 직전과 반환 후 각각 8바이트 셀과
+  CRC를 확인한다. 창을 열어 둔 경우 PID 1만 `S2`와 `R2`를 남긴다.
+  선택 직후 다른 CPU에서 `e470s_slot_end`를 호출하는 대조는 기록 종료
+  조건을 주입한 것이다. 실제 링 덮어쓰기나 전원 리셋은 시험하지 않는다.
+
+여섯 행이 각각 12, 12, 24, 24, 12, 12건 통과해야 한다. RCU 부수 작업과
+시계, 이전 절의 하드웨어 대체 범위는 유지한다. 실제 기기의 PID 1 대기
+복귀나 ELF 적재, Android 사용자 공간 실행은 이 시험의 판정 범위 밖이다.
+
 ## 무엇을 실행하는가
 
 | 검사 | 실제 코드와 입력 | 대체한 부분과 판정 한계 |
