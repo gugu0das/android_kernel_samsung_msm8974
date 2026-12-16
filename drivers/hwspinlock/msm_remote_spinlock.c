@@ -12,6 +12,7 @@
  */
 
 #include <linux/err.h>
+#include <linux/e470s_bootdiag.h>
 #include <linux/kernel.h>
 #include <linux/string.h>
 #include <linux/delay.h>
@@ -266,6 +267,28 @@ static void __raw_remote_sfpb_spin_lock_rlock_id(raw_remote_spinlock_t *lock,
 		BUG();
 	}
 
+#if defined(CONFIG_E470S_BOOTDIAG) && defined(CONFIG_SMP)
+	/* Peel the first transaction. No additional I/O, logging or work in
+	 * the retry loop. Use the mapped S:7 address, not a physical address.
+	 */
+	{
+		u32 value, phase;
+
+		writel_relaxed(tid, lock);
+		smp_mb();
+		value = readl_relaxed(lock);
+		if (tid == REMOTE_SPINLOCK_TID_START + 2 &&
+		    lock_count > 7 && lock_size &&
+		    lock == hw_mutex_reg_base + lock_offset + 7 * lock_size) {
+			phase = ACCESS_ONCE(e470s_cpu2_phase);
+			if ((phase & 0xff) == E54_REMOTE_IN && (phase >> 8))
+				ACCESS_ONCE(e470s_s7_first) =
+					(phase & ~0xffU) | min(value, 255U);
+		}
+		if (value == tid)
+			return;
+	}
+#endif
 	do {
 		writel_relaxed(tid, lock);
 		smp_mb();

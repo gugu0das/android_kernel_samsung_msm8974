@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Bounded boot milestones in the Samsung sec_log ABI used by E470S recovery. */
 #include <linux/e470s_bootdiag.h>
+#include <linux/msm_remote_spinlock.h>
 #include <linux/fs.h>
 #include <linux/crc32.h>
 #include <linux/sched.h>
@@ -113,6 +114,10 @@ int e470s_rx_cpu; /* target + 1, valid only after a TX decision */
  * Zero means no sample. Saturate instead of recycling a generation. */
 #define IDLE_GEN(x) ((x) & ~0xffU)
 u32 e470s_cpu2_phase;
+/* Same generation as the phase word. Only CPU2 publishes, once per
+ * handoff. The low byte is the first SFPB readback, saturated at 255.
+ */
+u32 e470s_s7_first;
 static u32 watched_gen;
 static bool idle_closed;
 
@@ -183,7 +188,7 @@ void e470s_slot_arm(unsigned int src, unsigned int dst)
 		"\nS44ID %08x %016llx %08x\n", session_start, tick, pos);
 	start = len;
 	len += scnprintf(line + len, sizeof(line) - len,
-		"S44V5 %08x %016llx %08x s%u d%u pid1 ",
+		"S44V6 %08x %016llx %08x s%u d%u pid1 ",
 		session_start, tick, pos, src, dst);
 	crc = crc32_le(~0U, (u8 *)line + start, len - start) ^ ~0U;
 	len += scnprintf(line + len, sizeof(line) - len, "%08x ", crc);
@@ -290,6 +295,30 @@ void e470s_idle_report(u32 sample)
 /* Only this one generation can write persistent milestones. Publication
  * racing the watch may miss an event: blank always means unobserved.
  * Non-matching iterations touch only cached state, never the ring. */
+/* The stopper samples after signalling, outside the runqueue, completion
+ * and cluster locks. A subsequent generation or a closed frame is a miss.
+ * These are observed tokens, not a claim about who still owns the lock.
+ */
+void e470s_s7_report(void)
+{
+	u32 gen = ACCESS_ONCE(watched_gen);
+	u32 first = ACCESS_ONCE(e470s_s7_first);
+	char code;
+
+	if (!gen || IDLE_GEN(first) != gen)
+		return;
+	switch (first & 0xff) {
+	case REMOTE_SPINLOCK_TID_START + 2: code = 'F'; break; /* CPU2 token on first read */
+	case REMOTE_SPINLOCK_TID_START + 0: code = 'A'; break;
+	case REMOTE_SPINLOCK_TID_START + 1: code = 'B'; break;
+	case REMOTE_SPINLOCK_TID_START + 3: code = 'D'; break;
+	case 0: code = 'Z'; break;
+	case 1: code = 'P'; break;
+	default: code = 'U'; break;
+	}
+	e470s_slot_stamp(E55_S7_FIRST, code, 2);
+}
+
 void e470s_idle_step(enum e470s_idle_phase phase)
 {
 	u32 gen;

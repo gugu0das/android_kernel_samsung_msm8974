@@ -54,7 +54,7 @@ enum e470s_cell {
 	E52_FIRST, E52_LAST, E52_PREP, E52_ENTER, E52_SPM_IN, E52_SPM_RET,
 	E52_RAMP, E52_RET, E52_CLEAN,
 	E53_CONFIG, E53_VECTOR, E53_BEFORE, E53_RESULT, E53_POST, E53_GATING,
-	E44_COUNT
+	E55_S7_FIRST, E44_COUNT
 };
 extern int e470s_sampling;
 extern int e470s_rx_cpu;
@@ -74,6 +74,8 @@ void e470s_idle_report(u32 sample);
  * the persistent ring, acquire locks or call into the logger here.
  */
 extern u32 e470s_cpu2_phase;
+extern u32 e470s_s7_first;
+void e470s_s7_report(void);
 static __always_inline void e470s_finisher_step(unsigned int cpu,
 				enum e470s_idle_phase prev, enum e470s_idle_phase next)
 {
@@ -86,6 +88,7 @@ static __always_inline void e470s_finisher_step(unsigned int cpu,
 		ACCESS_ONCE(e470s_cpu2_phase) = (v & ~0xffU) | next;
 }
 #else
+static inline void e470s_s7_report(void) {}
 static inline void e470s_finisher_step(unsigned int cpu,
 		enum e470s_idle_phase prev, enum e470s_idle_phase next) {}
 static inline void e470s_idle_step(enum e470s_idle_phase phase) {}

@@ -342,8 +342,10 @@ repeat:
 		cpu_stop_signal_done(done, true);
 #ifdef CONFIG_E470S_BOOTDIAG
 		/* Use only the local snapshot once the waiter can run. */
-		if (trace)
+		if (trace) {
 			e470s_exec_step("S8_SIG_OUT", 0);
+			e470s_s7_report();
+		}
 #endif
 		goto repeat;
 	}
