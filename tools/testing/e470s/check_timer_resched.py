@@ -108,6 +108,12 @@ class Mixed(Deadlines):
         assert self.rd(self.peer) == 1 << 4
         self.wr(addr, self.active)
 
+    def dispatch(self):
+        self.call(self.s['gic_handle_irq'], 2, D + 0xb000, stack=IDLE)
+
+    def groups(self):
+        return [(k,) for k in self.receive] if len(self.hits) % 2 else [self.receive]
+
     def deliver(self, local):
         assert not local and self.masks() == (self.other, 0, 0)
         if self.case == 'equal' and self.send[-1] == RESCHED:
@@ -116,10 +122,9 @@ class Mixed(Deadlines):
         assert self.rd(self.pending) == mask(self.send)
         # Alternate one IRQ loop with two separate dispatches. In both,
         # return 1023 only when that invocation has no further SGIs.
-        groups = [(k,) for k in self.receive] if len(self.hits) % 2 else [self.receive]
         remaining = mask(self.send)
         want = []
-        for group in groups:
+        for group in self.groups():
             self.queue = [*group, 1023]
             self.observed = []
             reads = []
@@ -132,13 +137,16 @@ class Mixed(Deadlines):
                 else:
                     want += ['scheduler_ipi']
             reads.append((1023, remaining))
-            self.call(self.s['gic_handle_irq'], 2, D + 0xb000, stack=IDLE)
+            self.dispatch()
             assert self.observed == reads, (self.observed, reads)
             assert not self.queue and self.rx == want, (self.rx, want)
             assert self.rd(self.pending) == remaining
             assert self.rd(IDLE) == (NEED_RESCHED if RESCHED in self.send else 0)
         assert not remaining
         self.scheduled.append(self.rx.count('scheduler_ipi'))
+        self.after_delivery()
+
+    def after_delivery(self):
         # Model the scheduler consuming NEED_RESCHED only after verifying
         # both handlers. Do not clear pending_ipi or infer a task switch.
         if RESCHED in self.send:

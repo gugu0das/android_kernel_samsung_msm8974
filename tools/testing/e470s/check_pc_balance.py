@@ -28,7 +28,9 @@ LOCAL_EVT, BC_EVT, SET_MODE = D + 0x1c000, D + 0x1d000, D + 0x3900
 
 def exercise(image, s, profile, mode, other, veto_probe=False, *,
              count_fixed=False, reject_entry=False, timer_policy='cluster',
-             veto_errno=1, deadlines=None):
+             veto_errno=1, deadlines=None, idle_veto=None):
+    if idle_veto is not None:
+        assert deadlines is not None and idle_veto in (0, 1, 2)
     if deadlines is not None:
         assert veto_probe and count_fixed and reject_entry and timer_policy == 'cluster'
     assert veto_probe or (not count_fixed and not reject_entry and
@@ -316,6 +318,10 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
     observations = []
     if deadlines is not None:
         deadlines.install(u, s, rd, wr, other)
+    if idle_veto is not None:
+        # A fresh VM ends at the live idle caller's next destination.
+        # Do not reset its thread flags or reuse it as a retry fixture.
+        cases = [('resume', idle_veto)]
     for case, veto in cases:
         results.clear()
         notifications.clear()
@@ -340,9 +346,13 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
             clock = deadlines.run(start, clock, PAUSE[mode] * 1000)
         else:
             u.emu_start(start, END, count=20000)
-        assert u.reg_read(UC_ARM_REG_PC) == END and u.reg_read(UC_ARM_REG_R0) == 0
-        assert u.reg_read(UC_ARM_REG_SP) == IDLE + 8128
-        assert not masked() and rd(IDLE + 4) == 1
+        if idle_veto is None:
+            assert u.reg_read(UC_ARM_REG_PC) == END and u.reg_read(UC_ARM_REG_R0) == 0
+            assert u.reg_read(UC_ARM_REG_SP) == IDLE + 8128
+            assert not masked() and rd(IDLE + 4) == 1
+        else:
+            assert IDLE < u.reg_read(UC_ARM_REG_SP) <= IDLE + 8128
+            deadlines.check_destination()
         # Start with FIQ masked to detect the successful wakeup branch.
         assert bool(u.reg_read(UC_ARM_REG_CPSR) & 64) != resumed
         charged = resumed or profile != 'fixed'

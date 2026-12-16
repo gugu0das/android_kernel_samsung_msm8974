@@ -156,7 +156,7 @@ class Deadlines:
             assert self.deadline(PEER) == self.peer_due and self.rd(PEER + 48) == 1
             assert self.rd(self.s['pending_ipi'] + offset(1)) == 0
 
-    def run(self, start, clock, delay):
+    def run(self, start, clock, delay, stop=END):
         u = self.u
         self.now = clock
         self.due = MAX if self.case == 'none' else clock + delay
@@ -165,15 +165,15 @@ class Deadlines:
         self.programs = {LOCAL_EVT: [], BC_EVT: []}
         self.check_restored()
         self.write_time(LOCAL_EVT + 16, self.due)
-        u.emu_start(start, END, count=20000)
+        u.emu_start(start, stop, count=20000)
         assert self.refused
         deferred = self.case == 'pending'
         if self.pause_for_send:
             resume = u.reg_read(UC_ARM_REG_PC)
-            assert resume != END
+            assert resume != stop
             self.interleave()
-            u.emu_start(resume, END, count=20000)
-        assert u.reg_read(UC_ARM_REG_PC) == END and not self.rx
+            u.emu_start(resume, stop, count=20000)
+        assert u.reg_read(UC_ARM_REG_PC) == stop and not self.rx
         force = self.case in ('past', 'equal')
         local = self.case == 'future'
         assert self.masks() == (self.other, 0, 4 if force else 0)
