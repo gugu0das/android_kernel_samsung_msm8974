@@ -247,6 +247,8 @@ int msm_pm_collapse(unsigned long unused)
 }
 EXPORT_SYMBOL(msm_pm_collapse);
 
+static bool jactive_idle;
+
 static bool __ref msm_pm_spm_power_collapse(
 	unsigned int cpu, bool from_idle, bool notify_rpm)
 {
@@ -262,6 +264,12 @@ static bool __ref msm_pm_spm_power_collapse(
 	ret = msm_spm_set_low_power_mode(
 			MSM_SPM_MODE_POWER_COLLAPSE, notify_rpm);
 	WARN_ON(ret);
+	/* An uninitialised CPU SAW returned before touching the hardware.
+	 * Do not hand off an unprogrammed full-idle request. The caller
+	 * still owns clock/AVS restoration and the outer idle unwind.
+	 */
+	if (ret == -ENXIO && from_idle && notify_rpm && jactive_idle)
+		return false;
 
 	entry = save_cpu_regs ?  cpu_resume : msm_secondary_startup;
 
@@ -948,6 +956,7 @@ arch_initcall(msm_pm_sleep_status_init);
 #ifdef CONFIG_ARM
 static int idle_initialize(void)
 {
+	jactive_idle = of_machine_is_compatible("samsung,jactivelteskt");
 	arm_pm_idle = arch_idle;
 	return 0;
 }
