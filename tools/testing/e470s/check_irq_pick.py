@@ -170,10 +170,10 @@ def saved_frame(raw, s, outgoing):
     return bytes(u.mem_read(stack, 8192))
 
 
-class Choice(ReturnPath):
-    def __init__(self, frames, entries, window, reverse):
-        pair = (TIMER, RESCHED)
-        super().__init__('pending', pair, pair[::-1] if reverse else pair, reverse)
+class Selection:
+    """Shared CFS and context checks for linked ReturnPath fixtures."""
+
+    def configure_choice(self, frames, entries, window):
         self.frames, self.entries = frames, entries
         self.live = window != 'closed'
         self.close_at_pick = window == 'close-after-pick'
@@ -191,15 +191,7 @@ class Choice(ReturnPath):
         curr = self.rq + CURR
         u.hook_add(uc.UC_HOOK_MEM_WRITE, self.changed, begin=curr, end=curr + 3)
         wr(MM + 40, 2)
-        wr(s['ring'], RING)
-        wr(RING, 0x4d474f4c)
-        wr(s['slot_crc'], CRC)
-        wr(s['slot_at'], 128)
-        u.mem_write(CELLS, b'.' * 96)
-        # Model an open sampling window or the same boot with it closed.
-        # Do not inject PICK, RUN, a completion or a chosen task.
-        wr(s['slot_live'], int(self.live))
-        wr(s['e470s_sampling'], int(self.live))
+        self.install_window(u, s, wr)
         hook(u, s['rcu_note_context_switch'], skip, 'rcu')
         for key in ('pick_next_task_fair', 'set_next_entity', 'e470s_slot_stamp',
                     '__switch_to', 'finish_task_switch', 'e470s_exec_switched'):
@@ -223,11 +215,6 @@ class Choice(ReturnPath):
         assert resume == s['__schedule'] + 0x568
         assert rd(s['__switch_to'] + 0x38) == 0xe894aff0
         hook(u, resume, self.observe, 'restored')
-
-    def interleave(self):
-        rq = queue(self.u, self.s, self.rd, self.wr, 2, TASK, self.entries)
-        assert self.rq == rq
-        super().interleave()
 
     def boundary(self, u, addr, size, key):
         if self.picking and key in ('schedule', '__schedule'):
@@ -310,7 +297,8 @@ class Choice(ReturnPath):
     def check_choice(self, expected):
         u, s, rd = self.u, self.s, self.rd
         assert u.reg_read(UC_ARM_REG_PC) == s['schedule']
-        assert self.hits == [1] and self.scheduled == [1] and not self.steps
+        self.check_requests()
+        assert not self.steps
         self.picking = True
         # Only ARM instructions choose a task and consume NEED_RESCHED.
         if self.close_at_pick:
@@ -343,6 +331,32 @@ class Choice(ReturnPath):
         self.cells(marked, marked and not self.close_at_pick)
         assert rd(s['e470s_sampling']) == int(self.live and not marked)
         assert rd(s['slot_pick']) == (3 if marked else 0)
+
+
+class Choice(Selection, ReturnPath):
+    def __init__(self, frames, entries, window, reverse):
+        pair = (TIMER, RESCHED)
+        super().__init__('pending', pair, pair[::-1] if reverse else pair, reverse)
+        self.configure_choice(frames, entries, window)
+
+    def install_window(self, u, s, wr):
+        wr(s['ring'], RING)
+        wr(RING, 0x4d474f4c)
+        wr(s['slot_crc'], CRC)
+        wr(s['slot_at'], 128)
+        u.mem_write(CELLS, b'.' * 96)
+        # Model an open sampling window or the same boot with it closed.
+        # Do not inject PICK, RUN, a completion or a chosen task.
+        wr(s['slot_live'], int(self.live))
+        wr(s['e470s_sampling'], int(self.live))
+
+    def interleave(self):
+        rq = queue(self.u, self.s, self.rd, self.wr, 2, TASK, self.entries)
+        assert self.rq == rq
+        super().interleave()
+
+    def check_requests(self):
+        assert self.hits == [1] and self.scheduled == [1]
 
 
 def run(raw, symbols):

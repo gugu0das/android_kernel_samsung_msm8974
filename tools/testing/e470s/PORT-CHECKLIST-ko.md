@@ -2,6 +2,37 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT55 · CPU2 복귀 후 태스크 선택과 문맥 복원
+
+기준 `ce9ab9af22a` · [배포 해시](vboard_int55.json) · `I55_8F72A13F` · [연계 시험](check_resume_pick.py).
+이전의 `schedule` 입구 5건은 합산하지 않았다. 동일한 ARM 실행을 이어 `__schedule`에서 CFS가 선택한 태스크,
+`rq->curr` 변경, `__switch_to`의 r4–r11·SP·PC 복원, `finish_task_switch`의 잠금 해제와 합성 호출자 복귀를 확인했다.
+
+```sh
+python3 -B tools/testing/e470s/check_resume_pick.py "$INT55"
+```
+
+| CPU2에 준비한 일반 태스크 | IRQ 전달·보류 쌍 | 선택 및 복원 | 선택·복원 표식 |
+|---|---:|---|---|
+| PID 1만 | 1 | PID 1 | S2 · R2 |
+| PID 27만 | 1 | PID 27 | 둘 다 없음 |
+| PID 1의 vruntime이 작음, 삽입 순서 양쪽 | 2 | PID 1 | S2 · R2 |
+| PID 27의 vruntime이 작음, 삽입 순서 양쪽 | 2 | PID 27 | 둘 다 없음 |
+| PID 1만, 선택 직후 기록 종료 | 1 | PID 1 | S2만 |
+
+7쌍 모두 두 실행의 선택과 문맥 복원 순서가 일치했다. 즉시 전달 시 `scheduler_ipi` 1회와 대기 비트 값 0,
+보류 시 0회와 값 4를 복원 뒤에도 확인했다. CPU2가 이미 MMU 복귀 지점에 도달하고 CPU0의
+`resched_task`가 `NEED_RESCHED`를 설정한 조건에서 성립한다. 기록을 선택 직후 닫은 두 실행은
+`R2` 없이도 PID 1 스택이 복원됐다. 반대로 PID 27을 선택한 경우를 PID 1로 오판하지 않는 것도 확인했다.
+
+MMU 복귀 진입, 장치·시각·IRQ 전달, CPU0 작업자와 C0·E2, 실행 큐에 넣을 태스크와 저장할 호출자,
+기록 종료 시점은 모의 입력이다. 저장 프레임은 별도 ARM 전환에서 얻었으며 선택 결과와 복원 레지스터를
+호스트가 정하지 않았다. 실제 이동·물리적 깨움·사용자 공간 진입은 미확인이다.
+기존 거절 경로의 대기열 대조를 INT55에서 별도로 실행하면 변경 전후 모두 첫 전환 전에 모의 한도
+3만 명령에 도달했다. 이 구간의 시험 한도만 12만으로 넓히면 양쪽 모두 대기 노드를 제거하고 복귀했다.
+다음은 이 MMU 복귀 경로에서 PID 1의 합성 호출자를 실제 `stop_one_cpu` 대기로 연결해
+같은 완료 객체를 한 번 소비하고 `sched_exec`까지 돌아오는지 확인한다.
+
 ## INT55 · CPU2 복귀 후 정리와 재스케줄 IRQ
 
 기준 `1b78f5f560b` · [배포 해시](vboard_int55.json) · [연계 시험](check_resume_irq.py).
