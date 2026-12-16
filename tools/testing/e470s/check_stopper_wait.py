@@ -295,14 +295,17 @@ class Stopper(Choice):
         if self.trial == 'other':
             assert rd(FOREIGN + 12) == 1
         self.node_state(not self.early)
-        assert rd(TI + 20) == 2
-        self.frames[INIT] = bytes(u.mem_read(TI, 8192))
+
+    def watch_cpu2(self):
+        assert self.rd(TI + 20) == 2
+        self.frames[INIT] = bytes(self.u.mem_read(TI, 8192))
         self.watch_return()
 
     def run(self, start, clock, delay):
         old = self.u.context_save()
         self.source = True
         self.source_call()
+        self.watch_cpu2()
         self.source = False
         self.u.context_restore(old)
         # A queued caller has already executed schedule() on CPU0. Retranslate
