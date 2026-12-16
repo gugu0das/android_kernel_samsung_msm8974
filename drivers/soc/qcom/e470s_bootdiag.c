@@ -183,7 +183,7 @@ void e470s_slot_arm(unsigned int src, unsigned int dst)
 		"\nS44ID %08x %016llx %08x\n", session_start, tick, pos);
 	start = len;
 	len += scnprintf(line + len, sizeof(line) - len,
-		"S44V4 %08x %016llx %08x s%u d%u pid1 ",
+		"S44V5 %08x %016llx %08x s%u d%u pid1 ",
 		session_start, tick, pos, src, dst);
 	crc = crc32_le(~0U, (u8 *)line + start, len - start) ^ ~0U;
 	len += scnprintf(line + len, sizeof(line) - len, "%08x ", crc);

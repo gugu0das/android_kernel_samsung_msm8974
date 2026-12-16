@@ -1091,14 +1091,21 @@ enum msm_pm_l2_scm_flag lpm_cpu_pre_pc_cb(unsigned int cpu)
 	 * affect the idle case as the idle driver wouldn't be registered
 	 * before the probe function
 	 */
-	if (!cluster)
+	if (!cluster) {
+		e470s_finisher_step(cpu, E53_FINISHER, E54_NO_CLUSTER);
 		return MSM_SCM_L2_OFF;
+	}
 
 	/*
 	 * Assumes L2 only. What/How parameters gets passed into TZ will
 	 * determine how this function reports this info back in msm-pm.c
 	 */
+	/* Sample the existing CPU2 phase word only. Keep all tracing
+	 * out of the actual lock loops and the MMU-off resume path.
+	 */
+	e470s_finisher_step(cpu, E53_FINISHER, E54_CLUSTER_IN);
 	spin_lock(&cluster->sync_lock);
+	e470s_finisher_step(cpu, E54_CLUSTER_IN, E54_CLUSTER_HELD);
 
 	if (!cluster->lpm_dev) {
 		retflag = MSM_SCM_L2_OFF;
@@ -1122,8 +1129,10 @@ unlock_and_return:
 	update_debug_pc_event(PRE_PC_CB, retflag, 0xdeadbeef, 0xdeadbeef,
 			0xdeadbeef);
 	trace_pre_pc_cb(retflag);
+	e470s_finisher_step(cpu, E54_CLUSTER_HELD, E54_REMOTE_IN);
 	remote_spin_lock_rlock_id(&scm_handoff_lock,
 				  REMOTE_SPINLOCK_TID_START + cpu);
+	e470s_finisher_step(cpu, E54_REMOTE_IN, E54_REMOTE_HELD);
 
 	spin_unlock(&cluster->sync_lock);
 	return retflag;

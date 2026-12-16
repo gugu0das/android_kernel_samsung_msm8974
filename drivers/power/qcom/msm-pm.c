@@ -224,7 +224,7 @@ int msm_pm_collapse(unsigned long unused)
 
 	e470s_finisher_step(cpu, E53_SUSPEND, E53_FINISHER);
 	flag = lpm_cpu_pre_pc_cb(cpu);
-	e470s_finisher_step(cpu, E53_FINISHER, E53_HANDOFF);
+	e470s_finisher_step(cpu, E54_REMOTE_HELD, E53_HANDOFF);
 
 	if (!msm_pm_tz_flushes_cache) {
 		if (flag == MSM_SCM_L2_OFF)

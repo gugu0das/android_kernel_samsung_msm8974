@@ -41,7 +41,9 @@ enum e470s_idle_phase {
 	E53_SET = 'S', E53_NO_SAW = 's', E53_SET_ERR = 'e',
 	E53_VECTOR_RET = 'W', E53_SUSPEND = 'I', E53_FINISHER = 'M',
 	E53_HANDOFF = 'H', E53_RESUME = 'Z', E53_FALLTHRU = 'T',
-	E53_REJECT = 'G', E53_AFTER = 'J', E53_GATE = 'O', E53_GATE_ERR = 'o'
+	E53_REJECT = 'G', E53_AFTER = 'J', E53_GATE = 'O', E53_GATE_ERR = 'o',
+	E54_NO_CLUSTER = 'm', E54_CLUSTER_IN = 'Q', E54_CLUSTER_HELD = 'q',
+	E54_REMOTE_IN = 't', E54_REMOTE_HELD = 'u'
 };
 
 #if defined(CONFIG_E470S_BOOTDIAG) && defined(CONFIG_SMP)
