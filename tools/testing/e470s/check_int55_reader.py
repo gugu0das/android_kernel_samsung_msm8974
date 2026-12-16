@@ -1,8 +1,8 @@
 """Replay INT55 completion observations through the pinned LogKit R2 CLI.
 
 Use check_resume_wait.py's saved observations, not its scheduler simulation.
-The loader, ordinary trace and TAR are synthetic. Only the slot writer and
-S:7 publication/closure checks execute on the linked ARM image here.
+The event inputs, loader, ordinary trace, task and TAR are synthetic.
+Only the recording functions execute on the linked ARM image here.
 """
 import argparse
 import hashlib
@@ -21,7 +21,8 @@ from unicorn.arm_const import (UC_ARM_REG_CPSR, UC_ARM_REG_LR, UC_ARM_REG_PC,
                                UC_ARM_REG_SP, UC_CPU_ARM_CORTEX_A15)
 
 from check_handoff_lock import TID
-from check_idle_abort import BASE, D, END, REGS, SENDER
+from check_idle_abort import BASE, D, END, REGS, SENDER, TASK
+from check_irq_pick import PICK, PID, RUN
 from check_rpm_route import pinned
 from check_sgi_window import RING
 
@@ -31,7 +32,8 @@ LOADER = (b'{1} sbl1_ddr_init\ncmdline: sec_log=0x100000@0x10000008 '
           b'sec_dbg=0x80000@0x10100008\n')
 BOOT = LOADER + b'Booting Linux'
 RECOVERY = LOADER + b'RECOVERY BOOTING\nBooting Linux\n'
-WAIT, VECTOR, FIRST = 7, 22, 27
+WAIT, SLEEP, VECTOR, FIRST = 7, 19, 22, 27
+INDICES = {'W2': (VECTOR, WAIT), 'R2': (SLEEP, RUN)}
 
 
 def observations(path):
@@ -49,7 +51,7 @@ def observations(path):
 
 
 def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True,
-          w2=None):
+          probe=None):
     # Absolute byte offsets, distinct even when two launches share a TAR.
     sid = base + len(BOOT)
 
@@ -94,28 +96,46 @@ def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True
     for name, value in [('ring', RING), ('slot_at', 128), ('slot_crc', crc), ('slot_live', 1)]:
         put(symbols[name], value)
     generation = 0x1200
-    phase = generation | ord('C' if w2 is not None else 'H')
+    phase = generation | ord('C' if probe is not None else 'H')
     put(symbols['e470s_cpu2_phase'], phase)
     put(symbols['e470s_s7_first'], (generation + (256 if stale else 0)) | TID)
     stamp(0, 'C0')
     call('e470s_idle_watch')
     for index, pair in [(1, 'E2'), (2, 'T2'), (8, 'C2'), (10, '42')]:
         stamp(index, pair)
-    if w2 is not None:
-        # Independent observations, not a simulated suspend or a task switch.
-        # Keep the ordinary text fixed at S6_STOP_IN even on a W2 return.
-        vector, stop = w2
+    if probe is not None:
+        # Keep ordinary text fixed at S6_STOP_IN. These are recording calls,
+        # not a simulated sleep, scheduler decision or context switch.
+        token, idle, task = probe
         call('e470s_idle_report', phase)
-        call('e470s_idle_step', ord('S'))
-        if vector:
-            call('e470s_idle_step', ord('W'))
-        if stop:
-            stamp(WAIT, 'W2')
-            call('e470s_slot_end')
+        if token == 'W2':
+            call('e470s_idle_step', ord('S'))
+            if idle:
+                call('e470s_idle_step', ord('W'))
+            if task:
+                stamp(WAIT, 'W2')
+                call('e470s_slot_end')
+        else:
+            assert token == 'R2'
+            if idle:
+                call('e470s_idle_step', ord('R'))
+            # Hold selection fixed, so only E44_RUN can establish resumption.
+            stamp(PICK, 'S2')
+            if task:
+                # Synthetic ARM thread_info for CPU2 and current->pid == 1.
+                # No pending S8_SWITCH text sample in this isolated call.
+                put(SENDER + 12, TASK)
+                put(SENDER + 20, 2)
+                put(TASK + PID, 1)
+                assert vm.mem_read(symbols['exec_switch_pending'], 1) == b'\0'
+                call('e470s_exec_switched')
         raw = bytes(vm.mem_read(cells, 224))
-        for index, present in [(VECTOR, vector), (WAIT, stop)]:
+        for index, present in zip(INDICES[token], (idle, task)):
             cell = raw[8*index:8*index+8]
-            assert (cell[:2] == b'W2') if present else (cell == b'.' * 8)
+            if present:
+                assert cell[:2] == token.encode()
+            else:
+                assert cell == b'.' * 8
         return prefix, raw, b'\n'
     for index, pair in [(12, 'H2'), (13, 'H2'),
                         (24, 'Z2'), (25, 'J2'), (26, 'O2'), (17, 'Y2'), (18, 'K2'),
@@ -180,41 +200,65 @@ def check(out, irq, wait, match):
           out['last_pid1_path'], out['rescheduling'])
 
 
-def w2_matrix(image, symbols, reader):
-    def verify(data, vector, stop, ignored=0):
-        out = invoke(reader, data + RECOVERY, selection='unobserved')
-        s = out['slots']
-        assert s['saw-set'] == 'S2'
-        assert s['vector-call-return'] == ('W2' if vector else None)
-        assert s['stop-return'] == ('W2' if stop else None)
-        assert ('vector-call-return 벡터 설정 함수 반환' in out['evidence']) == vector
-        assert ('stop_one_cpu 반환 CPU2' in out['evidence']) == stop
-        assert ('S6_MM_IN' in out['next']) == stop
+def check_w2(out, vector, stop):
+    s = out['slots']
+    assert s['saw-set'] == 'S2'
+    assert s['vector-call-return'] == ('W2' if vector else None)
+    assert s['stop-return'] == ('W2' if stop else None)
+    assert ('vector-call-return 벡터 설정 함수 반환' in out['evidence']) == vector
+    assert ('stop_one_cpu 반환 CPU2' in out['evidence']) == stop
+    assert ('S6_MM_IN' in out['next']) == stop
+    assert all(s[k] is None for k in ('sleep-return', 'picked', 'resumed'))
+
+
+def check_r2(out, sleep, resumed):
+    s = out['slots']
+    assert s['picked'] == 'S2' and 'PID 1 선택 CPU2' in out['evidence']
+    assert s['sleep-return'] == ('R2' if sleep else None)
+    assert s['resumed'] == ('R2' if resumed else None)
+    assert ('sleep-return R2' in out['evidence']) == sleep
+    assert ('문맥 복원 뒤 PID 1 재개 CPU2' in out['evidence']) == resumed
+    assert ('S8_WAIT_OUT' in out['next']) == resumed
+    assert s['stop-return'] is None and s['vector-call-return'] is None
+
+
+def token_matrix(image, symbols, reader, token):
+    def verify(data, idle, task, ignored=0):
+        selection = 'unobserved'
+        if token == 'R2':
+            selection = 'restored' if task else 'selected_only'
+        out = invoke(reader, data + RECOVERY, selection=selection)
+        if token == 'W2':
+            check_w2(out, idle, task)
+        else:
+            check_r2(out, idle, task)
         assert out['later_launches_ignored'] == ignored
         assert out['last_pid1_path'] == 'S6_STOP_IN' and not out['continuation']
         assert out['s7_first_read'] == 'unobserved'
         assert out['rescheduling'] == 'sgir_written_delivery_unobserved'
-        assert all(s[k] is None for k in ('idle-return', 'sleep-return', 'suspend-result',
-                                          'iar-source', 'rx-observed', 'picked', 'resumed'))
-        print('PASS W2 vector', s['vector-call-return'], 'stop', s['stop-return'],
-              'ignored', ignored)
+        assert all(out['slots'][k] is None for k in ('idle-return', 'suspend-result',
+                                                     'iar-source', 'rx-observed'))
+        print('PASS', token, 'idle', idle, 'task', task, out['selection'], 'ignored', ignored)
 
     frames = {}
     for pair in [(True, False), (False, True), (True, True), (False, False)]:
-        frames[pair] = frame(image, symbols, 'pending', (), w2=pair)
+        frames[pair] = frame(image, symbols, 'pending', (), probe=(token, *pair))
         verify(b''.join(frames[pair]), *pair)
-    first = b''.join(frames[True, False])
-    retry = frame(image, symbols, 'pending', (), base=len(first), tick=56, w2=(False, True))
-    verify(first + b''.join(retry), True, False, ignored=1)
+    for idle in ([True, False] if token == 'R2' else [True]):
+        first = b''.join(frames[idle, not idle])
+        retry = frame(image, symbols, 'pending', (), base=len(first), tick=56,
+                      probe=(token, not idle, idle))
+        verify(first + b''.join(retry), idle, not idle, ignored=1)
 
-    # Both fields accept W2. Copying the whole eight-byte token from the
-    # other field in the same frame must fail even with a fresh TAR digest.
+    # Same text, different cell index. Copying the other eight-byte token
+    # in the same frame must fail even with a fresh TAR digest.
     prefix, raw, suffix = frames[True, True]
-    for src, dst in [(VECTOR, WAIT), (WAIT, VECTOR)]:
+    a, b = INDICES[token]
+    for src, dst in [(a, b), (b, a)]:
         mixed = raw[:8*dst] + raw[8*src:8*src+8] + raw[8*dst+8:]
         assert mixed != raw
         invoke(reader, prefix + mixed + suffix + RECOVERY, reject=True)
-        print('PASS UNKNOWN W2 cell', src, 'to', dst)
+        print('PASS UNKNOWN', token, 'cell', src, 'to', dst)
 
 
 def compare(boot, reader, log):
@@ -256,7 +300,8 @@ def compare(boot, reader, log):
         assert mixed != cells
         invoke(reader, prefix + mixed + suffix + RECOVERY, reject=True)
         print('PASS UNKNOWN foreign frame cell', i)
-    w2_matrix(image, symbols, reader)
+    token_matrix(image, symbols, reader, 'W2')
+    token_matrix(image, symbols, reader, 'R2')
 
 
 if __name__ == '__main__':

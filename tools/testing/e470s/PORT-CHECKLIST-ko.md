@@ -2,6 +2,40 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT55 · 절전 반환과 PID 1 문맥 복원 칸에 같은 R2가 남을 때
+
+기준 `aafcd791e09` · [고정 입력](vboard_int55.json) · [CLI 시험](check_int55_reader.py).
+새 `I55_8F72A13F` 실기기 첫 부팅 로그는 확인되지 않았다. 해시를 확인한 배포 INT55
+`53fcda67a39d`에서 기록 함수를 추출해 ARM으로 실행했다. 배포 `INT55-LogKit-R2.pyz`의
+SHA-256도 고정하고 실제 CLI로 각 TAR와 SHA-256 쌍을 읽었다. 새 8건과 기존 16건이 모두 통과했다.
+
+```sh
+# INT55는 배포 IMG, R2는 판독기, ORDER_LOG는 이전 check_resume_wait.py의 전체 표준 출력
+python3 -B tools/testing/e470s/check_int55_reader.py "$INT55" "$R2" "$ORDER_LOG"
+```
+
+- [절전 경로](../../../drivers/cpuidle/lpm-levels.c)에서 `msm_cpu_pm_enter_sleep`이 참을 반환하면
+  `e470s_idle_step(E52_OK)`가 20번째 칸(인덱스 19)에 `sleep-return=R2`를 기록한다.
+- [스케줄러](../../../kernel/sched/core.c)의 `e470s_exec_switched`는 문맥 전환 뒤
+  CPU2에서 PID 1이 재개되면 7번째 칸(인덱스 6)에 `resumed=R2`를 기록한다.
+  새 시험은 `picked=S2`를 고정했다. 일반 로그는 `S6_STOP_IN`에서 끝나고 별도 `S8_SWITCH` 기록은 없다.
+
+| 두 칸에 남긴 기록 | 건수 | 첫 일반 부팅의 CLI 판독 |
+|---|---:|---|
+| 절전 반환만 또는 둘 다 공백 | 2 | `selected_only`. 절전 반환은 해당 칸이 찬 경우에만 표시 |
+| PID 1 복원만 또는 둘 다 기록 | 2 | `restored`. 다음 확인 지점은 `S8_WAIT_OUT` |
+| 한쪽만 기록한 뒤 다음 부팅에서 반대쪽만 기록 | 2 | 두 순서 모두 다음 부팅 1건 제외, 첫 판정 유지 |
+| 같은 프레임의 두 칸 사이에 8바이트 복사 후 TAR 해시 갱신 | 2 | 양방향 모두 칸 CRC 불일치로 `UNKNOWN` |
+
+절전 결과 입력, CPU2 스택과 태스크, 사건 순서 및 로그 외형을 합성했다. 실제 절전 함수나
+문맥 전환 자체를 실행하지 않았다. 유효한 6건 모두 재스케줄 요청의 전달은 미관측이며
+`INIT_EXEC`나 사용자 모드 기록도 없었다. 두 칸만으로 물리적 절전 진입, IRQ 수신 또는
+`/init` 실행을 판정할 수 없다. 커널과 판독기는 유지했다. 고정 INT49/50 기본 검사도
+기준과 일치했고 INT50의 기존 CPU PM 거절 오류는 그대로 재현됐다.
+
+**다음 확인** 선택 CPU와 복원 CPU가 다를 때 ARM 기록기의 복원 표식 생략과
+CLI가 실제로 불일치하는 두 칸을 받았을 때의 판정을 구분한다.
+
 ## INT55 · LogKit R2의 두 W2 기록 구분
 
 기준 `571e8598274` · [고정 입력](vboard_int55.json) · [CLI 시험](check_int55_reader.py) · `I55_8F72A13F`.
