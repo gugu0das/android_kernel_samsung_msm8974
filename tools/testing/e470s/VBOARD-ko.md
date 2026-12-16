@@ -330,6 +330,39 @@ python3 -B tools/testing/e470s/check_stopper_migrate.py "$O/arm.raw" "$O/System.
   `done` 쓰기 0→1→0, 대기 목록 무변경, 원래 호출자 복귀를 각각 확인한다.
   `S8_CREDIT` 값은 `!left`이며 완료 잔량은 메모리에서 직접 읽는다.
 
+### CPU2로 이동한 후 대기 노드를 먼저 등록하는 경우
+
+앞 절과 같은 고정 ARM 입력을 쓴다. 첫 명령은 선행 통지 대조군을 포함한다.
+
+```sh
+python3 -B tools/testing/e470s/check_stopper_migrate.py "$O/arm.raw" "$O/System.map"
+python3 -B tools/testing/e470s/check_stopper_after_move.py "$O/arm.raw" "$O/System.map"
+```
+
+1. CPU0에서 `__migrate_task`가 PID 1을 CPU2로 옮긴 뒤 작업자를
+   `cpu_stop_signal_done` 입구에 보류한다. 첫 IRQ 처리 후 CPU2가 PID 1을
+   선택해 실행한다. `S2 R2`는 이 첫 실행을 가리킨다.
+2. `wait_for_completion` 입구와 `schedule_timeout` 입구를 구분한다.
+   같은 호출자 스택의 대기 목록 양방향 링크와 잠금 소유자를 본다.
+   CPU2가 idle 문맥을 복원하면 `TASK_UNINTERRUPTIBLE`, `on_rq=0`,
+   `on_cpu=0`, 완료 잔량 0과 완료·실행 큐·태스크 잠금 해제를 확인한다.
+3. CPU0 작업자 문맥을 이어서 한 번 통지한다. 깨울 CPU는 ARM의
+   `select_task_rq` 결과에서 읽는다. CPU0이 CPU2에 직접 등록하고 CPU2가
+   두 번째 재스케줄 IPI를 처리한다. `A2 H2` 기록 함수에는 두 번 진입하지만
+   최초 기록 슬롯은 갱신되지 않는다. 실제 두 번째 선택과 스택 복원은 ARM
+   명령과 실행 큐를 관측해 확인한다. `W2`는 대기 반환 이후에 기록된다.
+4. `kernel/sched/core.c`의 `complete`는 잠금을 풀고 `S8_WAKE`를 남긴다.
+   `kernel/stop_machine.c`의 작업자는 그 뒤 `S8_SIG_OUT`을 남긴다.
+   두 기록을 모두 먼저 실행하거나 각각의 기록 직전에 CPU0을 멈추고
+   CPU2를 원래 호출자까지 진행한 뒤 CPU0을 재개한다. 반환한 호출자의
+   완료 객체는 다시 읽지 않는다.
+
+절전 모드 2종, 진입 거절 위치 3곳, 최초 타이머와 재스케줄 IPI 전달 순서
+2종, 작업자 기록 순서 3종을 조합한다. 가상 보드에서 두 CPU를 번갈아
+실행한다. 작업자 배치, 인터럽트 도착과 GIC 레지스터, 시계·부하와 초기
+실행 큐는 모의 조건이다. 동시 실행 환경의 지연 시간이나 실제 부팅 진행을
+이 결과에서 추정하지 않는다.
+
 ## 무엇을 실행하는가
 
 | 검사 | 실제 코드와 입력 | 대체한 부분과 판정 한계 |
