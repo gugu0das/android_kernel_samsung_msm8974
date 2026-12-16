@@ -31,7 +31,7 @@ LOADER = (b'{1} sbl1_ddr_init\ncmdline: sec_log=0x100000@0x10000008 '
           b'sec_dbg=0x80000@0x10100008\n')
 BOOT = LOADER + b'Booting Linux'
 RECOVERY = LOADER + b'RECOVERY BOOTING\nBooting Linux\n'
-WAIT, FIRST = 7, 27
+WAIT, VECTOR, FIRST = 7, 22, 27
 
 
 def observations(path):
@@ -48,7 +48,8 @@ def observations(path):
             yield irq, order, token
 
 
-def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True):
+def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True,
+          w2=None):
     # Absolute byte offsets, distinct even when two launches share a TAR.
     sid = base + len(BOOT)
 
@@ -93,11 +94,30 @@ def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True
     for name, value in [('ring', RING), ('slot_at', 128), ('slot_crc', crc), ('slot_live', 1)]:
         put(symbols[name], value)
     generation = 0x1200
-    put(symbols['e470s_cpu2_phase'], generation | ord('H'))
+    phase = generation | ord('C' if w2 is not None else 'H')
+    put(symbols['e470s_cpu2_phase'], phase)
     put(symbols['e470s_s7_first'], (generation + (256 if stale else 0)) | TID)
     stamp(0, 'C0')
     call('e470s_idle_watch')
-    for index, pair in [(1, 'E2'), (2, 'T2'), (8, 'C2'), (10, '42'), (12, 'H2'), (13, 'H2'),
+    for index, pair in [(1, 'E2'), (2, 'T2'), (8, 'C2'), (10, '42')]:
+        stamp(index, pair)
+    if w2 is not None:
+        # Independent observations, not a simulated suspend or a task switch.
+        # Keep the ordinary text fixed at S6_STOP_IN even on a W2 return.
+        vector, stop = w2
+        call('e470s_idle_report', phase)
+        call('e470s_idle_step', ord('S'))
+        if vector:
+            call('e470s_idle_step', ord('W'))
+        if stop:
+            stamp(WAIT, 'W2')
+            call('e470s_slot_end')
+        raw = bytes(vm.mem_read(cells, 224))
+        for index, present in [(VECTOR, vector), (WAIT, stop)]:
+            cell = raw[8*index:8*index+8]
+            assert (cell[:2] == b'W2') if present else (cell == b'.' * 8)
+        return prefix, raw, b'\n'
+    for index, pair in [(12, 'H2'), (13, 'H2'),
                         (24, 'Z2'), (25, 'J2'), (26, 'O2'), (17, 'Y2'), (18, 'K2'),
                         (19, 'R2'), (11, 'Y2'), (20, 'D2')]:
         stamp(index, pair)
@@ -121,7 +141,7 @@ def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True
     return prefix, raw, b'\n' + (after if tail else b'')
 
 
-def invoke(reader, buf, reject=False):
+def invoke(reader, buf, reject=False, *, selection='restored'):
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp) / 'E470S-logs.tar'
         with tarfile.open(path, 'w') as archive:
@@ -143,7 +163,7 @@ def invoke(reader, buf, reject=False):
         assert out['build'] == BUILD and out['tar_sha256'] == digest
         assert out['frame'] == 'validated' and out['loader_segment'] == 1
         assert not out['user'] and 'INIT_EXEC' not in out['sync'] and not out['errors']
-        assert not any(out['mount_rc'].values()) and out['selection'] == 'restored'
+        assert not any(out['mount_rc'].values()) and out['selection'] == selection
         return out
 
 
@@ -158,6 +178,43 @@ def check(out, irq, wait, match):
                                    else 'sgir_written_delivery_unobserved')
     print('PASS', irq, s['stop-return'], s['s7-first'], out['s7_first_read'],
           out['last_pid1_path'], out['rescheduling'])
+
+
+def w2_matrix(image, symbols, reader):
+    def verify(data, vector, stop, ignored=0):
+        out = invoke(reader, data + RECOVERY, selection='unobserved')
+        s = out['slots']
+        assert s['saw-set'] == 'S2'
+        assert s['vector-call-return'] == ('W2' if vector else None)
+        assert s['stop-return'] == ('W2' if stop else None)
+        assert ('vector-call-return 벡터 설정 함수 반환' in out['evidence']) == vector
+        assert ('stop_one_cpu 반환 CPU2' in out['evidence']) == stop
+        assert ('S6_MM_IN' in out['next']) == stop
+        assert out['later_launches_ignored'] == ignored
+        assert out['last_pid1_path'] == 'S6_STOP_IN' and not out['continuation']
+        assert out['s7_first_read'] == 'unobserved'
+        assert out['rescheduling'] == 'sgir_written_delivery_unobserved'
+        assert all(s[k] is None for k in ('idle-return', 'sleep-return', 'suspend-result',
+                                          'iar-source', 'rx-observed', 'picked', 'resumed'))
+        print('PASS W2 vector', s['vector-call-return'], 'stop', s['stop-return'],
+              'ignored', ignored)
+
+    frames = {}
+    for pair in [(True, False), (False, True), (True, True), (False, False)]:
+        frames[pair] = frame(image, symbols, 'pending', (), w2=pair)
+        verify(b''.join(frames[pair]), *pair)
+    first = b''.join(frames[True, False])
+    retry = frame(image, symbols, 'pending', (), base=len(first), tick=56, w2=(False, True))
+    verify(first + b''.join(retry), True, False, ignored=1)
+
+    # Both fields accept W2. Copying the whole eight-byte token from the
+    # other field in the same frame must fail even with a fresh TAR digest.
+    prefix, raw, suffix = frames[True, True]
+    for src, dst in [(VECTOR, WAIT), (WAIT, VECTOR)]:
+        mixed = raw[:8*dst] + raw[8*src:8*src+8] + raw[8*dst+8:]
+        assert mixed != raw
+        invoke(reader, prefix + mixed + suffix + RECOVERY, reject=True)
+        print('PASS UNKNOWN W2 cell', src, 'to', dst)
 
 
 def compare(boot, reader, log):
@@ -199,6 +256,7 @@ def compare(boot, reader, log):
         assert mixed != cells
         invoke(reader, prefix + mixed + suffix + RECOVERY, reject=True)
         print('PASS UNKNOWN foreign frame cell', i)
+    w2_matrix(image, symbols, reader)
 
 
 if __name__ == '__main__':

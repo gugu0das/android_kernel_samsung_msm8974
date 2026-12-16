@@ -2,6 +2,35 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT55 · LogKit R2의 두 W2 기록 구분
+
+기준 `571e8598274` · [고정 입력](vboard_int55.json) · [CLI 시험](check_int55_reader.py) · `I55_8F72A13F`.
+새 INT55 실기기 첫 부팅 자료는 확인되지 않았다. INT55 이미지에서 추출한 ARM 코드로
+`e470s_idle_report`, `e470s_idle_step`, `e470s_slot_stamp`와 종료 시 `e470s_slot_end`를 실행했다.
+시도별 사건과 시각, 부트로더, 일반 로그 및 TAR는 합성했다. 일반 로그를 `S6_STOP_IN`에서 끊고
+해시를 고정한 배포 R2 CLI에 TAR와 SHA-256을 제공했다. 이전 9건과 아래 새 7건 모두 통과했다.
+
+```sh
+# INT55는 배포 IMG, R2는 INT55-LogKit-R2.pyz, ORDER_LOG는 기존 check_resume_wait.py 출력
+python3 -B tools/testing/e470s/check_int55_reader.py "$INT55" "$R2" "$ORDER_LOG"
+```
+
+| 첫 시도와 대조 조건 | 건수 | R2가 판독한 첫 시도 |
+|---|---:|---|
+| 벡터만, 완료 복귀만, 둘 다, 둘 다 없음 | 4 | `vector-call-return`과 `stop-return` 및 판독 근거가 각각 일치 |
+| 첫 시도는 벡터만, 다음 시도는 완료 복귀만 | 1 | 벡터만 관측, 다음 일반 부팅 1건 제외 |
+| 두 칸 중 하나를 다른 칸의 8바이트로 덮고 TAR 해시 갱신 | 2 | 양방향 모두 칸 CRC 불일치로 `UNKNOWN` |
+
+[절전 코드](../../../drivers/power/qcom/msm-pm.c)의 23번째 칸(인덱스 22)은
+`msm_pm_boot_config_before_pc` 반환만 뜻한다. 물리 복귀, IRQ 수신, PID 1 재개는 각각 별도 근거가 필요하다.
+[스케줄러](../../../kernel/sched/core.c)의 8번째 칸(인덱스 7)은 CPU2에서 `stop_one_cpu`가 돌아왔다는 뜻이다.
+반환 코드와 `/init` 실행 여부는 이 칸만으로 판정할 수 없다. 유효한 5건에서 IRQ 수신과 별도 문맥 복원
+표식은 미관측으로 유지됐다. 제품 코드와 판독기는 변경하지 않았다.
+고정 INT49/50 가상보드 기본 검사도 기준 결과와 일치했다. INT50의 기존 CPU PM 거절 오류는 계속 재현됐다.
+
+**다음 확인** 같은 `R2`를 기록하는 절전 함수 반환(`sleep-return`)과 PID 1 문맥 복원(`resumed`)도
+한쪽만 보일 때 독립적으로 판독되는지 확인한다.
+
 ## INT55 · LogKit R2에서 완료 복귀와 S:7 첫 판독 구분
 
 기준 `83b9aabf07a` · [고정 입력](vboard_int55.json) · [CLI 회귀](check_int55_reader.py).
