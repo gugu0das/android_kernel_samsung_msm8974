@@ -7047,6 +7047,7 @@ static int __migrate_task(struct task_struct *p, int src_cpu, int dest_cpu,
 	int ret = 0;
 #ifdef CONFIG_E470S_BOOTDIAG
 	unsigned int state = 0;
+	u32 idle_sample = 0;
 #endif
 
 	if (unlikely(!cpu_active(dest_cpu))) {
@@ -7090,6 +7091,8 @@ static int __migrate_task(struct task_struct *p, int src_cpu, int dest_cpu,
 #ifdef CONFIG_E470S_BOOTDIAG
 		if (trace) {
 			/* Software selection at enqueue, not residency. */
+			if (dest_cpu == 2)
+				idle_sample = e470s_idle_watch();
 			state = ACCESS_ONCE(rq_dest->cstate);
 			e470s_slot_stamp(E44_QUEUE, 'E', dest_cpu);
 			ACCESS_ONCE(exec_resched_target) = rq_dest->curr;
@@ -7107,6 +7110,8 @@ static int __migrate_task(struct task_struct *p, int src_cpu, int dest_cpu,
 				dest_cpu);
 			e470s_slot_stamp(E49_IDLE, state <= 4 ? '0' + state : 'U',
 				dest_cpu);
+			if (dest_cpu == 2)
+				e470s_idle_report(idle_sample);
 		}
 #endif
 		moved = true;

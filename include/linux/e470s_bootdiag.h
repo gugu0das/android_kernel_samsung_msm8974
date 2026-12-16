@@ -31,11 +31,21 @@ static inline bool e470s_cnoc_rpm(u32 type, u32 id, u32 key) { return false; }
 static inline bool e470s_mmss_rpm(u32 type, u32 id, u32 key) { return false; }
 #endif
 
+enum e470s_idle_phase {
+	E52_START = 'P', E52_READY = 'A', E52_REFUSED = 'F',
+	E52_CALL = 'B', E52_PC = 'C', E52_PC_OK = 'Y', E52_PC_ABORT = 'N',
+	E52_CLOCK = 'K', E52_CLOCK_ERR = 'E', E52_NO_RAMP = 'L',
+	E52_OK = 'R', E52_ABORT = 'r', E52_DONE = 'D',
+	E52_CANCELLED = 'd', E52_VETO_DONE = 'V'
+};
+
 #if defined(CONFIG_E470S_BOOTDIAG) && defined(CONFIG_SMP)
 struct completion;
 enum e470s_cell {
 	E44_WORK, E44_QUEUE, E44_REQ, E44_RX, E44_MOVE, E44_PICK, E44_RUN,
-	E44_WAIT, E49_TX, E49_IAR, E49_IDLE, E49_BACK, E44_COUNT
+	E44_WAIT, E49_TX, E49_IAR, E49_IDLE, E49_BACK,
+	E52_FIRST, E52_LAST, E52_PREP, E52_ENTER, E52_SPM_IN, E52_SPM_RET,
+	E52_RAMP, E52_RET, E52_CLEAN, E44_COUNT
 };
 extern int e470s_sampling;
 extern int e470s_rx_cpu;
@@ -46,6 +56,11 @@ void e470s_slot_end(void);
 void e470s_slot_stamp(unsigned int index, char what, unsigned int cpu);
 bool e470s_exec_stop(int (*fn)(void *), void *arg);
 extern struct completion *e470s_exec_signal;
+void e470s_idle_step(enum e470s_idle_phase phase);
+u32 e470s_idle_watch(void);
+void e470s_idle_report(u32 sample);
+#else
+static inline void e470s_idle_step(enum e470s_idle_phase phase) {}
 #endif
 
 struct regulator;

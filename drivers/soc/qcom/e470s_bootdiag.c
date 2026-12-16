@@ -108,8 +108,17 @@ int e470s_sampling;
 int e470s_tx_cpu; /* sender + 1, bounded by the traced check_preempt_curr */
 int e470s_rx_cpu; /* target + 1, valid only after a TX decision */
 
+/* A single IRQ-disabled writer on CPU2. Keep the phase and generation
+ * together so a late reader cannot combine parts of two idle attempts.
+ * Zero means no sample. Saturate instead of recycling a generation. */
+#define IDLE_GEN(x) ((x) & ~0xffU)
+static u32 cpu2_phase, watched_gen;
+static bool idle_closed;
+
 void e470s_slot_end(void)
 {
+	ACCESS_ONCE(idle_closed) = true;
+	ACCESS_ONCE(watched_gen) = 0;
 	ACCESS_ONCE(slot_live) = 0;
 	ACCESS_ONCE(e470s_sampling) = 0;
 	ACCESS_ONCE(e470s_tx_cpu) = 0;
@@ -156,7 +165,7 @@ void e470s_slot_arm(unsigned int src, unsigned int dst)
 {
 	unsigned long flags;
 	unsigned long long tick;
-	char line[224];
+	char line[304];
 	u32 pos, crc, len, start, at;
 
 	if (!ring || !test_bit(E470S_BEGIN, &seen[0]) || src >= 4 || dst >= 4)
@@ -173,13 +182,14 @@ void e470s_slot_arm(unsigned int src, unsigned int dst)
 		"\nS44ID %08x %016llx %08x\n", session_start, tick, pos);
 	start = len;
 	len += scnprintf(line + len, sizeof(line) - len,
-		"S44V2 %08x %016llx %08x s%u d%u pid1 ",
+		"S44V3 %08x %016llx %08x s%u d%u pid1 ",
 		session_start, tick, pos, src, dst);
 	crc = crc32_le(~0U, (u8 *)line + start, len - start) ^ ~0U;
 	len += scnprintf(line + len, sizeof(line) - len, "%08x ", crc);
 	while ((pos + len) & 3)
 		line[len++] = ' ';
 	at = pos + len;
+	BUILD_BUG_ON(E44_COUNT > BITS_PER_LONG);
 	BUILD_BUG_ON(E44_COUNT * 8 > sizeof(line) - 128);
 	memset(line + len, '.', E44_COUNT * 8);
 	len += E44_COUNT * 8;
@@ -251,6 +261,70 @@ void e470s_slot_stamp(unsigned int index, char what, unsigned int cpu)
 out:
 	smp_mb();
 	atomic_dec(&slot_writers);
+}
+
+/* Sample the software path on either side of the enqueue/decision
+ * instrumentation. The original queue stamp supplies the publication
+ * barrier. Do not wait for CPU2, read GIC registers or infer residency. */
+u32 e470s_idle_watch(void)
+{
+	u32 sample;
+
+	if (!ACCESS_ONCE(slot_live))
+		return 0;
+	sample = ACCESS_ONCE(cpu2_phase);
+	ACCESS_ONCE(watched_gen) = IDLE_GEN(sample);
+	return sample;
+}
+
+void e470s_idle_report(u32 sample)
+{
+	u32 after = ACCESS_ONCE(cpu2_phase);
+
+	e470s_slot_stamp(E52_FIRST, sample ? (char)sample : 'U', 2);
+	e470s_slot_stamp(E52_LAST, IDLE_GEN(after) != IDLE_GEN(sample) ?
+			 'X' : after ? (char)after : 'U', 2);
+}
+
+/* Only this one generation can write persistent milestones. Publication
+ * racing the watch may miss an event: blank always means unobserved.
+ * Non-matching iterations touch only cached state, never the ring. */
+void e470s_idle_step(enum e470s_idle_phase phase)
+{
+	u32 gen;
+	unsigned int cell;
+
+	if (ACCESS_ONCE(idle_closed))
+		return;
+	gen = IDLE_GEN(ACCESS_ONCE(cpu2_phase));
+	if (phase == E52_START) {
+		gen += 0x100;
+		if (!gen) {
+			ACCESS_ONCE(cpu2_phase) = 0;
+			ACCESS_ONCE(idle_closed) = true;
+			return;
+		}
+	}
+	if (!gen)
+		return;
+	ACCESS_ONCE(cpu2_phase) = gen | phase;
+	if (likely(ACCESS_ONCE(watched_gen) != gen))
+		return;
+	switch (phase) {
+	case E52_READY: case E52_REFUSED: cell = E52_PREP; break;
+	case E52_CALL: cell = E52_ENTER; break;
+	case E52_PC: cell = E52_SPM_IN; break;
+	case E52_PC_OK: case E52_PC_ABORT: cell = E52_SPM_RET; break;
+	case E52_CLOCK: case E52_CLOCK_ERR: case E52_NO_RAMP:
+		cell = E52_RAMP;
+		break;
+	case E52_OK: case E52_ABORT: cell = E52_RET; break;
+	case E52_DONE: case E52_CANCELLED: case E52_VETO_DONE:
+		cell = E52_CLEAN;
+		break;
+	default: return;
+	}
+	e470s_slot_stamp(cell, phase, 2);
 }
 #endif
 

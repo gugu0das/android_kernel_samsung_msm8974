@@ -914,7 +914,7 @@ static noinline void __init kernel_init_freeable(void)
 	do_pre_smp_initcalls();
 	e470s_diag_step("P10_BUILD", 0);
 	e470s_diag_step("I20C8_BUILD", 0);
-	e470s_diag_step("I49_60CD29E5", 0);
+	e470s_diag_step("I52_8B02AAFF", 0);
 	e470s_diag_step("LOCKUP_IN", 0);
 	lockup_detector_init();
 	e470s_diag_step("LOCKUP_OUT", 0);

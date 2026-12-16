@@ -12,6 +12,7 @@
  */
 
 #include <linux/debugfs.h>
+#include <linux/e470s_bootdiag.h>
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
@@ -384,10 +385,21 @@ static bool msm_pm_power_collapse(bool from_idle)
 	if (cpu_online(cpu) && !msm_no_ramp_down_pc)
 		saved_acpuclk_rate = ramp_down_last_cpu(cpu);
 
+	if (from_idle && cpu == 2)
+		e470s_idle_step(E52_PC);
 	collapsed = msm_pm_spm_power_collapse(cpu, from_idle, true);
+	if (from_idle && cpu == 2)
+		e470s_idle_step(collapsed ? E52_PC_OK : E52_PC_ABORT);
 
-	if (cpu_online(cpu) && !msm_no_ramp_down_pc)
-		ramp_up_first_cpu(cpu, saved_acpuclk_rate);
+	if (cpu_online(cpu) && !msm_no_ramp_down_pc) {
+		int rc = ramp_up_first_cpu(cpu, saved_acpuclk_rate);
+
+		/* This return value covers the CPU helper, not L2 readback. */
+		if (from_idle && cpu == 2)
+			e470s_idle_step(rc ? E52_CLOCK_ERR : E52_CLOCK);
+	} else if (from_idle && cpu == 2) {
+		e470s_idle_step(E52_NO_RAMP);
+	}
 
 	avs_set_avsdscr(avsdscr);
 	avs_set_avscsr(avscsr);

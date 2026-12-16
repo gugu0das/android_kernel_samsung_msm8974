@@ -672,6 +672,8 @@ static inline int cpu_prepare(struct lpm_cluster *cluster, int cpu_index,
 		ret = cpu_pm_enter();
 
 	/* cpu_pm_enter() already unwound the listeners on refusal. */
+	if (cpu == 2 && ret)
+		e470s_idle_step(E52_REFUSED);
 	if (ret && broadcast)
 		clockevents_notify(CLOCK_EVT_NOTIFY_BROADCAST_EXIT, &cpu);
 
@@ -719,6 +721,8 @@ static int lpm_cpuidle_enter(struct cpuidle_device *dev,
 		goto exit;
 	}
 
+	if (dev->cpu == 2)
+		e470s_idle_step(E52_START);
 	pwr_params = &cluster->cpu->levels[idx].pwr;
 	sched_set_cpu_cstate(smp_processor_id(), idx + 1,
 		pwr_params->energy_overhead, pwr_params->latency_us);
@@ -726,15 +730,23 @@ static int lpm_cpuidle_enter(struct cpuidle_device *dev,
 	ret = cpu_prepare(cluster, idx, true);
 	if (ret) {
 		sched_set_cpu_cstate(smp_processor_id(), 0, 0, 0);
+		if (dev->cpu == 2)
+			e470s_idle_step(E52_VETO_DONE);
 		dev->last_residency = 0;
 		idx = ret;
 		goto exit;
 	}
 
+	if (dev->cpu == 2)
+		e470s_idle_step(E52_READY);
 	cluster_prepare(cluster, cpumask, idx, true);
 	trace_cpu_idle_enter(idx);
 	lpm_stats_cpu_enter(idx);
+	if (dev->cpu == 2)
+		e470s_idle_step(E52_CALL);
 	success = msm_cpu_pm_enter_sleep(cluster->cpu->levels[idx].mode, true);
+	if (dev->cpu == 2)
+		e470s_idle_step(success ? E52_OK : E52_ABORT);
 #if defined(CONFIG_E470S_BOOTDIAG) && defined(CONFIG_SMP)
 	/* First observed return during the window. May predate SGI receipt. */
 	if (unlikely(ACCESS_ONCE(e470s_rx_cpu) == dev->cpu + 1))
@@ -746,6 +758,8 @@ static int lpm_cpuidle_enter(struct cpuidle_device *dev,
 	cpu_unprepare(cluster, idx, true);
 
 	sched_set_cpu_cstate(smp_processor_id(), 0, 0, 0);
+	if (dev->cpu == 2)
+		e470s_idle_step(success ? E52_DONE : E52_CANCELLED);
 
 	time = ktime_to_ns(ktime_get()) - time;
 	do_div(time, 1000);
