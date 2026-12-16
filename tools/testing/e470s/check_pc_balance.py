@@ -29,7 +29,9 @@ LOCAL_EVT, BC_EVT, SET_MODE = D + 0x1c000, D + 0x1d000, D + 0x3900
 def exercise(image, s, profile, mode, other, veto_probe=False, *,
              count_fixed=False, reject_entry=False, timer_policy='cluster',
              veto_errno=1, deadlines=None, idle_veto=None, observer=None,
-             saw_retry=False, handoff=None):
+             saw_retry=False, handoff=None, post_resume=None):
+    if post_resume is not None:
+        assert handoff is not None and observer is None and not saw_retry
     if handoff is not None:
         assert profile == 'fixed' and mode == 3 and not veto_probe
     if saw_retry:
@@ -178,6 +180,8 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
         elif name in ('msm_spm_set_low_power_mode', 'sched_set_cpu_cstate'):
             assert masked()
             events.append((name, a, b))
+            if post_resume is not None and name == 'sched_set_cpu_cstate':
+                return  # execute the linked rq setter through idle exit
             if saw_retry and case == 'unready' and name == 'msm_spm_set_low_power_mode':
                 assert (a, b) == (4, 1)
                 val = 0xfffffffa  # -ENXIO, exercised separately with the linked SPM
@@ -346,6 +350,10 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
         cases = [(case, None) for case in cases]
     if saw_retry:
         cases = [('unready', None), ('unready', None), ('resume', None)]
+    if post_resume is not None:
+        # Follow the real idle caller through a single post-MMU resume.
+        post_resume.install(u, s, rd, wr, other)
+        cases = [('resume', None)]
     hits = elapsed = successes = failures = pm_time = 0
     observations = []
     if deadlines is not None:
@@ -374,13 +382,18 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
         for reg, val in zip(REGS, (DEV, DRV, 0)):
             u.reg_write(reg, val)
         start = s['cpuidle_enter_state' if old else 'cpuidle_idle_call']
-        if deadlines is not None and refused:
+        if post_resume is not None:
+            post_resume.follow(start)
+        elif deadlines is not None and refused:
             clock = deadlines.run(start, clock, PAUSE[mode] * 1000)
         elif observer is not None:
             observer.run(u, s, start, case, veto)
         else:
             u.emu_start(start, END, count=20000)
-        if idle_veto is None:
+        if post_resume is not None:
+            assert IDLE < u.reg_read(UC_ARM_REG_SP) <= IDLE + 8128
+            post_resume.check_destination()
+        elif idle_veto is None:
             assert u.reg_read(UC_ARM_REG_PC) == END and u.reg_read(UC_ARM_REG_R0) == 0
             assert u.reg_read(UC_ARM_REG_SP) == IDLE + 8128
             assert not masked() and rd(IDLE + 4) == 1
