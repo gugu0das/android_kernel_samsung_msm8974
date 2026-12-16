@@ -1,4 +1,4 @@
-"""INT54 RPM IRQ affinity, SMD tasklet placement and cluster eligibility.
+"""INT54/55 RPM IRQ affinity, SMD tasklet placement and cluster eligibility.
 
 Exercise the linked ARM from the pinned boot image. The GIC distributor,
 CPU maps, IRQ entry timing, channel scan/data, firmware, slab, RT mutex
@@ -22,14 +22,14 @@ NODE = D + 0x25000
 STACK = D + 0x28000
 
 
-def pinned(boot):
+def pinned(boot, version='54'):
     src = Path(__file__).parent
     common = (src / 'vboard_int50.json').read_bytes()
-    v = json.loads((src / 'vboard_int54.json').read_bytes())
+    v = json.loads((src / ('vboard_int' + version + '.json')).read_bytes())
     assert v['common_manifest'] == digest(common)
     pins = json.loads(common)
-    pins['builds']['54'] = v
-    image, syms, trees, _ = read_boot(boot.read_bytes(), '54', pins)
+    pins['builds'][version] = v
+    image, syms, trees, _ = read_boot(boot.read_bytes(), version, pins)
     for tree in trees.values():
         edge = tree['/soc/qcom,smem@fa00000/qcom,smd-rpm']
         assert cells(edge['qcom,smd-edge']) == (15,)
@@ -288,10 +288,11 @@ def gate(img, syms):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('int54', type=Path)
+    parser.add_argument('boot', type=Path)
+    parser.add_argument('--version', choices=('54', '55'), default='54')
     args = parser.parse_args()
     if not __debug__:
         parser.error('assertions required')
-    kernel, symbols = pinned(args.int54)
+    kernel, symbols = pinned(args.boot, args.version)
     routes(kernel, symbols)
     gate(kernel, symbols)

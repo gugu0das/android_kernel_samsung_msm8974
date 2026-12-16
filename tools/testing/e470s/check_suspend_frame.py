@@ -78,7 +78,7 @@ def test(boot, version="53"):
     image, syms, _, _ = read_boot(boot, version, pins)
     snapshots = {}
     for index, (case, site, phase) in enumerate(SITES + EXTRA):
-        if version == '54' and site == '_remote_spin_lock_rlock_id':
+        if version in ('54', '55') and site == '_remote_spin_lock_rlock_id':
             phase = 't'
         observer = Observer(case, site, expected(case, phase))
         veto = case == 'veto'
@@ -105,7 +105,7 @@ def test(boot, version="53"):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('boot', type=Path)
-    parser.add_argument('--version', choices=('53', '54'), default='53')
+    parser.add_argument('--version', choices=('53', '54', '55'), default='53')
     args = parser.parse_args()
     if not __debug__:
         parser.error('assertions required')
