@@ -122,6 +122,41 @@ CPU2의 절전 준비가 거절되는 순간을 기준으로 CPU0의 방송 요�
   두 처리 완료 후 플래그 보존을 확인하고 다음 시험을 위해 유휴 스레드의
   재스케줄 요청을 모의 소비한다. 실제 문맥 전환은 검증 범위 밖이다.
 
+### CPU2 절전 거절 뒤 IRQ 복귀와 스케줄러 진입
+
+위의 수정본 `9f7c45ccc73`과 같은 입력 세 가지의 해시를 검사한다.
+
+```sh
+python3 -B tools/testing/e470s/check_irq_schedule.py "$O/arm.raw" "$O/System.map"
+```
+
+각 조건은 새 ARM 상태에서 시작한다. CPU2는 선점 카운트 1로
+`cpu_startup_entry`에서 출발한다. CPU0이 보내는 요청과 CPU2의 거절 후
+정리는 앞 절의 코드를 공유한다. 전달 시점은 `lpm_cpuidle_enter` 공통
+종료 경로에서 `cpsie i`를 실행한 직후다. 한 번의 예외에 두 IPI를
+전달하는 경우와 두 번에 나누는 경우를 각각 실행한다.
+
+- 벡터가 넘기는 r0, 복귀 PC, CPSR을 합성한다. 이어서 `__irq_svc`부터
+  `gic_handle_irq`, `handle_IPI`, 예외 복귀까지 연결된 ARM 명령을 실행한다.
+  복귀 시 r0–r12, SP, LR, CPSR과 복귀 주소를 원래 값과 대조한다.
+- 호스트에서 재스케줄 플래그를 지우지 않는다. CPU가 세운
+  `NEED_RESCHED`의 쓰기와 각 경계의 값을 검사한다. 카운트가 1이면
+  `svc_preempt`를 건너뛰고, 요청이 있을 때 유휴 루프가
+  `tick_nohz_idle_exit`와 `schedule_preempt_disabled`를 실행한다.
+  `schedule` 입구에서 카운트 0과 여전히 남은 요청을 확인한다.
+  요청이 없으면 다음 `cpuidle_idle_call` 입구에서 멈춘다.
+- 별도 SVC 대조는 카운트 0에서 시작한다. 재스케줄 요청이 있으면
+  `preempt_schedule_irq`를 거쳐 `__schedule` 입구에서 `PREEMPT_ACTIVE`를
+  확인한다. 타이머만 받으면 중단된 위치로 복귀해야 한다.
+- CPU별 스택, 실행 큐 잠금 소유, 시각, 거절 수신자, IRQ 전달과 장치 응답은
+  합성 조건이다. 유휴 진입 시 tick 상태는 `inidle=1`, `idle_active=0`,
+  `tick_stopped=0`으로 둔다. RCU와 아키텍처 유휴 훅, IRQ 부수 처리,
+  타이머 콜백은 대체한다. 두 코어는 순차 실행하며 물리적 기상이나
+  실제 태스크 선택을 모의 결과에서 추론하지 않는다.
+
+두 SVC 대조가 통과하고 마지막 줄에
+`PASS idle IRQ returns 156 schedule entries 102 idle again 6`이 나와야 한다.
+
 ## 무엇을 실행하는가
 
 | 검사 | 실제 코드와 입력 | 대체한 부분과 판정 한계 |
