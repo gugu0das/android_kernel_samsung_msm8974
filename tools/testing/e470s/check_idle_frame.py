@@ -26,6 +26,7 @@ class Observer:
     def __init__(self, case, site, expected):
         self.case, self.site, self.expected = case, site, expected
         self.saved = None
+        self.snapshot = None
 
     def run(self, u, s, start, case, veto):
         def read(addr):
@@ -83,6 +84,10 @@ class Observer:
         for index, code, cpu in [(0, 'C', 0), (1, 'E', 2), (2, 'T', 2)]:
             call('e470s_slot_stamp', index, ord(code), cpu)
         call('e470s_idle_report', sample)
+        # Capture the nine extra cells before releasing CPU2. No forced
+        # slot values: both samples were taken by the linked ARM observer.
+        self.snapshot = bytes(u.mem_read(cells + 96, 72))
+        assert self.snapshot[16:] == b'.' * 56
         u.context_restore(ctx)
         u.emu_start(addr, END, count=20000)
         assert u.reg_read(UC_ARM_REG_PC) == END
@@ -132,14 +137,29 @@ def test(boot):
     pins = json.loads(common)
     pins['builds']['52'] = manifest
     image, syms, _, _ = read_boot(boot, '52', pins)
+    # Sample on both sides of the suspend call, including a normal
+    # cancellation. The clock helper is outside the SPM window.
+    overlap = []
     for case, site, expected in [
             ('veto', 'cpu_pm_enter', '.PPF.....V'),
             ('resume', 'cpu_pm_enter', 'YPPABCYKRD'),
             ('abort', 'cpu_pm_enter', 'NPPABCNKrd'),
             ('early', 'cpu_pm_enter', 'YPPABCYKRD'),
             ('nomap', 'cpu_pm_enter', 'NPPABCNKrd'),
+            ('resume', 'msm_pm_spm_power_collapse', 'YCC...YKRD'),
+            ('resume', 'msm_spm_set_low_power_mode', 'YCC...YKRD'),
+            ('resume', 'msm_pm_boot_config_before_pc', 'YCC...YKRD'),
             ('resume', 'cpu_suspend', 'YCC...YKRD'),
             ('abort', 'cpu_suspend', 'NCC...NKrd'),
+            ('resume', 'msm_pm_collapse', 'YCC...YKRD'),
+            ('resume', 'scm_call_atomic1', 'YCC...YKRD'),
+            ('resume', 'cpu_resume_after_mmu', 'YCC...YKRD'),
+            ('abort', 'cpu_suspend_abort', 'NCC...NKrd'),
+            ('resume', 'msm_pm_boot_config_after_pc', 'YCC...YKRD'),
+            ('abort', 'msm_pm_boot_config_after_pc', 'NCC...NKrd'),
+            ('nomap', 'msm_pm_boot_config_after_pc', 'NCC...NKrd'),
+            ('resume', 'clk_enable', 'YYY....KRD'),
+            ('abort', 'clk_enable', 'NNN....Krd'),
             ('resume', 'lpm_stats_cpu_exit', '.RR......D'),
             ('abort', 'lpm_stats_cpu_exit', '.rr......d')]:
         observer = Observer(case, site, expected)
@@ -147,6 +167,15 @@ def test(boot):
         pc.exercise(image, syms, 'fixed', 3, 2, veto_probe=refuse,
                     count_fixed=refuse, reject_entry=refuse, observer=observer)
         assert observer.saved is not None
+        # The two cells are write-once. Compare them to the verified
+        # tokens, then compare complete snapshots under one fixture CRC.
+        assert observer.snapshot[:16] == observer.saved[96:112]
+        if expected[1:3] == 'CC':
+            overlap.append(observer.snapshot)
+        elif overlap:
+            assert observer.snapshot != overlap[0]
+    assert len(overlap) == 12 and len(set(overlap)) == 1
+    print('PASS pre-return snapshots identical at', len(overlap), 'case/site pairs')
     sgi.check(image, syms, False)
     sgi.check(image, syms, False, boundary=True)
     body = handoff.payload(boot)[1]
