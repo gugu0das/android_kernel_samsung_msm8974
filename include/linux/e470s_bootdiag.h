@@ -1,6 +1,7 @@
 #ifndef _LINUX_E470S_BOOTDIAG_H
 #define _LINUX_E470S_BOOTDIAG_H
 
+#include <linux/compiler.h>
 #include <linux/init.h>
 #include <linux/types.h>
 
@@ -36,7 +37,11 @@ enum e470s_idle_phase {
 	E52_CALL = 'B', E52_PC = 'C', E52_PC_OK = 'Y', E52_PC_ABORT = 'N',
 	E52_CLOCK = 'K', E52_CLOCK_ERR = 'E', E52_NO_RAMP = 'L',
 	E52_OK = 'R', E52_ABORT = 'r', E52_DONE = 'D',
-	E52_CANCELLED = 'd', E52_VETO_DONE = 'V'
+	E52_CANCELLED = 'd', E52_VETO_DONE = 'V',
+	E53_SET = 'S', E53_NO_SAW = 's', E53_SET_ERR = 'e',
+	E53_VECTOR_RET = 'W', E53_SUSPEND = 'I', E53_FINISHER = 'M',
+	E53_HANDOFF = 'H', E53_RESUME = 'Z', E53_FALLTHRU = 'T',
+	E53_REJECT = 'G', E53_AFTER = 'J', E53_GATE = 'O', E53_GATE_ERR = 'o'
 };
 
 #if defined(CONFIG_E470S_BOOTDIAG) && defined(CONFIG_SMP)
@@ -45,7 +50,9 @@ enum e470s_cell {
 	E44_WORK, E44_QUEUE, E44_REQ, E44_RX, E44_MOVE, E44_PICK, E44_RUN,
 	E44_WAIT, E49_TX, E49_IAR, E49_IDLE, E49_BACK,
 	E52_FIRST, E52_LAST, E52_PREP, E52_ENTER, E52_SPM_IN, E52_SPM_RET,
-	E52_RAMP, E52_RET, E52_CLEAN, E44_COUNT
+	E52_RAMP, E52_RET, E52_CLEAN,
+	E53_CONFIG, E53_VECTOR, E53_BEFORE, E53_RESULT, E53_POST, E53_GATING,
+	E44_COUNT
 };
 extern int e470s_sampling;
 extern int e470s_rx_cpu;
@@ -59,7 +66,26 @@ extern struct completion *e470s_exec_signal;
 void e470s_idle_step(enum e470s_idle_phase phase);
 u32 e470s_idle_watch(void);
 void e470s_idle_report(u32 sample);
+
+/* One IRQ-disabled writer. Only update the existing cached word in
+ * the MMU-on finisher, before final cache maintenance. Never touch
+ * the persistent ring, acquire locks or call into the logger here.
+ */
+extern u32 e470s_cpu2_phase;
+static __always_inline void e470s_finisher_step(unsigned int cpu,
+				enum e470s_idle_phase prev, enum e470s_idle_phase next)
+{
+	u32 v;
+
+	if (cpu != 2)
+		return;
+	v = ACCESS_ONCE(e470s_cpu2_phase);
+	if ((v & 0xff) == prev)
+		ACCESS_ONCE(e470s_cpu2_phase) = (v & ~0xffU) | next;
+}
 #else
+static inline void e470s_finisher_step(unsigned int cpu,
+		enum e470s_idle_phase prev, enum e470s_idle_phase next) {}
 static inline void e470s_idle_step(enum e470s_idle_phase phase) {}
 #endif
 

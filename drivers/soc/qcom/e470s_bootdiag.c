@@ -112,7 +112,8 @@ int e470s_rx_cpu; /* target + 1, valid only after a TX decision */
  * together so a late reader cannot combine parts of two idle attempts.
  * Zero means no sample. Saturate instead of recycling a generation. */
 #define IDLE_GEN(x) ((x) & ~0xffU)
-static u32 cpu2_phase, watched_gen;
+u32 e470s_cpu2_phase;
+static u32 watched_gen;
 static bool idle_closed;
 
 void e470s_slot_end(void)
@@ -165,7 +166,7 @@ void e470s_slot_arm(unsigned int src, unsigned int dst)
 {
 	unsigned long flags;
 	unsigned long long tick;
-	char line[304];
+	char line[352];
 	u32 pos, crc, len, start, at;
 
 	if (!ring || !test_bit(E470S_BEGIN, &seen[0]) || src >= 4 || dst >= 4)
@@ -182,7 +183,7 @@ void e470s_slot_arm(unsigned int src, unsigned int dst)
 		"\nS44ID %08x %016llx %08x\n", session_start, tick, pos);
 	start = len;
 	len += scnprintf(line + len, sizeof(line) - len,
-		"S44V3 %08x %016llx %08x s%u d%u pid1 ",
+		"S44V4 %08x %016llx %08x s%u d%u pid1 ",
 		session_start, tick, pos, src, dst);
 	crc = crc32_le(~0U, (u8 *)line + start, len - start) ^ ~0U;
 	len += scnprintf(line + len, sizeof(line) - len, "%08x ", crc);
@@ -272,14 +273,14 @@ u32 e470s_idle_watch(void)
 
 	if (!ACCESS_ONCE(slot_live))
 		return 0;
-	sample = ACCESS_ONCE(cpu2_phase);
+	sample = ACCESS_ONCE(e470s_cpu2_phase);
 	ACCESS_ONCE(watched_gen) = IDLE_GEN(sample);
 	return sample;
 }
 
 void e470s_idle_report(u32 sample)
 {
-	u32 after = ACCESS_ONCE(cpu2_phase);
+	u32 after = ACCESS_ONCE(e470s_cpu2_phase);
 
 	e470s_slot_stamp(E52_FIRST, sample ? (char)sample : 'U', 2);
 	e470s_slot_stamp(E52_LAST, IDLE_GEN(after) != IDLE_GEN(sample) ?
@@ -296,24 +297,34 @@ void e470s_idle_step(enum e470s_idle_phase phase)
 
 	if (ACCESS_ONCE(idle_closed))
 		return;
-	gen = IDLE_GEN(ACCESS_ONCE(cpu2_phase));
+	gen = IDLE_GEN(ACCESS_ONCE(e470s_cpu2_phase));
 	if (phase == E52_START) {
 		gen += 0x100;
 		if (!gen) {
-			ACCESS_ONCE(cpu2_phase) = 0;
+			ACCESS_ONCE(e470s_cpu2_phase) = 0;
 			ACCESS_ONCE(idle_closed) = true;
 			return;
 		}
 	}
 	if (!gen)
 		return;
-	ACCESS_ONCE(cpu2_phase) = gen | phase;
+	ACCESS_ONCE(e470s_cpu2_phase) = gen | phase;
 	if (likely(ACCESS_ONCE(watched_gen) != gen))
 		return;
 	switch (phase) {
 	case E52_READY: case E52_REFUSED: cell = E52_PREP; break;
 	case E52_CALL: cell = E52_ENTER; break;
 	case E52_PC: cell = E52_SPM_IN; break;
+	case E53_SET: case E53_NO_SAW: case E53_SET_ERR:
+		cell = E53_CONFIG;
+		break;
+	case E53_VECTOR_RET: cell = E53_VECTOR; break;
+	case E53_SUSPEND: cell = E53_BEFORE; break;
+	case E53_RESUME: case E53_FALLTHRU: case E53_REJECT:
+		cell = E53_RESULT;
+		break;
+	case E53_AFTER: cell = E53_POST; break;
+	case E53_GATE: case E53_GATE_ERR: cell = E53_GATING; break;
 	case E52_PC_OK: case E52_PC_ABORT: cell = E52_SPM_RET; break;
 	case E52_CLOCK: case E52_CLOCK_ERR: case E52_NO_RAMP:
 		cell = E52_RAMP;

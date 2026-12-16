@@ -222,7 +222,9 @@ int msm_pm_collapse(unsigned long unused)
 	enum msm_pm_l2_scm_flag flag;
 	struct scm_desc desc;
 
+	e470s_finisher_step(cpu, E53_SUSPEND, E53_FINISHER);
 	flag = lpm_cpu_pre_pc_cb(cpu);
+	e470s_finisher_step(cpu, E53_FINISHER, E53_HANDOFF);
 
 	if (!msm_pm_tz_flushes_cache) {
 		if (flag == MSM_SCM_L2_OFF)
@@ -255,6 +257,7 @@ static bool __ref msm_pm_spm_power_collapse(
 	void *entry;
 	bool collapsed = 0;
 	int ret;
+	bool trace_idle = from_idle && notify_rpm && cpu == 2;
 	bool save_cpu_regs = (cpu_online(cpu) || from_idle);
 
 	if (MSM_PM_DEBUG_POWER_COLLAPSE & msm_pm_debug_mask)
@@ -263,6 +266,9 @@ static bool __ref msm_pm_spm_power_collapse(
 
 	ret = msm_spm_set_low_power_mode(
 			MSM_SPM_MODE_POWER_COLLAPSE, notify_rpm);
+	if (trace_idle)
+		e470s_idle_step(!ret ? E53_SET :
+				ret == -ENXIO ? E53_NO_SAW : E53_SET_ERR);
 	WARN_ON(ret);
 	/* An uninitialised CPU SAW returned before touching the hardware.
 	 * Do not hand off an unprogrammed full-idle request. The caller
@@ -274,6 +280,8 @@ static bool __ref msm_pm_spm_power_collapse(
 	entry = save_cpu_regs ?  cpu_resume : msm_secondary_startup;
 
 	msm_pm_boot_config_before_pc(cpu, virt_to_phys(entry));
+	if (trace_idle)
+		e470s_idle_step(E53_VECTOR_RET);
 
 	if (MSM_PM_DEBUG_RESET_VECTOR & msm_pm_debug_mask)
 		pr_info("CPU%u: %s: program vector to %p\n",
@@ -282,8 +290,17 @@ static bool __ref msm_pm_spm_power_collapse(
 	msm_jtag_save_state();
 
 #ifdef CONFIG_CPU_V7
-	collapsed = save_cpu_regs ?
-		!cpu_suspend(0, msm_pm_collapse) : msm_pm_pc_hotplug();
+	if (save_cpu_regs) {
+		if (trace_idle)
+			e470s_idle_step(E53_SUSPEND);
+		ret = cpu_suspend(0, msm_pm_collapse);
+		collapsed = !ret;
+		if (trace_idle)
+			e470s_idle_step(!ret ? E53_RESUME :
+					ret < 0 ? E53_REJECT : E53_FALLTHRU);
+	} else {
+		collapsed = msm_pm_pc_hotplug();
+	}
 #else
 	collapsed = save_cpu_regs ?
 		!cpu_suspend(0) : msm_pm_pc_hotplug();
@@ -295,12 +312,16 @@ static bool __ref msm_pm_spm_power_collapse(
 		local_fiq_enable();
 
 	msm_pm_boot_config_after_pc(cpu);
+	if (trace_idle)
+		e470s_idle_step(E53_AFTER);
 
 	if (MSM_PM_DEBUG_POWER_COLLAPSE & msm_pm_debug_mask)
 		pr_info("CPU%u: %s: msm_pm_collapse returned, collapsed %d\n",
 			cpu, __func__, collapsed);
 
 	ret = msm_spm_set_low_power_mode(MSM_SPM_MODE_CLOCK_GATING, false);
+	if (trace_idle)
+		e470s_idle_step(ret ? E53_GATE_ERR : E53_GATE);
 	WARN_ON(ret);
 	return collapsed;
 }
