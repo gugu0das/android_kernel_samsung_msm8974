@@ -411,7 +411,7 @@ def run(raw, symbols):
     run_orders(raw, checked_symbols(raw, symbols))
 
 
-def run_orders(raw, s):
+def run_orders(raw, s, probe_type=Race):
     """Run only after validating the release pair or the development pair."""
     common = None
     for order, spins in (('light', 0), ('recheck', 0), ('asleep', 0),
@@ -420,7 +420,7 @@ def run_orders(raw, s):
         for mode in (2, 3):
             for reverse in (False, True):
                 for veto in range(3):
-                    probe = Race(reverse, order, spins)
+                    probe = probe_type(reverse, order, spins)
                     rows = exercise(raw, s, 'fixed', mode, 2, veto_probe=True, count_fixed=True,
                                     reject_entry=True, deadlines=probe, idle_veto=veto)
                     assert rows == [(veto, list(range(veto)))]

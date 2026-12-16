@@ -28,7 +28,7 @@ LOCAL_EVT, BC_EVT, SET_MODE = D + 0x1c000, D + 0x1d000, D + 0x3900
 
 def exercise(image, s, profile, mode, other, veto_probe=False, *,
              count_fixed=False, reject_entry=False, timer_policy='cluster',
-             veto_errno=1, deadlines=None, idle_veto=None):
+             veto_errno=1, deadlines=None, idle_veto=None, observer=None):
     if idle_veto is not None:
         assert deadlines is not None and idle_veto in (0, 1, 2)
     if deadlines is not None:
@@ -344,6 +344,8 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
         start = s['cpuidle_enter_state' if old else 'cpuidle_idle_call']
         if deadlines is not None and refused:
             clock = deadlines.run(start, clock, PAUSE[mode] * 1000)
+        elif observer is not None:
+            observer.run(u, s, start, case, veto)
         else:
             u.emu_start(start, END, count=20000)
         if idle_veto is None:

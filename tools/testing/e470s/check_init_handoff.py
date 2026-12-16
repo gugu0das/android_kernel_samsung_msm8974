@@ -29,7 +29,7 @@ RESCHED = 1 << 1
 LEEG_RAW = 'd2b5317a94f89c60e2d518cbfd2c30cd9e67ed004ed3ee86b8e1353afac96630'
 
 
-def trial(raw, body, old, usp, pending):
+def trial(raw, body, old, usp, pending, linked=None):
     # Offsets in the two exact linked ARM payloads. The kernel's load_elf_binary
     # frame, task, post-elf_set_personality state and user stack are fixtures.
     entry = struct.unpack_from('<I', body, 24)[0]
@@ -76,6 +76,13 @@ def trial(raw, body, old, usp, pending):
     put(0xc1118458 if old else 0xc116c410, 4)  # HWCAP_THUMB, even e_entry
     ret = 0xc0105ce0 if old else 0xc0105f7c
     schedule = 0xc0a185e0 if old else 0xc0a7737c
+    if linked is not None:
+        assert not old
+        for name, addr in [('elf_hwcap', 0xc116c410), ('ret_to_user', ret),
+                           ('work_pending', 0xc0105f5c), ('ret_from_fork', 0xc0105fac),
+                           ('do_work_pending', 0xc01093ec)]:
+            assert linked[name] == addr
+        schedule = linked['schedule']
     watch(ret, 'return')
     watch(0xc0105cb4 if old else 0xc0105f5c, 'work')
     watch(ret + 0x10, 'restore')
@@ -100,6 +107,9 @@ def trial(raw, body, old, usp, pending):
         put(ksp + 36, 1)  # PID 1 diagnostic enabled
         write(UC_ARM_REG_R7, TI)
         start, end = 0xc0244448, 0xc03e3a7c  # +0x1114 to E5_REGS call, not persistence
+        if linked is not None:
+            start = linked['load_elf_binary'] + 0x1114
+            end = linked['e470s_diag_step']
     vm.mem_write(frame, b'\xa5' * 72)
     write(UC_ARM_REG_R6, BPRM)
     write(UC_ARM_REG_SP, ksp)
