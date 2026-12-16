@@ -31,11 +31,6 @@ AUX_TI = THREAD[AUX]
 AUX_RETURN = END + 4
 # ARM EABI offsets in the pinned kernel. rq clock and task clock are u64.
 CLOCK, CLOCK_TASK = 1200, 1208
-BEFORE = [
-    ('S6_SCHED_IN', 0), ('S6_STOP_IN', 2), ('S8_WAIT_IN', 0),
-    ('S6_WORK_OUT', 0), ('S8_CB_RET', 0), ('S8_SIG_IN', 0),
-    ('S8_COMPLETE', 0), ('S8_WAKE', 1), ('S8_SIG_OUT', 0),
-]
 
 
 class Local(Affine):
@@ -132,15 +127,17 @@ class Local(Affine):
         assert self.obj == self.original and rd(self.obj) == 1 and self.writes == [(0, 1)]
         assert rd(INIT + ON_CPU) == 0 and rd(INIT + ON_RQ) == 1
         assert rd(rq + LEFT) == INIT + NODE and rd(AUX_TI + 4) == 1
-        assert self.marks() == BEFORE and self.events == ['wait', 'block', 'signal']
-        self.node_state(True)
+        assert self.marks() == self.signal_marks()
+        assert self.events == (['signal'] if self.early else ['wait', 'block', 'signal'])
+        self.node_state(not self.early)
         self.cells(False, False)
         self.cell(WAIT, False, b'W0')
 
     def resume(self, interval):
         u, s, rd, rq = self.u, self.s, self.rd, self.dest_rq
         assert rd(SD + 60) == MC_FLAGS and rd(s['sysctl_sched_wake_to_idle']) == 0
-        assert self.picks == [0] and self.moves == [] and rd(TI + 20) == 0
+        assert self.picks == ([] if self.early else [0])
+        assert not self.moves and rd(TI + 20) == 0
         self.original = self.obj
         self.unconsumed()
         self.saved = struct.unpack('<10I', u.mem_read(TI + 28, 40))
@@ -185,10 +182,8 @@ class Local(Affine):
         assert rd(rq + 8) == 0xffffffff and rd(rq) & 0xffff == rd(rq) >> 16
         assert u.reg_read(UC_ARM_REG_SP) == TI + TOP and not self.masked()
         assert not rd(TI + 4) and rd(TI + 20) == 0 and rd(s['slot_pick']) == 1
-        assert self.events == ['wait', 'block', 'signal', 'remove', 'out', 'return']
-        assert self.obj is None and self.writes == [(0, 1), (1, 0)] and self.wakes == 1
-        assert self.marks() == BEFORE + [('S8_SWITCH', 0), ('S8_WAIT_OUT', 0), ('S6_STOP_RET', 0)]
-        assert not rd(s['exec_lost']) and not rd(s['slot_live']) and not rd(s['e470s_sampling'])
+        self.check_caller()
+        assert not rd(s['e470s_sampling'])
         for index, pair in ((PICK, b'S0'), (RUN, b'R0'), (WAIT, b'W0')):
             self.cell(index, True, pair)
         assert rd(self.rq + CURR) == TASK and not rd(self.rq + NR)

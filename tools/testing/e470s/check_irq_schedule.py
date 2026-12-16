@@ -89,9 +89,9 @@ class ReturnPath(Mixed):
         u.reg_write(UC_ARM_REG_R0, 0)
         u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
 
-    def execute(self, begin, end):
+    def execute(self, begin, end, *, count=30000):
         try:
-            self.u.emu_start(begin, end, count=30000)
+            self.u.emu_start(begin, end, count=count)
         except uc.UcError as error:
             raise RuntimeError((hex(self.u.reg_read(UC_ARM_REG_PC)), self.route)) from error
         pc = self.u.reg_read(UC_ARM_REG_PC)

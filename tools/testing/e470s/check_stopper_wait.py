@@ -33,6 +33,7 @@ WAIT = 7
 
 class Stopper(Choice):
     return_cpu = 2
+    worker_limit = 30000
 
     def __init__(self, trial, reverse):
         super().__init__({}, [(INIT, LOW)], 'open', reverse)
@@ -247,6 +248,10 @@ class Stopper(Choice):
         u.reg_write(UC_ARM_REG_LR, END)
         u.reg_write(UC_ARM_REG_R0, 0)
 
+    def before_worker(self):
+        if self.trial in ('other', 'no-signal'):
+            self.pending_control()
+
     def source_call(self):
         u, rd, wr, s = self.u, self.rd, self.wr, self.s
         wr(rd(s['cpu_active_mask']), 15)
@@ -287,11 +292,10 @@ class Stopper(Choice):
         self.execute(s['finish_task_switch'], END)
         assert rd(INIT + ON_CPU) == 0 and rd(rq + 8) == 0xffffffff
         assert rd(rq) & 0xffff == rd(rq) >> 16
-        if self.trial in ('other', 'no-signal'):
-            self.pending_control()
-            assert rd(stopper + 20) != stopper + 20
+        self.before_worker()
+        assert rd(stopper + 20) != stopper + 20
         self.setup_cpu0(WORK_TI)
-        self.execute(s['cpu_stopper_thread'], END)
+        self.execute(s['cpu_stopper_thread'], END, count=self.worker_limit)
         assert rd(stopper + 20) == rd(stopper + 24) == stopper + 20
         assert rd(s['e470s_exec_signal']) == self.obj and rd(self.obj) == 1
         assert self.writes == [(0, 1)] and self.wakes == int(not self.early)
@@ -320,22 +324,29 @@ class Stopper(Choice):
     def check_return(self):
         self.check_choice(INIT)
         self.cell(WAIT, True, b'W2')
+        self.check_caller()
+
+    def signal_marks(self):
+        expected = [('S6_SCHED_IN', 0), ('S6_STOP_IN', 2)]
+        if not self.early:
+            expected.append(('S8_WAIT_IN', 0))
+        expected += [('S6_WORK_OUT', self.return_cpu if self.early else 0),
+                     ('S8_CB_RET', 0), ('S8_SIG_IN', 0), ('S8_COMPLETE', 0),
+                     ('S8_CREDIT', 0) if self.early else ('S8_WAKE', 1),
+                     ('S8_SIG_OUT', 0)]
+        return expected
+
+    def check_caller(self):
         assert self.pending_checks == (3 if self.trial in ('other', 'no-signal') else 0)
         assert self.obj is None and self.writes == [(0, 1), (1, 0)]
         assert (self.node is None) == self.early
         assert self.wakes == int(not self.early)
         assert self.events == (['signal', 'wait'] if self.early else
                                ['wait', 'block', 'signal', 'remove']) + ['out', 'return']
-        expected = [('S6_SCHED_IN', 0), ('S6_STOP_IN', 2)]
-        if not self.early:
-            expected.append(('S8_WAIT_IN', 0))
-        expected += [('S6_WORK_OUT', 2 if self.early else 0), ('S8_CB_RET', 0),
-                     ('S8_SIG_IN', 0), ('S8_COMPLETE', 0),
-                     ('S8_CREDIT', 0) if self.early else ('S8_WAKE', 1),
-                     ('S8_SIG_OUT', 0), ('S8_SWITCH', 2)]
+        expected = self.signal_marks() + [('S8_SWITCH', self.return_cpu)]
         if self.early:
-            expected.append(('S8_WAIT_IN', 2))
-        expected += [('S8_WAIT_OUT', 2), ('S6_STOP_RET', 0)]
+            expected.append(('S8_WAIT_IN', self.return_cpu))
+        expected += [('S8_WAIT_OUT', self.return_cpu), ('S6_STOP_RET', 0)]
         assert self.marks() == expected, self.marks()
         assert not self.rd(self.s['exec_lost']) and not self.rd(self.s['slot_live'])
 
