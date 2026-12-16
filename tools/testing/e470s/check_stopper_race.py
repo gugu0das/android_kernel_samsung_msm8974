@@ -10,7 +10,7 @@ from pathlib import Path
 import unicorn as uc
 from unicorn.arm_const import (
     UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R3, UC_ARM_REG_R4,
-    UC_ARM_REG_R9, UC_ARM_REG_R10, UC_ARM_REG_SP,
+    UC_ARM_REG_R8, UC_ARM_REG_R9, UC_ARM_REG_R10, UC_ARM_REG_SP,
 )
 
 from check_idle_abort import END, IDLE, TASK
@@ -31,7 +31,7 @@ class Race(AfterMove):
         if order == 'switch':
             assert spins >= 2
         else:
-            assert order in ('light', 'recheck', 'asleep') and spins == 0
+            assert order in ('light', 'recheck', 'asleep', 'held') and spins == 0
         self.spins, self.in_flight = spins, False
         self.switch_trace = []
         self.reads, self.membership, self.staying = [], [], []
@@ -53,8 +53,18 @@ class Race(AfterMove):
         delta = self.s['_raw_spin_lock'] - self.before_lock - 8
         assert rd(self.before_lock) == (0xeb000000 | ((delta // 4) & 0xffffff))
         u.hook_add(uc.UC_HOOK_MEM_WRITE, self.member, begin=INIT + ON_CPU, end=INIT + ON_RQ + 3)
-        if self.spins:
+        if self.spins or self.order == 'held':
             self.install_switch()
+        if self.order == 'held':
+            lock = self.s['do_raw_spin_lock']
+            self.busy = lock + 0x8c
+            assert rd(lock + 0x68) == rd(lock + 0x114) == 0xe1981f9f  # ldrex
+            assert rd(lock + 0x88) == 0x0a00001a  # taken only if acquired
+            delta = self.s['_raw_spin_lock'] - (base + 0x108) - 8
+            assert rd(base + 0x108) == (0xeb000000 | ((delta // 4) & 0xffffff))
+            hook(u, self.busy, self.contention, 'busy')
+            hook(u, lock + 0x114, self.contention, 'retry-lock')
+            hook(u, base + 0x10c, self.contention, 'acquired')
 
     def member(self, u, kind, addr, size, value, unused):
         if self.phase != 'move':
@@ -86,7 +96,7 @@ class Race(AfterMove):
         self.during_wake()
         if self.in_flight:
             assert key in ('initial', 'on_cpu')
-            self.held_by_cpu2(INIT)
+            self.held_by_cpu2(TASK if self.order == 'held' else INIT)
             self.not_placed()
         elif key == 'locked':
             assert u.reg_read(UC_ARM_REG_R9) == self.rq
@@ -133,11 +143,18 @@ class Race(AfterMove):
             if self.phase != 'block':
                 return  # unrelated switches, including the later resume
             assert self.masked() and u.reg_read(UC_ARM_REG_SP) & ~8191 == IDLE
+            if key == 'wmb' and self.order == 'held':
+                assert self.membership == [(ON_RQ, 1, 0)]
+                self.in_flight = True
             if not self.in_flight:
                 assert key == 'wmb'
                 u.emu_stop()
                 return
-            self.during_wake()
+            if self.order != 'held' or self.writes:
+                self.during_wake()
+            elif key == 'unlock':
+                u.emu_stop()
+                return
             self.held_by_cpu2(INIT if key == 'wmb' else TASK)
             assert self.rd(INIT + ON_CPU) == int(key == 'wmb')
         elif key == 'released':
@@ -156,11 +173,72 @@ class Race(AfterMove):
             if len(self.reads) == self.spins + 1:
                 u.emu_stop()
         else:
-            assert key == 'rmb' and not self.in_flight
+            assert key == 'rmb'
             assert self.reads[-1] == ('on_cpu', 0)
-            self.unlocked(self.rq)
+            if self.order == 'held':
+                assert self.in_flight
+                self.held_by_cpu2(TASK)
+            else:
+                assert not self.in_flight
+                self.unlocked(self.rq)
         self.not_placed()
         self.switch_trace.append(key)
+
+    def contention(self, u, addr, size, key):
+        if self.phase != 'notify':
+            return
+        if key != 'acquired' and u.reg_read(UC_ARM_REG_R8) != self.rq:
+            return
+        assert self.masked() and u.reg_read(UC_ARM_REG_SP) & ~8191 == WORK_TI
+        self.during_wake()
+        self.not_placed()
+        if key == 'busy':
+            if not self.in_flight:
+                # CPU0 resumes on the same fall-through instruction.
+                assert self.switch_trace[-1] == 'released'
+                return
+            assert u.reg_read(UC_ARM_REG_R3) and u.reg_read(UC_ARM_REG_R1) == self.rd(self.rq)
+            self.held_by_cpu2(TASK)
+            u.emu_stop()
+        elif key == 'retry-lock':
+            assert not self.in_flight
+            self.unlocked(self.rq)
+        else:
+            assert key == 'acquired' and not self.in_flight
+            self.owned(self.rq)
+        self.switch_trace.append(key)
+
+    def wait_for_rq(self):
+        # Pause after finish_lock_switch cleared on_cpu, immediately before
+        # unlocking. Let the worker hit the real failed rq trylock branch.
+        self.arm_wait()
+        u, s = self.u, self.s
+        unlock = self.finish + 0x5c
+        self.execute(s['schedule'], unlock)
+        assert self.switch_trace == ['wmb', 'clear']
+        assert not self.rd(INIT + ON_CPU) and not self.writes
+        self.held_by_cpu2(TASK)
+        self.node_state(True)
+        cpu2 = u.context_save()
+        self.start_notify()
+        u.emu_start(s['cpu_stop_signal_done'], END, count=self.worker_limit)
+        assert u.reg_read(UC_ARM_REG_PC) == self.busy
+        assert self.reads == [('initial', 0), ('on_cpu', 0)] and not self.sent
+        assert self.switch_trace == ['wmb', 'clear', 'rmb', 'busy']
+        cpu0 = u.context_save()
+        self.phase, self.source = 'block', False
+        u.context_restore(cpu2)
+        self.execute(unlock, s['tick_nohz_idle_enter'])
+        self.record_idle()
+        self.during_wake()
+        self.in_flight = False
+        self.phase, self.source = 'notify', True
+        u.context_restore(cpu0)
+        self.finish_notify()
+        assert self.switch_trace == ['wmb', 'clear', 'rmb', 'busy', 'unlock',
+                                     'released', 'retry-lock', 'acquired']
+        self.check_enqueued()
+        self.resume_caller()
 
     def wait_during_switch(self):
         self.arm_wait()
@@ -307,6 +385,8 @@ class Race(AfterMove):
             assert self.reads == [('initial', 0), ('on_cpu', 0)]
         elif self.order == 'switch':
             self.wait_during_switch()
+        elif self.order == 'held':
+            self.wait_for_rq()
         else:
             self.arm_wait()
             self.first_read()
@@ -328,9 +408,14 @@ class Race(AfterMove):
 
 
 def run(raw, symbols):
-    s = checked_symbols(raw, symbols)
+    run_orders(raw, checked_symbols(raw, symbols))
+
+
+def run_orders(raw, s):
+    """Run only after validating the release pair or the development pair."""
     common = None
-    for order, spins in (('light', 0), ('recheck', 0), ('asleep', 0), ('switch', 2), ('switch', 7)):
+    for order, spins in (('light', 0), ('recheck', 0), ('asleep', 0),
+                         ('switch', 2), ('switch', 7), ('held', 0)):
         total = 0
         for mode in (2, 3):
             for reverse in (False, True):
@@ -347,6 +432,8 @@ def run(raw, symbols):
         print('PASS', order, total, probe.reads, 'sleep dequeue / wake enqueue',
               probe.wake_ops.count('dequeue_task'), probe.wake_ops.count('enqueue_task'),
               'done 0->1->0, node removed, sched_exec returned')
+        if order == 'held':
+            print('CPU2/CPU0 ordering:', ' -> '.join(probe.switch_trace))
     print('PASS identical S6/S8 sequence across all wake orders')
 
 
