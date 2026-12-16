@@ -2,6 +2,40 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT55 · LogKit R2에서 완료 복귀와 S:7 첫 판독 구분
+
+기준 `83b9aabf07a` · [고정 입력](vboard_int55.json) · [CLI 회귀](check_int55_reader.py).
+새 INT55 실기기 로그는 확인하지 못했다. 기존 `check_resume_wait.py`의 표준 출력에서
+IRQ·작업자 순서별 4개 결과를 재사용했다. 원본 28칸 덤프는 보관되지 않아 INT55에서 추출한
+ARM 기록 함수로 시험용 칸을 다시 작성했다. 부트로더·일반 로그·시각·TAR는 합성했다.
+스케줄러 시험을 반복하거나 실기기 복구 데이터를 사용하지 않았다.
+
+```sh
+# ORDER_LOG는 기존 check_resume_wait.py의 전체 표준 출력이다.
+python3 -B tools/testing/e470s/check_int55_reader.py "$INT55" "$R2" "$ORDER_LOG"
+```
+
+`R2`는 배포된 `INT55-LogKit-R2.pyz`다. SHA-256은
+`1f4a1ce868d6939c2312941c78f979001abc0b9672c17a019e0e39ed8877f7c2`로 고정했다.
+각 쌍의 `E470S-logs.tar`와 `.sha256`을 실제 판독 CLI에 전달해 아래 9건을 확인했다.
+
+| 조건 | 건수 | 첫 일반 부팅 판독 |
+|---|---:|---|
+| 작업자 선행, IRQ 전달·보류 | 2 | `stop-return=W2`, `s7_first_read=match` |
+| PID 1 선행, IRQ 전달·보류 | 2 | `stop-return=W2`, `s7_first_read=unobserved` |
+| 첫 시도는 대기 중이고 다음 시도만 W2·F2 | 1 | 양쪽 칸이 비고 마지막 동기 표식은 `S8_WAIT_IN`. 다음 시도 1건 제외 |
+| 절전 세대만 다른 CPU2 토큰 | 1 | ARM 기록기가 첫 판독 기록을 생략. W2 유지, 첫 판독 미관측 |
+| 일반 로그 후반 유실 | 1 | W2·F2 유지. 일반 기록의 `S8_WAIT_OUT`·`S6_STOP_RET`을 만들어 내지 않음 |
+| 다른 시각의 프레임에서 W2 또는 F2 칸을 그대로 옮김 | 2 | 외부 TAR 해시는 유효하지만 칸 CRC가 맞지 않아 각각 `UNKNOWN` |
+
+같은 시도의 W2는 `stop_one_cpu` 반환 관측이다. IRQ를 보류한 경우에도 W2가 남았으며
+판독기는 수신 미관측을 유지했다. 사용자 모드나 `INIT_EXEC` 관측은 없었다.
+PID 1의 선행 종료와 다른 절전 세대 토큰은 같은 28칸을 남길 수 있어 공백의 원인은 구분할 수 없다.
+제품·판독기 변경은 없다.
+
+**다음 확인** 복귀 벡터 호출의 W2만 있고 `stop-return`이 비어 있는 경우에도
+판독기가 두 칸의 의미를 분리하는지 대조한다.
+
 ## INT55 · PID 1이 먼저 기록을 닫으면 S:7 첫 판독 칸이 비는가
 
 기준 `72b27f035da` · [고정 입력](vboard_int55.json) · `I55_8F72A13F` · [연계 시험](check_resume_wait.py).
