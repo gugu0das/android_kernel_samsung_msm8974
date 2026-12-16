@@ -2,6 +2,46 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT55 · 복원 칸이 비었을 때 일반 로그 S8_SWITCH의 판독
+
+기준 `fc34869212c` · [고정 입력](vboard_int55.json) · [CLI 시험](check_int55_reader.py).
+새 `I55_8F72A13F` 실기기 자료는 확인되지 않았다. 배포 INT55 `53fcda67a39d`의 ARM 코드와
+해시를 고정한 LogKit R2 CLI로 새 12건과 기존 56건을 확인했다. 고정 INT49/50 기본 검사도
+기준과 일치했다. INT50의 기존 CPU PM 거절 오류는 계속 재현됐다.
+
+```sh
+# INT55는 배포 IMG, R2는 INT55-LogKit-R2.pyz, ORDER_LOG는 이전 check_resume_wait.py 출력
+python3 -B tools/testing/e470s/check_int55_reader.py "$INT55" "$R2" "$ORDER_LOG"
+```
+
+[스케줄러](../../../kernel/sched/core.c)의 `sched_exec`는 첫 실행의 `S6_STOP_IN` 뒤
+프레임을 열고 `stop_one_cpu` 호출 전후로 `exec_switch_pending`을 설정하고 해제한다.
+`e470s_exec_switched`에서 PID 1만 이 기회를 사용한다. R 칸이 비어도 일반 로그를 남길 수 있다.
+`S8_SWITCH`의 rc는 관측 CPU다. 이 줄 자체에는 별도의 이동 시도 번호가 없다.
+
+- 시험에서는 부팅 전반부와 태스크, CPU, 시각, 기록 시작 상태 및 TAR를 합성했다.
+  `S6_STOP_IN` 뒤 [ARM 기록기](../../../drivers/soc/qcom/e470s_bootdiag.c)의
+  `e470s_slot_arm`이 프레임을 썼다. `picked=S2`를 고정하고 실제 `e470s_exec_switched`부터
+  문자열 작성과 링 기록까지 실행했다. 문자 출력이 가능한 조건에서만 그 바이트를 CLI에 넘겼다.
+- 같은 세션 ID와 단일 프레임 뒤의 표식만 근거로 삼았다. R 칸이 비면 `selection`은
+  `selected_only`로 유지됐다. 별개인 `worker_wait.S8_SWITCH`와 `continuation`에서
+  복원 근거를 확인했고, 해당 줄이 있으면 다음 확인점은 `S8_WAIT_OUT`이었다.
+
+| 조건 | 건수 | 결과 |
+|---|---:|---|
+| PID 1이 CPU0·1·3에서 기록 함수 호출 | 3 | R 공백, 일반 로그에서 각 CPU 확인 |
+| 호출 없음 또는 PID 27만 호출 | 2 | 같은 바이트, 복원 근거 없음 |
+| PID 27 뒤 PID 1이 CPU1·3 순서로 호출 | 1 | 첫 PID 1의 CPU1만 기록 |
+| 링 잠금 사용 중 또는 완성된 일반 로그 꼬리 제거 | 2 | 미호출과 같은 바이트. 잠금 경합 때 내부 `exec_lost=1`, 후속 보고가 없어 CLI는 유실 미관측 |
+| 다음 일반 부팅에만 표식 존재 | 1 | 후속 부팅 제외, 첫 부팅에서 복원 근거 없음 |
+| 다른 세션의 줄 혼입, 중복 표식, 같은 ID로 이동 시도 앞에 배치 | 3 | 각 사유로 `UNKNOWN` |
+
+실제 태스크 배치나 문맥 전환은 실행하지 않았다. 공백만으로 정지를 판정할 수 없고,
+복원 표식으로 IRQ 수신, 대기 완료, `/init` 실행을 확인할 수 없다. 커널과 판독기는 유지했다.
+
+**다음 확인** 일반 로그 쓰기 실패 뒤 `S8_WAIT_OUT`의 `S8_GAP` 또는 MM 준비 뒤
+`S6_LOG_LOST`가 남을 때 유실 여부와 누락된 표식의 종류를 구분할 수 있는지 확인한다.
+
 ## INT55 · PID 1 선택과 복원 CPU가 다를 때의 기록과 판독
 
 기준 `9976632963c` · [고정 입력](vboard_int55.json) · [CLI 시험](check_int55_reader.py).

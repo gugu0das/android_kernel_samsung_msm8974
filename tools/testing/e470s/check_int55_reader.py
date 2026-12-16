@@ -1,7 +1,8 @@
 """Replay INT55 completion observations through the pinned LogKit R2 CLI.
 
 Use check_resume_wait.py's saved observations, not its scheduler simulation.
-The event inputs, loader, ordinary trace, task and TAR are synthetic.
+The events, loader, task, ordinary prefix and TAR are synthetic. In the
+switch text trials the linked kernel writes the frame and S8_SWITCH line.
 Only the recording functions execute on the linked ARM image here.
 """
 import argparse
@@ -51,7 +52,7 @@ def observations(path):
 
 
 def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True,
-          probe=None, cpu_trial=None):
+          probe=None, cpu_trial=None, text_trial=None):
     # Absolute byte offsets, distinct even when two launches share a TAR.
     sid = base + len(BOOT)
 
@@ -68,7 +69,7 @@ def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True
     prefix += f'\nS44ID {meta}\n{head}{crc:08x} '.encode()
     prefix += b' ' * (-(base + len(prefix)) % 4)
 
-    # Seed the slot header only. The kernel computes each cell checksum.
+    # The kernel computes each cell checksum.
     vm = uc.Uc(uc.UC_ARCH_ARM, uc.UC_MODE_ARM)
     vm.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
     vm.mem_map(0xc0000000, 0x2000000)
@@ -84,18 +85,18 @@ def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True
         vm.reg_write(UC_ARM_REG_LR, END)
         for r, a in zip(REGS, args):
             vm.reg_write(r, a)
-        vm.emu_start(symbols[name], END, count=10000)
+        vm.emu_start(symbols[name], END, count=100000 if name == 'e470s_slot_arm' else 10000)
         assert vm.reg_read(UC_ARM_REG_PC) == END
 
     def stamp(i, pair):
         call('e470s_slot_stamp', i, ord(pair[0]), int(pair[1]))
 
-    def switched(cpu):
-        # Synthetic ARM thread_info, with no pending S8_SWITCH text sample.
+    def switched(cpu, *, pid=1, pending=False):
+        # Synthetic thread_info and current->pid.
         put(SENDER + 12, TASK)
         put(SENDER + 20, cpu)
-        put(TASK + PID, 1)
-        assert vm.mem_read(symbols['exec_switch_pending'], 1) == b'\0'
+        put(TASK + PID, pid)
+        assert vm.mem_read(symbols['exec_switch_pending'], 1) == bytes([pending])
         call('e470s_exec_switched')
 
     if cpu_trial is not None:
@@ -108,11 +109,34 @@ def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True
         stamp_pc = symbols['e470s_slot_stamp']
         vm.hook_add(uc.UC_HOOK_CODE, trace_stamp, begin=stamp_pc, end=stamp_pc)
 
-    cells = RING + 8 + 128
     put(RING, 0x4d474f4c)
-    vm.mem_write(cells, b'.' * 224)
-    for name, value in [('ring', RING), ('slot_at', 128), ('slot_crc', crc), ('slot_live', 1)]:
-        put(symbols[name], value)
+    if text_trial is not None:
+        # Simulate the trace window just after S6_STOP_IN. Only the clock
+        # is stubbed. The linked slot arm writes the header and advances pos.
+        def clock(u, addr, size, data):
+            u.reg_write(REGS[0], tick)
+            u.reg_write(REGS[1], 0)
+            u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+
+        addr = symbols['sched_clock']
+        vm.hook_add(uc.UC_HOOK_CODE, clock, begin=addr, end=addr)
+        put(symbols['ring'], RING)
+        put(symbols['session_start'], sid)
+        put(symbols['seen'], 1 | (1 << 7))  # BEGIN and INIT_TRY
+        put(RING + 4, pos)
+        vm.mem_write(RING + 8 + base, prefix[:pos-base])
+        call('e470s_slot_arm', 0, 2)
+        cells = RING + 8 + base + len(prefix)
+        text_at = cells + 224 + 1
+        assert int.from_bytes(vm.mem_read(RING + 4, 4), 'little') == text_at - RING - 8
+        assert vm.mem_read(RING + 8 + base, len(prefix)) == prefix
+        assert vm.mem_read(cells, 225) == b'.' * 224 + b'\n'
+        vm.mem_write(symbols['exec_switch_pending'], b'\1')
+    else:
+        cells = RING + 8 + 128
+        vm.mem_write(cells, b'.' * 224)
+        for name, value in [('ring', RING), ('slot_at', 128), ('slot_crc', crc), ('slot_live', 1)]:
+            put(symbols[name], value)
     generation = 0x1200
     phase = generation | ord('C' if probe is not None else 'H')
     put(symbols['e470s_cpu2_phase'], phase)
@@ -121,6 +145,29 @@ def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True
     call('e470s_idle_watch')
     for index, pair in [(1, 'E2'), (2, 'T2'), (8, 'C2'), (10, '42')]:
         stamp(index, pair)
+    if text_trial is not None:
+        events, busy = text_trial
+        stamp(PICK, 'S2')
+        if busy:
+            # Model one outstanding ticket on the ring lock.
+            lock = symbols['ring_lock']
+            tickets = int.from_bytes(vm.mem_read(lock, 4), 'little')
+            assert tickets >> 16 == tickets & 0xffff
+            put(lock, tickets + (1 << 16))
+        first = None
+        for pid, cpu in events:
+            switched(cpu, pid=pid, pending=first is None)
+            if pid == 1 and first is None:
+                first = cpu
+            assert vm.mem_read(symbols['exec_switch_pending'], 1) == bytes([first is None])
+        lost = int.from_bytes(vm.mem_read(symbols['exec_lost'], 4), 'little')
+        assert lost == int(busy and first is not None)
+        end = RING + 8 + int.from_bytes(vm.mem_read(RING + 4, 4), 'little')
+        assert text_at <= end <= text_at + 96
+        actual = bytes(vm.mem_read(text_at, end - text_at))
+        expected = lines(f'S8_SWITCH rc={first}') if first is not None and not busy else b''
+        assert actual == expected
+        return prefix, bytes(vm.mem_read(cells, 224)), b'\n' + actual
     if cpu_trial is not None:
         # PICK is an input. Let the ARM code decide whether to publish RUN.
         pick, switches = cpu_trial
@@ -351,6 +398,69 @@ def cpu_matrix(image, symbols, reader):
             print('PASS UNKNOWN synthetic mismatch', pick, cpu)
 
 
+def switch_text_matrix(image, symbols, reader):
+    # Fix the slot at S2 with no matching PID 1 RUN. Only the text can
+    # distinguish the synthetic callback on a different CPU.
+    def sample(*events, busy=False, base=0, tick=55):
+        return frame(image, symbols, 'pending', (), base=base, tick=tick,
+                     text_trial=(events, busy))
+
+    def verify(label, parts, cpu=None, retry=b''):
+        out = invoke(reader, b''.join(parts) + retry + RECOVERY, selection='selected_only')
+        assert out['later_launches_ignored'] == int(bool(retry))
+        assert out['slots']['picked'] == 'S2' and out['slots']['resumed'] is None
+        assert out['slots']['stop-return'] is None and out['last_pid1_path'] == 'S6_STOP_IN'
+        assert out['worker_wait'].get('S8_SWITCH') == cpu
+        assert out['continuation'] == ([] if cpu is None else ['S8_SWITCH'])
+        assert ('일반 로그의 문맥 복원 표식 S8_SWITCH' in out['evidence']) == (cpu is not None)
+        assert ('S8_WAIT_OUT' in out['next']) == (cpu is not None)
+        assert out['rescheduling'] == 'sgir_written_delivery_unobserved'
+        assert not out['loss_observed']
+        print('PASS S8_SWITCH', label, out['selection'], cpu, out['later_launches_ignored'])
+
+    empty = sample()
+    verify('no callback', empty)
+    peer = sample((27, 2))
+    assert peer == empty
+    verify('other task', peer)
+    for cpu in (0, 1, 3):
+        observed = sample((1, cpu))
+        assert observed[:2] == empty[:2]
+        verify('PID 1', observed, cpu)
+
+    # An unrelated task does not consume the one-shot. A second PID 1
+    # callback cannot overwrite the first S8_SWITCH record.
+    once = sample((27, 2), (1, 1), (1, 3))
+    assert once == sample((1, 1))
+    verify('first PID 1 only', once, 1)
+    dropped = sample((1, 1), (1, 3), busy=True)
+    assert dropped == empty
+    verify('busy log, no later loss report', dropped)
+    clipped = (once[0], once[1], b'\n')
+    assert clipped == empty
+    verify('text tail removed', clipped)
+
+    retry = sample((1, 1), base=len(b''.join(empty)), tick=56)
+    assert b'S8_SWITCH rc=1' in retry[2]
+    verify('later boot only', empty, retry=b''.join(retry))
+    invoke(reader, empty[0] + empty[1] + retry[2] + RECOVERY,
+           reject='mixed kernel identifiers')
+    print('PASS UNKNOWN S8_SWITCH foreign session')
+    invoke(reader, b''.join(once) + once[2] + RECOVERY,
+           reject='multiple attempts or duplicate S8_SWITCH')
+    print('PASS UNKNOWN S8_SWITCH duplicate')
+
+    # Same session ID, but put the real text before S6_STOP_IN. Replace a
+    # whole optional line without changing the position of the S44 frame.
+    line = once[2][1:]
+    old = line.replace(b'S8_SWITCH rc=1', b'S6_SCHED_IN rc=0')
+    assert empty[0].count(old) == 1
+    early = empty[0].replace(old, line.ljust(len(old), b'\n'))
+    assert len(early) == len(empty[0])
+    invoke(reader, early + empty[1] + empty[2] + RECOVERY, reject='frame outside attempt')
+    print('PASS UNKNOWN S8_SWITCH before migration')
+
+
 def compare(boot, reader, log):
     assert hashlib.sha256(reader.read_bytes()).hexdigest() == READER_SHA
     image, symbols = pinned(boot, '55')
@@ -393,6 +503,7 @@ def compare(boot, reader, log):
     token_matrix(image, symbols, reader, 'W2')
     token_matrix(image, symbols, reader, 'R2')
     cpu_matrix(image, symbols, reader)
+    switch_text_matrix(image, symbols, reader)
 
 
 if __name__ == '__main__':
