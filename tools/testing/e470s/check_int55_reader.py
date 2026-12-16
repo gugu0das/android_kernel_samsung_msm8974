@@ -2,7 +2,7 @@
 
 Use check_resume_wait.py's saved observations, not its scheduler simulation.
 The events, loader, task, ordinary prefix and TAR are synthetic. In the
-switch text trials the linked kernel writes the frame and S8_SWITCH line.
+switch and loss trials the linked kernel writes the frame and text tail.
 Only the recording functions execute on the linked ARM image here.
 """
 import argparse
@@ -22,7 +22,7 @@ from unicorn.arm_const import (UC_ARM_REG_CPSR, UC_ARM_REG_LR, UC_ARM_REG_PC,
                                UC_ARM_REG_SP, UC_CPU_ARM_CORTEX_A15)
 
 from check_handoff_lock import TID
-from check_idle_abort import BASE, D, END, REGS, SENDER, TASK
+from check_idle_abort import BASE, D, END, IDLE, REGS, SENDER, TASK
 from check_irq_pick import PICK, PID, RUN
 from check_rpm_route import pinned
 from check_sgi_window import RING
@@ -52,7 +52,7 @@ def observations(path):
 
 
 def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True,
-          probe=None, cpu_trial=None, text_trial=None):
+          probe=None, cpu_trial=None, text_trial=None, loss_trial=None):
     # Absolute byte offsets, distinct even when two launches share a TAR.
     sid = base + len(BOOT)
 
@@ -80,8 +80,8 @@ def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True
     def put(addr, val):
         vm.mem_write(addr, struct.pack('<I', val))
 
-    def call(name, *args):
-        vm.reg_write(UC_ARM_REG_SP, SENDER + 8128)
+    def call(name, *args, stack=SENDER):
+        vm.reg_write(UC_ARM_REG_SP, stack + 8128)
         vm.reg_write(UC_ARM_REG_LR, END)
         for r, a in zip(REGS, args):
             vm.reg_write(r, a)
@@ -110,7 +110,7 @@ def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True
         vm.hook_add(uc.UC_HOOK_CODE, trace_stamp, begin=stamp_pc, end=stamp_pc)
 
     put(RING, 0x4d474f4c)
-    if text_trial is not None:
+    if text_trial is not None or loss_trial is not None:
         # Simulate the trace window just after S6_STOP_IN. Only the clock
         # is stubbed. The linked slot arm writes the header and advances pos.
         def clock(u, addr, size, data):
@@ -145,6 +145,53 @@ def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True
     call('e470s_idle_watch')
     for index, pair in [(1, 'E2'), (2, 'T2'), (8, 'C2'), (10, '42')]:
         stamp(index, pair)
+    if loss_trial is not None:
+        # Drive the linked recorders, not the operations they describe.
+        # Model contention by holding an emulated ticket for one call.
+        events, missed = loss_trial
+        assert missed <= {name for name, _ in events}
+        lock = symbols['ring_lock']
+        # The emulated holder has its own ARM stack, task and CPU throughout.
+        put(IDLE + 12, D + 0x10000)
+        put(IDLE + 20, 3)
+
+        def bad_lock(*args):
+            raise AssertionError('ARM spinlock diagnostic')
+
+        vm.hook_add(uc.UC_HOOK_CODE, bad_lock, begin=symbols['spin_bug'], end=symbols['spin_bug'])
+        stamp(PICK, 'S2')
+        expected = []
+        lost = 0
+        for name, rc in events:
+            if name == 'S6_STOP_RET':
+                stamp(WAIT, 'W1')
+                call('e470s_slot_end')
+            if name in missed:
+                call('_raw_spin_trylock', lock, stack=IDLE)
+                assert vm.reg_read(REGS[0]) == 1
+            if name == 'S8_SWITCH':
+                switched(rc, pending=True)
+            elif name == 'E5_MM_RET':
+                call('e470s_exec_mm_done', rc)
+            else:
+                addr = image.index(name.encode() + b'\0')
+                call('e470s_exec_step', BASE + addr, rc)
+            if name in missed:
+                call('_raw_spin_unlock', lock, stack=IDLE)
+                assert vm.mem_read(lock, 2) == vm.mem_read(lock + 2, 2)
+                lost += 1
+            else:
+                expected.append(f'{name} rc={rc}')
+                if lost and name == 'S8_WAIT_OUT':
+                    expected.append(f'S8_GAP rc={lost}')
+                if lost and name == 'E5_MM_RET':
+                    expected.append(f'S6_LOG_LOST rc={lost}')
+            assert int.from_bytes(vm.mem_read(symbols['exec_lost'], 4), 'little') == lost
+        end = RING + 8 + int.from_bytes(vm.mem_read(RING + 4, 4), 'little')
+        assert end == text_at + len(lines(*expected))
+        actual = bytes(vm.mem_read(text_at, end - text_at))
+        assert actual == lines(*expected), actual
+        return prefix, bytes(vm.mem_read(cells, 224)), b'\n' + actual
     if text_trial is not None:
         events, busy = text_trial
         stamp(PICK, 'S2')
@@ -461,6 +508,77 @@ def switch_text_matrix(image, symbols, reader):
     print('PASS UNKNOWN S8_SWITCH before migration')
 
 
+def loss_matrix(image, symbols, reader):
+    # Ordered recording inputs. No execution of the waiter, worker or MM.
+    wait = [('S8_SWITCH', 1), ('S8_WAIT_IN', 1), ('S8_COMPLETE', 0),
+            ('S8_WAKE', 1), ('S8_WAIT_OUT', 1)]
+    mm = wait + [('S6_STOP_RET', 0), ('S6_SCHED_OUT', 1), ('S6_MM_IN', 0),
+                 ('S6_ALLOC_RET', 0), ('S6_STACK_IN', 0), ('S6_STACK_RET', 0),
+                 ('E5_MM_RET', 0)]
+
+    def sample(events, *misses, base=0, tick=55):
+        return b''.join(frame(image, symbols, 'pending', (), base=base, tick=tick,
+                              loss_trial=(events, set(misses))))
+
+    def verify(label, data, last, gap=None, lost=None, *, absent=(), retry=b''):
+        out = invoke(reader, data + retry + RECOVERY, selection='selected_only')
+        marks = out['worker_wait']
+        assert out['later_launches_ignored'] == int(bool(retry))
+        assert out['loss_observed'] == bool(gap or lost)
+        assert marks.get('S8_GAP') == gap and marks.get('S6_LOG_LOST') == lost
+        assert out['last_pid1_path'] == last
+        assert set(absent).isdisjoint(marks) and set(absent).isdisjoint(out['sync'])
+        assert ('S8_SWITCH' in marks) == ('S8_SWITCH' not in absent)
+        assert ('S8_WAIT_OUT' in out['sync']) == ('S8_WAIT_OUT' not in absent)
+        assert ('S6_MM_IN' in out['sync']) == (last != 'S8_WAIT_OUT')
+        assert ('E5_MM_RET' in out['sync']) == (last == 'E5_MM_RET')
+        assert out['slots']['stop-return'] == (None if last == 'S8_WAIT_OUT' else 'W1')
+        assert out['rescheduling'] == 'sgir_written_delivery_unobserved'
+        print('PASS loss', label, gap, lost, last, out['later_launches_ignored'])
+
+    clean_wait = sample(wait)
+    verify('clean wait', clean_wait, 'S8_WAIT_OUT')
+    early = sample(wait, 'S8_SWITCH')
+    verify('early gap', early, 'S8_WAIT_OUT', 1, absent=('S8_SWITCH',))
+    clean = sample(mm)
+    verify('clean MM', clean, 'E5_MM_RET')
+    verify('same loss twice', sample(mm, 'S8_SWITCH'), 'E5_MM_RET', 1, 1,
+           absent=('S8_SWITCH',))
+    verify('loss after first report', sample(mm, 'S8_SWITCH', 'S6_STACK_IN'),
+           'E5_MM_RET', 1, 2, absent=('S8_SWITCH', 'S6_STACK_IN'))
+    verify('wait record missed', sample(mm, 'S8_WAIT_OUT'), 'E5_MM_RET',
+           lost=1, absent=('S8_WAIT_OUT',))
+    verify('late loss only', sample(mm, 'S6_ALLOC_RET'), 'E5_MM_RET',
+           lost=1, absent=('S6_ALLOC_RET',))
+
+    # Different completion branches can lose their only distinguishing line.
+    credit = [('S8_CREDIT', 0) if k == 'S8_WAKE' else (k, v) for k, v in mm]
+    wake_lost = sample(mm, 'S8_WAKE')
+    credit_lost = sample(credit, 'S8_CREDIT')
+    assert wake_lost == credit_lost
+    for label, data in [('wake lost', wake_lost), ('credit lost', credit_lost)]:
+        verify(label, data, 'E5_MM_RET', 1, 1, absent=('S8_WAKE', 'S8_CREDIT'))
+
+    # The MM result and its best-effort loss report use the same busy ring.
+    # A whole-line truncation and never reaching this recorder look identical.
+    failed = sample(mm, 'E5_MM_RET')
+    stopped = sample(mm[:-1])
+    clipped = clean[:clean.rindex(b'\nE470D1 ')]
+    assert failed == stopped == clipped
+    for label, data in [('MM writes blocked', failed), ('no MM result call', stopped),
+                        ('MM tail removed', clipped)]:
+        verify(label, data, 'S6_STACK_RET')
+    truncated = early[:early.rindex(b'\nE470D1 ')]
+    verify('gap tail removed', truncated, 'S8_WAIT_OUT', absent=('S8_SWITCH',))
+
+    retry = sample(mm, 'S8_SWITCH', base=len(clean_wait), tick=56)
+    assert b'S8_GAP rc=1' in retry and b'S6_LOG_LOST rc=1' in retry
+    verify('later boot only', clean_wait, 'S8_WAIT_OUT', retry=retry)
+    foreign = retry[retry.rindex(b'\nE470D1 '):]
+    invoke(reader, clean_wait + foreign + RECOVERY, reject='mixed kernel identifiers')
+    print('PASS UNKNOWN foreign loss report')
+
+
 def compare(boot, reader, log):
     assert hashlib.sha256(reader.read_bytes()).hexdigest() == READER_SHA
     image, symbols = pinned(boot, '55')
@@ -504,6 +622,7 @@ def compare(boot, reader, log):
     token_matrix(image, symbols, reader, 'R2')
     cpu_matrix(image, symbols, reader)
     switch_text_matrix(image, symbols, reader)
+    loss_matrix(image, symbols, reader)
 
 
 if __name__ == '__main__':

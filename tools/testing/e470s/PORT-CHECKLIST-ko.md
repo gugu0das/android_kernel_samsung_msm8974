@@ -2,6 +2,43 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT55 · S8_GAP과 S6_LOG_LOST가 구분하는 일반 로그 유실
+
+기준 `ed9a992b792` · [고정 입력](vboard_int55.json) · [CLI 시험](check_int55_reader.py).
+새 `I55_8F72A13F` 실기기 첫 부팅 기록은 확인되지 않았다. 배포 INT55 `53fcda67a39d`의
+ARM 기록 함수와 해시를 고정한 LogKit R2 CLI에서 새 15건과 기존 68건이 통과했다.
+
+```sh
+# INT55는 배포 IMG, R2는 INT55-LogKit-R2.pyz, ORDER_LOG는 이전 check_resume_wait.py 출력
+python3 -B tools/testing/e470s/check_int55_reader.py "$INT55" "$R2" "$ORDER_LOG"
+```
+
+[기록기](../../../drivers/soc/qcom/e470s_bootdiag.c)의 `exec_lost`는 일반 실행 표식 쓰기 실패 때
+증가한다. [대기 반환](../../../kernel/stop_machine.c) 표식 `S8_WAIT_OUT`을 기록한 뒤
+`S8_GAP`으로 중간값을 보고한다. [MM 준비](../../../fs/exec.c) 결과 `E5_MM_RET`을 쓰려고
+시도한 뒤 `S6_LOG_LOST`가 그 시점의 누계를 다시 보고한다. 두 값을 더하지 않는다.
+
+| 조건 | 건수 | 첫 부팅 결과 |
+|---|---:|---|
+| 유실 없이 대기 반환 또는 MM 결과까지 진행 | 2 | 두 유실 표식 모두 없음 |
+| `S8_SWITCH` 쓰기 실패 후 대기 반환까지만 관측 | 1 | `S8_GAP=1`, 마지막 동기 표식 `S8_WAIT_OUT` |
+| 같은 실패 후 MM 결과 또는 중간에 `S6_STACK_IN`도 실패 | 2 | 두 누계가 각각 1→1, 1→2 |
+| `S8_WAIT_OUT` 또는 `S6_ALLOC_RET` 쓰기 실패 | 2 | `S6_LOG_LOST=1`만 관측, 누락된 표식은 복원하지 않음 |
+| `S8_WAKE` 또는 `S8_CREDIT` 쓰기 실패 | 2 | 양쪽 1→1, 남은 바이트가 같아 어느 분기인지 판별 불가 |
+| MM 결과와 유실 보고 동시 실패, 결과 함수 미호출, 마지막 결과 줄 잘림 | 3 | 세 경우 모두 `S6_STACK_RET`까지 동일, 유실 표식 없음 |
+| `S8_GAP` 줄만 잘림 | 1 | `S8_WAIT_OUT`은 유지, 유실 미관측 |
+| 다음 일반 부팅에만 유실 보고, 다른 세션 보고를 첫 부팅에 삽입 | 2 | 후속 부팅 제외, 혼입 자료는 `UNKNOWN` |
+
+별도 모의 CPU3 스택에서 ARM 잠금 획득·해제를 실행해 한 호출 동안 링을 점유했다.
+`e470s_exec_switched`, `e470s_exec_step`, `e470s_exec_mm_done`에서 나온 실제 기록과
+내부 누계를 점검했다. 태스크·호출 순서·반환값·시각·TAR와 잘림은 시험 입력이다.
+실제 대기, 깨움, MM 할당은 수행하지 않았다. `loss_observed=false`는 유실 보고가 없다는
+뜻이며 완전성을 보장하지 않는다. 실기기 IRQ 수신과 PID 1 복귀, `/init` 실행은 미확인이다.
+커널과 판독기는 변경하지 않았다. 고정 INT49/50 기본 검사에서도 INT50의 기존 CPU PM 거절 오류가 재현됐다.
+
+**다음 확인** `E5_MM_RET` 쓰기 직후 경합이 풀려 `S6_LOG_LOST`만 남은 경우,
+MM 결과 보고 경로 도달과 MM 준비 성공을 구분할 수 있는지 대조한다.
+
 ## INT55 · 복원 칸이 비었을 때 일반 로그 S8_SWITCH의 판독
 
 기준 `fc34869212c` · [고정 입력](vboard_int55.json) · [CLI 시험](check_int55_reader.py).
