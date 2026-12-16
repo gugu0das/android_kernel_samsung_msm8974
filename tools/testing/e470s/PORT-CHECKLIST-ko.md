@@ -2,6 +2,42 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT55 · PID 1 선택과 복원 CPU가 다를 때의 기록과 판독
+
+기준 `9976632963c` · [고정 입력](vboard_int55.json) · [CLI 시험](check_int55_reader.py).
+새 `I55_8F72A13F` 실기기 첫 부팅 자료는 확인되지 않았다. 배포 INT55 `53fcda67a39d`의
+ARM 기록 함수와 해시를 고정한 LogKit R2 CLI에서 새 32건과 기존 24건이 모두 통과했다.
+
+```sh
+# INT55는 배포 IMG, R2는 INT55-LogKit-R2.pyz, ORDER_LOG는 이전 check_resume_wait.py 출력
+python3 -B tools/testing/e470s/check_int55_reader.py "$INT55" "$R2" "$ORDER_LOG"
+```
+
+기존 큐 목적지는 CPU2로 유지했다. CPU0~3의 선택 표식, PID 1의 스택과 현재 CPU,
+호출 순서, 일반 로그와 TAR는 합성했다. 일반 로그는 `S6_STOP_IN`에서 끊고
+`exec_switch_pending=0`인 상태에서 [복원 기록 함수](../../../kernel/sched/core.c)
+`e470s_exec_switched`가 [슬롯 기록기](../../../drivers/soc/qcom/e470s_bootdiag.c)에
+전달한 인자와 기록 전후 상태를 관측했다. 실제 스케줄링과 문맥 전환은 실행하지 않았다.
+
+| 입력 | 새 CLI 건수 | 결과 |
+|---|---:|---|
+| 같은 CPU에서 선택 및 복원 기록 | 4 | CPU별 S와 R이 짝지어져 `restored` |
+| 선택만 기록하고 복원 함수를 호출하지 않음 | 4 | R 공백, `selected_only` |
+| 선택 CPU와 다른 CPU에서 복원 함수 호출 | 12 | R 기록 시도는 관측됐으나 공백 유지. 미호출 대조군과 바이트 단위로 같아 `selected_only` |
+| 동일 헤더와 인덱스에서 CRC가 유효한 다른 CPU의 R 칸만 합성 | 12 | `UNKNOWN`과 `restore without matching selection`, 종료 코드 2 |
+
+불일치 시 `slot_pick != cpu + 1`에서 반환해 R 칸의 기록 권한이 소진되지 않았고
+`e470s_sampling=1`, `slot_writers=0`이 유지됐다. 이어서 원래 CPU에서 복원 함수를 호출한
+12개 ARM 대조 결과가 처음부터 일치한 경우와 같았다. 이 대조는 CLI 건수에 더하지 않았다.
+마지막 행은 판독기만 검증한 합성 조합이다. 각 칸의 CRC와 외부 TAR 해시를 확인했다.
+
+일반 로그가 없으면 R 공백만으로 정지나 다른 CPU에서의 실행을 판정할 수 없다.
+실기기의 IRQ 수신, PID 1 복원과 `/init` 실행도 미확인이다. 커널과 판독기는 유지했다.
+고정 INT49/50 기본 검사도 기준과 일치했고 INT50의 기존 CPU PM 거절 오류는 그대로 재현됐다.
+
+**다음 확인** R 칸이 비었을 때 같은 시도의 일반 로그 `S8_SWITCH`가 남거나 누락된 두 경우를
+비교해 독립적인 문맥 복원 근거가 판독 결과에 보존되는지 확인한다.
+
 ## INT55 · 절전 반환과 PID 1 문맥 복원 칸에 같은 R2가 남을 때
 
 기준 `aafcd791e09` · [고정 입력](vboard_int55.json) · [CLI 시험](check_int55_reader.py).

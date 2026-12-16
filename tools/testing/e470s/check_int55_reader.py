@@ -51,7 +51,7 @@ def observations(path):
 
 
 def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True,
-          probe=None):
+          probe=None, cpu_trial=None):
     # Absolute byte offsets, distinct even when two launches share a TAR.
     sid = base + len(BOOT)
 
@@ -90,6 +90,24 @@ def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True
     def stamp(i, pair):
         call('e470s_slot_stamp', i, ord(pair[0]), int(pair[1]))
 
+    def switched(cpu):
+        # Synthetic ARM thread_info, with no pending S8_SWITCH text sample.
+        put(SENDER + 12, TASK)
+        put(SENDER + 20, cpu)
+        put(TASK + PID, 1)
+        assert vm.mem_read(symbols['exec_switch_pending'], 1) == b'\0'
+        call('e470s_exec_switched')
+
+    if cpu_trial is not None:
+        attempts = []
+
+        def trace_stamp(u, addr, size, data):
+            if u.reg_read(REGS[0]) == RUN:
+                attempts.append((u.reg_read(REGS[1]), u.reg_read(REGS[2])))
+
+        stamp_pc = symbols['e470s_slot_stamp']
+        vm.hook_add(uc.UC_HOOK_CODE, trace_stamp, begin=stamp_pc, end=stamp_pc)
+
     cells = RING + 8 + 128
     put(RING, 0x4d474f4c)
     vm.mem_write(cells, b'.' * 224)
@@ -103,6 +121,33 @@ def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True
     call('e470s_idle_watch')
     for index, pair in [(1, 'E2'), (2, 'T2'), (8, 'C2'), (10, '42')]:
         stamp(index, pair)
+    if cpu_trial is not None:
+        # PICK is an input. Let the ARM code decide whether to publish RUN.
+        pick, switches = cpu_trial
+
+        def read(name):
+            return int.from_bytes(vm.mem_read(symbols[name], 4), 'little')
+
+        stamp(PICK, f'S{pick}')
+        assert read('slot_pick') == pick + 1 and read('e470s_sampling') == 1
+        for i, cpu in enumerate(switches):
+            switched(cpu)
+            assert attempts == [(ord('R'), c) for c in switches[:i+1]]
+            assert read('slot_pick') == pick + 1 and read('slot_writers') == 0
+            assert read('e470s_sampling') == int(cpu != pick)
+            assert bool(read('slot_claims') & (1 << RUN)) == (cpu == pick)
+            if cpu != pick:
+                assert vm.mem_read(cells + 8*RUN, 8) == b'.' * 8
+        raw = bytes(vm.mem_read(cells, 224))
+        for index, tag in [(PICK, 'S'), (RUN, 'R')]:
+            cell = raw[8*index:8*index+8]
+            if index == RUN and pick not in switches:
+                assert cell == b'.' * 8
+            else:
+                key = f'{tag}{pick}'.encode()
+                check = zlib.crc32(bytes([index]) + key, crc) & 0xffffff
+                assert cell == key + b'%06x' % check
+        return prefix, raw, b'\n'
     if probe is not None:
         # Keep ordinary text fixed at S6_STOP_IN. These are recording calls,
         # not a simulated sleep, scheduler decision or context switch.
@@ -122,13 +167,7 @@ def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True
             # Hold selection fixed, so only E44_RUN can establish resumption.
             stamp(PICK, 'S2')
             if task:
-                # Synthetic ARM thread_info for CPU2 and current->pid == 1.
-                # No pending S8_SWITCH text sample in this isolated call.
-                put(SENDER + 12, TASK)
-                put(SENDER + 20, 2)
-                put(TASK + PID, 1)
-                assert vm.mem_read(symbols['exec_switch_pending'], 1) == b'\0'
-                call('e470s_exec_switched')
+                switched(2)
         raw = bytes(vm.mem_read(cells, 224))
         for index, present in zip(INDICES[token], (idle, task)):
             cell = raw[8*index:8*index+8]
@@ -161,7 +200,7 @@ def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True
     return prefix, raw, b'\n' + (after if tail else b'')
 
 
-def invoke(reader, buf, reject=False, *, selection='restored'):
+def invoke(reader, buf, *, reject=None, selection='restored'):
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp) / 'E470S-logs.tar'
         with tarfile.open(path, 'w') as archive:
@@ -177,7 +216,7 @@ def invoke(reader, buf, reject=False, *, selection='restored'):
         out = json.loads(run.stdout)
         if reject:
             assert run.returncode == 2 and out['status'] == 'UNKNOWN', out
-            assert 'cell CRC' in out['reason'] and 'slots' not in out
+            assert reject in out['reason'] and 'slots' not in out, out
             return
         assert run.returncode == 0 and out['status'] == 'FIRST_INT55', out
         assert out['build'] == BUILD and out['tar_sha256'] == digest
@@ -257,8 +296,59 @@ def token_matrix(image, symbols, reader, token):
     for src, dst in [(a, b), (b, a)]:
         mixed = raw[:8*dst] + raw[8*src:8*src+8] + raw[8*dst+8:]
         assert mixed != raw
-        invoke(reader, prefix + mixed + suffix + RECOVERY, reject=True)
+        invoke(reader, prefix + mixed + suffix + RECOVERY, reject='cell CRC')
         print('PASS UNKNOWN', token, 'cell', src, 'to', dst)
+
+
+def cpu_matrix(image, symbols, reader):
+    # Keep the original destination at CPU2. The CPUs at pick and switch
+    # are independent fixture inputs, not the result of task placement.
+    def sample(pick, *switches):
+        return frame(image, symbols, 'pending', (), cpu_trial=(pick, switches))
+
+    def verify(parts, pick, restored):
+        out = invoke(reader, b''.join(parts) + RECOVERY,
+                     selection='restored' if restored else 'selected_only')
+        s = out['slots']
+        assert s['picked'] == f'S{pick}'
+        assert s['resumed'] == (f'R{pick}' if restored else None)
+        assert f'PID 1 선택 CPU{pick}' in out['evidence']
+        runs = [e for e in out['evidence'] if e.startswith('문맥 복원 뒤 PID 1 재개')]
+        assert runs == ([f'문맥 복원 뒤 PID 1 재개 CPU{pick}'] if restored else [])
+        assert ('S8_WAIT_OUT' in out['next']) == restored
+        assert not out['continuation'] and out['last_pid1_path'] == 'S6_STOP_IN'
+        assert not s['stop-return'] and not s['sleep-return']
+        assert out['rescheduling'] == 'sgir_written_delivery_unobserved'
+        return out['selection']
+
+    matched, absent = {}, {}
+    for cpu in range(4):
+        matched[cpu] = sample(cpu, cpu)
+        absent[cpu] = sample(cpu)
+        print('PASS matching CPU', cpu, verify(matched[cpu], cpu, True))
+        print('PASS no callback CPU', cpu, verify(absent[cpu], cpu, False))
+
+    for pick in range(4):
+        for cpu in range(4):
+            if pick == cpu:
+                continue
+            suppressed = sample(pick, cpu)
+            assert suppressed == absent[pick]
+            # A rejected write must not consume the single-assignment cell.
+            assert sample(pick, cpu, pick) == matched[pick]
+            print('PASS ARM mismatch', pick, cpu, verify(suppressed, pick, False),
+                  'later match identical')
+
+            # CLI-only negative control. Use an intact RUN from a matched
+            # frame with the same header and index. Both CRCs remain valid.
+            prefix, raw, suffix = suppressed
+            head, donor, tail = matched[cpu]
+            assert (prefix, suffix) == (head, tail)
+            start = 8 * RUN
+            mixed = raw[:start] + donor[start:start+8] + raw[start+8:]
+            invoke(reader, prefix + mixed + suffix + RECOVERY,
+                   reject='restore without matching selection')
+            print('PASS UNKNOWN synthetic mismatch', pick, cpu)
 
 
 def compare(boot, reader, log):
@@ -298,10 +388,11 @@ def compare(boot, reader, log):
         start = 8 * i
         mixed = cells[:start] + other[start:start+8] + cells[start+8:]
         assert mixed != cells
-        invoke(reader, prefix + mixed + suffix + RECOVERY, reject=True)
+        invoke(reader, prefix + mixed + suffix + RECOVERY, reject='cell CRC')
         print('PASS UNKNOWN foreign frame cell', i)
     token_matrix(image, symbols, reader, 'W2')
     token_matrix(image, symbols, reader, 'R2')
+    cpu_matrix(image, symbols, reader)
 
 
 if __name__ == '__main__':
