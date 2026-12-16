@@ -166,6 +166,9 @@ class Credit(Local):
     def interleave(self):
         self.sent = []
         self.broadcast()
+        self.migrate_caller()
+
+    def migrate_caller(self):
         saved = self.u.context_save()
         self.source = True
         self.source_call()

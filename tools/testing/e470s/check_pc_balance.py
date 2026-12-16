@@ -135,7 +135,10 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
         elif name == 'tick_get_broadcast_device':
             val = D + 0x19000
         elif name == 'sched_clock':
-            sched += delta
+            # Serialized CPU0 work at the MMU boundary shares one timestamp.
+            # Only the CPU2 idle caller advances its synthetic PM clock.
+            if post_resume is None or (vm.reg_read(UC_ARM_REG_SP) & ~8191) == IDLE:
+                sched += delta
             val = sched
             vm.reg_write(UC_ARM_REG_R1, 0)
         elif name == '__cpu_suspend_save':

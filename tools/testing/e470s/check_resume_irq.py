@@ -38,14 +38,8 @@ def verify(u, index, tag):
     assert raw == want, (index, raw, want)
 
 
-class PostResume(ReturnPath):
-    def __init__(self, scenario, reg):
-        self.reg = reg
-        self.scenario = scenario
-        self.delivered = scenario not in ('pending', 'quiet')
-        super().__init__('none', () if scenario == 'quiet' else (RESCHED,),
-                         (RESCHED,) if self.delivered else ())
-        self.rx, self.sent = [], []
+class ResumePath(ReturnPath):
+    """Share the post-MMU route across synthetic requests and a live stopper."""
 
     def install(self, u, s, rd, wr, other):
         super().install(u, s, rd, wr, other)
@@ -102,6 +96,9 @@ class PostResume(ReturnPath):
     def snapshot(self):
         return bytes(self.u.mem_read(CELLS, 28 * 8))
 
+    def check_slot(self, index, tag):
+        verify(self.u, index, tag)
+
     def follow(self, start):
         u, s = self.u, self.s
         assert start == s['cpuidle_idle_call']
@@ -117,15 +114,15 @@ class PostResume(ReturnPath):
         self.execute(s['cpu_resume_after_mmu'], ret)
         assert u.reg_read(UC_ARM_REG_R0) == 0 and self.masked()
         if self.flag:
-            verify(u, 24, None)
+            self.check_slot(24, None)
         self.execute(ret, s['msm_jtag_restore_state'])
         assert self.masked() and self.rd(self.state) == 4
         assert self.rd(LOCAL_EVT + 48) == 1 and self.masks() == (self.other | 4, 0, 0)
         assert self.rd(self.pending) == (4 if self.flag else 0) and not self.rx
         if self.flag:
-            verify(u, 24, 'Z2')
+            self.check_slot(24, 'Z2')
             for i in (3, 9, 11, 17, 18, 19, 20, 25, 26):
-                verify(u, i, None)
+                self.check_slot(i, None)
             self.z = self.snapshot()
             # Force a closed observation window only as a loss control.
             # No inference that PID 1 waited or the actual ring wrapped.
@@ -145,9 +142,9 @@ class PostResume(ReturnPath):
             else:
                 for i, tag in [(11, 'Y2'), (17, 'Y2'), (18, 'K2'), (19, 'R2'),
                                (20, 'D2'), (25, 'J2'), (26, 'O2')]:
-                    verify(u, i, tag)
+                    self.check_slot(i, tag)
             for i in (3, 9):
-                verify(u, i, None)
+                self.check_slot(i, None)
             self.clean = self.snapshot()
             if self.scenario == 'close-clean':
                 self.sender('e470s_slot_end')
@@ -170,14 +167,24 @@ class PostResume(ReturnPath):
         assert self.sent == list(self.send)
         if self.flag:
             seen = self.scenario == 'live'
-            verify(self.u, 9, 'A2' if seen else None)
-            verify(self.u, 3, 'H2' if seen else None)
+            self.check_slot(9, 'A2' if seen else None)
+            self.check_slot(3, 'H2' if seen else None)
             for i in (5, 6, 7):
-                verify(self.u, i, None)
+                self.check_slot(i, None)
             if not seen:
                 assert self.snapshot() == self.clean
         print('PASS', self.scenario, 'IRQ callbacks', self.rx.count('scheduler_ipi'),
               'pending', self.rd(self.pending), 'schedule' if self.flag else 'idle')
+
+
+class PostResume(ResumePath):
+    def __init__(self, scenario, reg):
+        self.reg = reg
+        self.scenario = scenario
+        self.delivered = scenario not in ('pending', 'quiet')
+        super().__init__('none', () if scenario == 'quiet' else (RESCHED,),
+                         (RESCHED,) if self.delivered else ())
+        self.rx, self.sent = [], []
 
 
 def compare(path):

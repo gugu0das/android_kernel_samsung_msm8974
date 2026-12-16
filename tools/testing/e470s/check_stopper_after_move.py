@@ -240,6 +240,13 @@ class AfterMove(Credit):
         assert rd(self.src + NR) == 1 and not rd(self.rq + WAKE_LIST)
         assert self.sent == [RESCHED] and rd(IDLE) == NEED_RESCHED
 
+    def wake_irq(self):
+        Mixed.deliver(self, False)
+        assert self.scheduled == [1, 1] and not self.rd(self.pending)
+        assert self.received == [(9, 'A'), (3, 'H')] * 2
+        self.cell(9, True, b'A2')
+        self.cell(3, True, b'H2')
+
     def resume_caller(self):
         u, rd, s = self.u, self.rd, self.s
         self.source, self.phase = False, 'irq'
@@ -248,11 +255,7 @@ class AfterMove(Credit):
         tick = s['tick_nohz_idle_enter']
         assert u.reg_read(UC_ARM_REG_PC) == tick
         u.ctl_remove_cache(tick, tick + 4)
-        Mixed.deliver(self, False)
-        assert self.scheduled == [1, 1] and not rd(self.pending)
-        assert self.received == [(9, 'A'), (3, 'H')] * 2
-        self.cell(9, True, b'A2')
-        self.cell(3, True, b'H2')
+        self.wake_irq()
         assert rd(self.obj) == 1 and rd(self.rq + CURR) == TASK
         self.node_state(True)
         # Resume at the idle-loop head. The pending flag must bring CPU2
