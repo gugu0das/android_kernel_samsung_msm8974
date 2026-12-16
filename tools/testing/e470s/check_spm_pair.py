@@ -23,7 +23,7 @@ BOARD = b'samsung,jactivelteskt'
 V21, V30 = 0x20010000, 0x30000000
 
 
-def run(image, sym, props, board, version, requests, vectors=False):
+def run(image, sym, props, board, version, requests, vectors=False, unready=None):
     vm = uc.Uc(uc.UC_ARCH_ARM, uc.UC_MODE_ARM)
     vm.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
     vm.mem_map(0xc0000000, 0x1800000)
@@ -144,6 +144,33 @@ def run(image, sym, props, board, version, requests, vectors=False):
            PDEV + 0x10000 + 0x1000 * i - sym['msm_cpu_spm_device'] & 0xffffffff)
     if cpu < 4:
         assert invoke('msm_spm_set_low_power_mode', 4, 1) == 0xfffffffa
+    if vectors and unready is not None:
+        # Normal pre-probe -ENXIO. Let the actual SPM API and caller run.
+        # Observe but do not enter suspend, JTAG or the vector services.
+        def record(u, pc, size, name):
+            events.append(name)
+            u.reg_write(UC_ARM_REG_R0, int(name == 'cpu_suspend'))
+            u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+
+        hooks = []
+        for key in ('warn_slowpath_null', 'msm_pm_boot_config_before_pc',
+                    'msm_jtag_save_state', 'cpu_suspend', 'msm_jtag_restore_state',
+                    'msm_pm_boot_config_after_pc'):
+            addr = sym[key]
+            hooks.append(vm.hook_add(uc.UC_HOOK_CODE, record, key, addr, addr))
+        assert invoke('idle_initialize') == 0
+        for idle, notify in ((1, 1), (1, 0), (0, 1)):
+            events.clear()
+            assert invoke('msm_pm_spm_power_collapse', cpu, idle, notify) == 0
+            expected = ['warn_slowpath_null']
+            if not (idle and notify and unready == 'fixed' and BOARD in board):
+                expected += ['msm_pm_boot_config_before_pc', 'msm_jtag_save_state',
+                             'cpu_suspend', 'msm_jtag_restore_state',
+                             'msm_pm_boot_config_after_pc', 'warn_slowpath_null']
+            assert events == expected and rd(SAW + 0x30) == 0, (cpu, events)
+        for hook in hooks:
+            vm.hook_del(hook)
+        vm.ctl_flush_tb()
     assert invoke('msm_spm_dev_probe', PDEV) == 0 and dev
     if cpu < 4:
         assert dev == PDEV + 0x10000 + cpu * 0x1000
@@ -213,12 +240,16 @@ def main():
     p.add_argument('boot', type=Path, help='reference JACTIVE INT49 boot.img')
     p.add_argument('samsung', type=Path, help='booted JACTIVE 3.4 boot.img')
     p.add_argument('--before', action='store_true', help='expect the old mismatch')
+    p.add_argument('--unready', choices=['original', 'fixed'],
+                   help='also exercise the pre-probe caller and post-probe retry')
     a = p.parse_args()
     if not __debug__:
         p.error("assertions required, run without -O")
     image = a.image.read_bytes()
     symbols = {k: int(addr, 16) for addr, _, k in
                map(str.split, a.system_map.read_text().splitlines())}
+    if a.before and a.unready:
+        p.error('--unready needs an INT52 or INT53 kernel')
     cases = 0
     requests = 0
 
@@ -251,7 +282,7 @@ def main():
             assert node[KEY + 'spc'] != node[KEY + 'pc']
             for data in (tree, old):
                 assert cells(data['/cpus/cpu@%d' % cpu]['reg']) == (cpu,)
-            result = check(node, board, V21, cycle, True)
+            result = check(node, board, V21, cycle, True, a.unready)
             assert result == [0, 3, 17, 17 if a.before else 35, 0,
                               17 if a.before else 35, 17]
         l2 = tree['/soc/qcom,spm@f9012000']
@@ -259,6 +290,11 @@ def main():
                                (4, 1, 'pc'), (4, 0, 'pc')])
         print('%08x r%02d' % pair, 'CPU0..3 offsets', result, 'L2 OK')
 
+    if a.unready:
+        other = [(4, 1, 'spc'), (4, 0, 'spc')]
+        check(node, [b'qcom,msm8974'], V21, other, True, a.unready)
+        print('PASS pre-probe', a.unready, '16 board/CPU cases + non-board control,'
+              ' each with standalone, non-idle and post-probe retry')
     # Controls use copies of one node. They are not other boards' hardware.
     req = [(4, 0, 'spc'), (4, 1, 'spc')]
     check(node, [b'qcom,msm8974'], V21, req)
@@ -275,7 +311,8 @@ def main():
     check(single, board, V30, req)
     # Paired synthetic L2 must not inherit a CPU-specific mode switch.
     check(dict(l2, **{KEY + 'spc': node[KEY + 'spc']}), board, V21, req)
-    print('48 PC helper calls (16 abort + 32 return), 32 warm branches to cpu_resume')
+    n = 17 if a.unready else 16
+    print(3*n, 'post-probe PC calls,', n, 'abort,', 2*n, 'warm branches to cpu_resume')
     print('before' if a.before else 'after', cases, 'probes,', requests,
           'mode requests. HW ID and MMIO are simulated.')
 

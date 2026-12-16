@@ -28,7 +28,10 @@ LOCAL_EVT, BC_EVT, SET_MODE = D + 0x1c000, D + 0x1d000, D + 0x3900
 
 def exercise(image, s, profile, mode, other, veto_probe=False, *,
              count_fixed=False, reject_entry=False, timer_policy='cluster',
-             veto_errno=1, deadlines=None, idle_veto=None, observer=None):
+             veto_errno=1, deadlines=None, idle_veto=None, observer=None,
+             saw_retry=False):
+    if saw_retry:
+        assert profile == 'fixed' and mode == 3 and not veto_probe
     if idle_veto is not None:
         assert deadlines is not None and idle_veto in (0, 1, 2)
     if deadlines is not None:
@@ -164,6 +167,12 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
         elif name in ('msm_spm_set_low_power_mode', 'sched_set_cpu_cstate'):
             assert masked()
             events.append((name, a, b))
+            if saw_retry and case == 'unready' and name == 'msm_spm_set_low_power_mode':
+                assert (a, b) == (4, 1)
+                val = 0xfffffffa  # -ENXIO, exercised separately with the linked SPM
+        elif name == 'warn_slowpath_null':
+            assert masked() and saw_retry and case == 'unready'
+            events.append('warn')
         elif name.startswith(('msm_pm_boot_', 'msm_jtag_')) or name == 'cpu_init':
             assert masked()
             events.append(name)
@@ -283,8 +292,15 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
         raise AssertionError((name, hex(vm.reg_read(UC_ARM_REG_LR))))
 
     for flag in ('printk', 'warn_slowpath_null', 'warn_slowpath_fmt', 'dump_stack'):
+        if saw_retry and flag == 'warn_slowpath_null':
+            continue
         if flag in s:
             u.hook_add(uc.UC_HOOK_CODE, unexpected, flag, begin=s[flag], end=s[flag])
+    if saw_retry:
+        # The independent provider test executes idle_initialize() on
+        # matching and non-matching DT identities. Here model its result.
+        wr(s['jactive_idle'], 1)
+        hooks.append('warn_slowpath_null')
     for name in hooks + watches:
         addr = s[name]
         u.hook_add(uc.UC_HOOK_CODE, hook, name, begin=addr, end=addr)
@@ -314,6 +330,8 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
             cases += [('resume', i), ('resume', i), ('resume', None)]
     else:
         cases = [(case, None) for case in cases]
+    if saw_retry:
+        cases = [('unready', None), ('unready', None), ('resume', None)]
     hits = elapsed = successes = failures = pm_time = 0
     observations = []
     if deadlines is not None:
@@ -368,6 +386,12 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
                     ('sched_set_cpu_cstate', 2, 0), ('menu', report)]
         else:
             want = expected(profile, mode, case, resumed, report)
+            if case == 'unready':
+                # Stop after the SAW failure. Preserve both clock enables,
+                # timer restore, PM exit and idle accounting.
+                begin = want.index('msm_pm_boot_config_before_pc')
+                end = want.index(('clk_enable', L2_CLK))
+                want[begin:end] = ['warn']
         if not broadcast:
             want = [e for e in want if not isinstance(e, tuple)
                     or e[0] not in ('timer', 'local_timer')]

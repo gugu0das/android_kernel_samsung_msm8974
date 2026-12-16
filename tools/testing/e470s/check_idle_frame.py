@@ -27,6 +27,7 @@ class Observer:
         self.case, self.site, self.expected = case, site, expected
         self.saved = None
         self.snapshot = None
+        self.width = 8 * (11 + len(expected))
 
     def run(self, u, s, start, case, veto):
         def read(addr):
@@ -52,7 +53,7 @@ class Observer:
             if self.saved is not None:
                 # Legacy cell 11 can capture the next return after a veto
                 # or a late watch. It is not scoped to the watched attempt.
-                later = bytes(u.mem_read(cells, 168))
+                later = bytes(u.mem_read(cells, self.width))
                 assert later[:88] == self.saved[:88]
                 assert later[96:] == self.saved[96:]
                 if self.saved[88:96] != b'........':
@@ -65,7 +66,7 @@ class Observer:
         write(ring, 0x4d474f4c)
         write(s['slot_at'], 128)
         write(s['slot_crc'], sgi.CRC)
-        u.mem_write(cells, b'.' * 168)
+        u.mem_write(cells, b'.' * self.width)
         write(s['slot_live'], 1)
         addr = s[self.site]
         # Stop before any existing mocked callbacks can redirect the PC.
@@ -84,17 +85,17 @@ class Observer:
         for index, code, cpu in [(0, 'C', 0), (1, 'E', 2), (2, 'T', 2)]:
             call('e470s_slot_stamp', index, ord(code), cpu)
         call('e470s_idle_report', sample)
-        # Capture the nine extra cells before releasing CPU2. No forced
+        # Capture the additional cells before releasing CPU2. No forced
         # slot values: both samples were taken by the linked ARM observer.
-        self.snapshot = bytes(u.mem_read(cells + 96, 72))
-        assert self.snapshot[16:] == b'.' * 56
+        self.snapshot = bytes(u.mem_read(cells + 96, self.width - 96))
+        assert self.snapshot[16:] == b'.' * (self.width - 112)
         u.context_restore(ctx)
         u.emu_start(addr, END, count=20000)
         assert u.reg_read(UC_ARM_REG_PC) == END
         assert read(s['slot_writers']) == 0
-        self.saved = bytes(u.mem_read(cells, 168))
-        # Old first-return cell, two phase samples and seven new milestones.
-        assert len(self.expected) == 10
+        self.saved = bytes(u.mem_read(cells, self.width))
+        # Old first-return cell, two phase samples and watched milestones.
+        assert len(self.expected) in (10, 16)
         for i, tag in enumerate(self.expected, 11):
             raw = self.saved[8*i:8*i+8]
             want = b'........'

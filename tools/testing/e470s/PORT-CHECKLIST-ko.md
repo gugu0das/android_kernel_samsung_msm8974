@@ -2,6 +2,86 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## 2026-12-16 KST · INT53 CPU2 절전 준비 오류 처리와 복귀 경계
+
+| 항목 | 확인 결과 |
+|---|---|
+| 기준 | INT52 첫 일반 부팅 분석 `f8a5fddfe50` |
+| 동작 수정 | [9fb4e5f77bc](https://github.com/gugu0das/android_kernel_samsung_msm8974/commit/9fb4e5f77bc493ab45bb35b3c31b92b15e88ff31) |
+| 계측 및 빌드 | [eac9c6791fa](https://github.com/gugu0das/android_kernel_samsung_msm8974/commit/eac9c6791faea5405d184de68faccd6910a8fd86) · `I53_F8A5FDDF` · `S44V4` |
+| 고정 입력 | [vboard_int53.json](vboard_int53.json) · 이전 [INT52](vboard_int52.json)와 별도 관리 |
+
+**수정 근거**
+[삼성 3.4](https://github.com/gugu0das/android_kernel_samsung_msm8974/blob/5cc10ab0f1b1af614dbfa24fba23ec592f95ad78/arch/arm/mach-msm/msm-pm.c#L557)와
+[LG G2 CAF 3.10](https://github.com/CAFans/android_kernel_lge_msm8974/blob/251c5495f8380c0d8d6c21282a83cb394fcbc41f/drivers/power/qcom/msm-pm.c#L261)은
+SPM 설정, 복귀 벡터 준비, JTAG 저장, ARM `cpu_suspend` 순서다. 삼성은 코어 수와
+잠금으로 인계를 관리하고 3.10은 클러스터 준비 콜백을 거친다. 3.10의
+`pm-boot.c`, `arch/arm/kernel/suspend.c`, `sleep.S`는 이 CAF 기준과 같다.
+비교 소스에서 같은 실기기 증상의 해결 사례는 확인하지 못했다.
+
+[CPU SAW 공급자](../../../drivers/soc/qcom/spm_devices.c#L197)는 초기화 전 레지스터를
+쓰기 전에 `-ENXIO`를 반환한다. INT52의 정상 경고 반환을 모의하면 이후에도 벡터
+설정과 절전 호출을 시도한다. [수정 경로](../../../drivers/power/qcom/msm-pm.c#L254)는
+`samsung,jactivelteskt`의 전체 idle PC 요청에서 이 오류를 만날 때 기존 경고를
+유지하고 false를 반환한다. 외부의 클럭·AVS 복구와 타이머·CPU PM 정리는 그대로
+거친다. 별도 코어 절전, 비 idle, 다른 보드 및 정상 SAW 선택은 유지했다.
+실기기 INT52 첫 시도에서 공급자가 미준비였다는 증거는 없다.
+
+**기록 해석**
+이전 21칸 뒤에 8바이트씩 여섯 칸만 추가했다. 12·13번은 CPU0이 본 CPU2의 상태,
+14번 이후는 관측 대상 세대가 일치하는 동안의 첫 기록이다. 관측이 늦으면 앞 칸이
+빌 수 있다. X는 세대 전환이다. 8번 SGIR 쓰기, 9번 수신 관측과 PID 1 선택·복원은
+동일 PID 1 기록 창에서 따로 본다. 수신 인터럽트에는 요청 고유 번호가 없고 11번
+반환은 다른 절전 시도일 수 있다. `INIT_EXEC`, `U5_TID`, 마운트 결과도 별개로 본다.
+
+| 칸 또는 표본 | 의미 |
+|---|---|
+| 21 | S 설정 성공, s 미준비, e 기타 오류 |
+| 22, 23 | W 벡터 함수 반환, I 절전 호출 직전 |
+| 12·13에서만 보이는 M, H | MMU가 켜진 콜백에서 인계 준비 전·후. 최종 캐시 처리 전 기존 상태 워드만 갱신 |
+| 24 | Z 정상 0 반환, T 양수로 취소, G 음수 오류 |
+| 25, 26 | J 복귀 후처리 함수 반환, O/o 게이팅 설정 성공/오류 |
+
+실제 ARM 명령에서 M/H 갱신은 최종 캐시 처리 앞에 있고 이 구간에 출력이나
+새 잠금이 없다. MMU가 꺼지는 경로와 초기 복귀 어셈블리는 변경하지 않았다.
+W는 물리 벡터 사용을 증명하지 않는다. H는 펌웨어 호출 직전과 초기 복귀 또는
+취소 중에도 동일하게 보일 수 있다. 실제 전원 차단, 펌웨어 실행, IRQ 전달 여부,
+검은 화면과 재부팅 원인은 미확인이다.
+
+**검증 결과**
+
+- 두 칩과 r00/r03 각각 CPU0~3의 미준비 16건에서 이전 절전 호출 16회, 수정 후
+  0회였다. 기대값을 서로 바꾼 두 검사도 의도대로 실패했다. 다른 보드 대조,
+  정상 probe 뒤 재시도, PC/SPC 시작 오프셋 35/17과 복귀 분기 목적지를 확인했다.
+  MMIO와 캐시 정리 서비스는 모의다. CPU2 상위 경로에서는 미준비 오류를 두 번
+  주입한 뒤 성공하도록 했다. 동료 코어 투표 유무 양쪽에서 타이머와 통계가 맞았다.
+- [이전 12가지](check_idle_frame.py)의 C·C가 [새 ARM 시험](check_suspend_frame.py)에서
+  C·S·I·H·Z·T·G 일곱 그룹으로 나뉘었다. 추가 14개 대조, SGI 33건, PID 1 깨움 72건,
+  CPU PM 거절 24건과 후속 성공 12건, 일반 절전 16건, 삼성 3.4 대조 6건을 확인했다.
+  시점과 IRQ 전달, 장치 및 펌웨어 동작을 합성했다. 하나의 실제 부팅을 재현한 결과로
+  해석할 수 없다.
+- 새 이미지의 초기 ARM 진입을 네 DT 조합에서 확인했다. 커널 재추출본과 빌드
+  Image, ELF 변환본이 일치한다. INT52 대비 설정, 모듈 17개 목록과 심벌 버전,
+  부트 인자, 램디스크, QCDT가 같다. 배포 파일 두 개를 재수신해 바이트를 대조했다.
+- 기존 LogKit의 복구 복사 경로를 모의했다. 정렬·링 경계 357건, 첫 부팅 판독
+  48건과 거부 49건, INT52 접두부를 이용한 합성 13건 및 손상·혼입·모순 21건을
+  확인했다. INT52 원본은 해당 버전의 판독기로만 읽는다. 단말 원본은 게시하지 않는다.
+
+재현 시 ARM GCC 4.8 결과와 해당 이미지 쌍, Python 및 Unicorn 2.1.4를 사용한다.
+
+```sh
+d=tools/testing/e470s
+python3 -B "$d/check_idle_frame.py" "$INT52"
+python3 -B "$d/check_suspend_frame.py" "$INT53"
+python3 -B "$d/check_spm_pair.py" "$O52/arch/arm/boot/Image" "$O52/System.map" "$INT52" "$ROLLBACK" --unready original
+python3 -B "$d/check_spm_pair.py" "$O53/arch/arm/boot/Image" "$O53/System.map" "$INT53" "$ROLLBACK" --unready fixed
+python3 -B "$d/check_pc_balance.py" "$O53/arch/arm/boot/Image" "$O53/System.map" --profile fixed
+python3 -B "$d/check_cpu_pm_veto.py" "$O53/arch/arm/boot/Image" "$O53/System.map" --profile fixed
+```
+
+**다음 한 가지** · 첫 `I53_F8A5FDDF` 일반 부팅에서 같은 절전 세대의 마지막
+표본과 24번 반환을 먼저 확인한 뒤 수신과 PID 1 복원 증거를 대조한다.
+
 ## 2026-12-16 KST · INT52 첫 실기기 기록과 CPU2의 C 단계
 
 체크섬과 첫 실행 식별자, 세션 커서, 21칸의 기록 형식을 판독기와 별도 계산으로
