@@ -2,6 +2,38 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## 2026-12-16 18:47 KST · INT51 · /init 레지스터 준비와 사용자 PC 인계
+
+통합 기준 `3681231638f`. 새 INT51 첫 실기기 로그는 없었다. Library에서
+재확인한 배포본 `0ef3b1dd45f2`와 부팅 확인 3.4 `5cc10ab0`의 해시를 확인했다.
+[기존 C5 시험](INT20-C5-ko.md)은 ELF 적재를 `set_brk` 입구까지 실행했고,
+사용자 코드 시험에서는 호스트가 사용자 모드와 SP를 설정했다. 이번에는
+[ARM 시험](check_init_handoff.py)으로 두 커널의 `start_thread`가 만든
+72바이트 레지스터 프레임을 각 커널의 복귀 코드가 그대로 소비하는지 확인했다.
+
+```sh
+python3 -B tools/testing/e470s/check_init_handoff.py "$LEEG34_BOOT" "$INT51"
+```
+
+- 두 설정 모두 ARM EABI, ELF, MMU를 사용한다. 3.4는 `kernel_execve`의
+  임시 프레임을 `memmove`로 옮긴다. INT51은 `current_pt_regs()`에 준비하고
+  `ret_from_fork`의 커널 함수 복귀 지점부터 진행한다. 두 경로 모두
+  `ret_to_user`에서 사용자 레지스터를 복원한다.
+- 모의 스택 위치 2곳 × 커널 2종에서 대기 작업이 없는 4건 모두 CPSR
+  `0x10`, PC `0x8cdc`, 기대한 SP로 진입했다. MagMa의 실제 첫 명령 3개
+  실행 후 PC `0x8ce8`, SP 변화 −24바이트를 확인했다.
+- `TIF_NEED_RESCHED`를 둔 4건은 3.4의 `work_resched` 또는 INT51의
+  `do_work_pending`을 거쳐 사용자 복귀 전에 `schedule` 입구에 도달했다.
+  거기서 관찰을 끝냈다. 바뀐 입력 순서와 잘린 이미지 4건은 모두 거부했다.
+- 태스크·초기 스택·메모리 배치와 두 ARM 구간 사이의 exec 성공 반환은
+  모의 조건이다. 사용자 PC·SP·CPSR 전환은 커널 명령이 수행했다. 연속
+  부팅, 실제 페이지 준비, 물리 IRQ·절전 복귀와 기기에서의 PID 1 실행은
+  미확인이다. 재현된 동작 차단이 없어 제품 코드를 유지했다.
+
+**다음 한 가지** — 첫 정상 `I51_F733D19D` 세션에서 `INIT_EXEC=0` 뒤
+PID 1의 `set_tid_address` 표식 `U5_TID`가 남았는지 확인한다. `E5_REGS`는
+레지스터 준비까지만 뜻하며 후속 표식 부재만으로 정지를 판정하지 않는다.
+
 ## 2026-12-16 KST · INT51 · on_cpu 해제와 실행 큐 잠금 해제 사이의 깨움
 
 기준 `f733d19d6b2`, 로컬 빌드 `0ef3b1dd45f2`, 시험 `827d9690b07`.
