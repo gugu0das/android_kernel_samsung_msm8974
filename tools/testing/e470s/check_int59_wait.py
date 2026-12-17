@@ -152,7 +152,7 @@ class Wait(ResumeWait):
         self.cells(True, True)
         self.check_slot(WAIT, None)
 
-    def verify(self, app):
+    def reach_alloc(self):
         self.check_notification()
         self.block()
         saved = bytes(self.u.mem_read(WORK_TI, 8192))
@@ -194,9 +194,11 @@ class Wait(ResumeWait):
         assert [self.rd(BPRM + i) for i in (152, 176, 180)] == [FILE, NAME, NAME]
         assert self.u.mem_read(self.rd(BPRM + 176), 6) == b'/init' + bytes(1)
         assert not self.rd(self.s['exec_lost'])
-        samples = [('waiting', waiting), ('signalled', signalled), ('returned', returned),
-                   ('before-mm-log', self.before_mm), ('mm', self.log())]
-        for stage, log in samples:
+        return [('waiting', waiting), ('signalled', signalled), ('returned', returned),
+                ('before-mm-log', self.before_mm), ('mm', self.log())]
+
+    def verify(self, app):
+        for stage, log in self.reach_alloc():
             row = parse(app, log + RECOVERY, '59', selection='restored')
             slots = row['slots']
             assert slots['queue'] == 'E2' and slots['resched'] == 'T2'

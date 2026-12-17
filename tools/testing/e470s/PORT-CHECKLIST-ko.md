@@ -86,6 +86,21 @@ python3 -B tools/testing/e470s/check_int58_peer.py "$INT57" "$READER57" "$INT58"
 - 두 조건에서 PID 1의 CPU 번호 2와 파일·경로 포인터 전달이 일치했다. `S6_MM_IN`의 0은 고정된 진입 인자다. 기록 직전까지는 칸이 비어 있으므로 공백만으로 호출 미도달을 판정할 수 없다. `mm_alloc` 본문과 사용자 코드는 실행하지 않았다. 실기기 절전 복귀·부팅 여부는 미확인이다.
 - INT55 완료 순서 4건, INT59 IRQ 복귀, INT49·50 기본 대조는 기존 기대와 일치했다. INT50의 알려진 CPU PM 거절 오류도 그대로 재현됐다. 제품 코드는 변경하지 않았다. 다음은 같은 호출에서 `mm_alloc` 반환과 `S6_ALLOC_RET`의 성공·실패 구분이다.
 
+### INT59 후속 · 같은 PID 1의 mm_alloc 반환과 초기 할당 실패 정리
+
+`python3 -B tools/testing/e470s/check_int59_alloc.py "$INT59" "$READER59"`로 해시 고정 IMG와 LogKit R2를 대조했다. 새 실기기 수집본은 없었다. IRQ 전달과 보류 각각 아래 세 조건을 실행해 6건을 확인했다. 매번 같은 VM에서 PID 1의 완료 대기와 복귀를 거친 뒤 `S6_MM_IN` 직후의 PC와 스택을 유지했다.
+
+| 하위 할당 조건 | ARM mm_alloc 반환과 bprm->mm 저장 | S6_ALLOC_RET | mm_struct 해제 요청 | 다음 관측 |
+|---|---|---:|---:|---|
+| 둘 다 성공 | 새 mm 포인터 | 0 | 0회 | S6_STACK_IN, 첫 VMA 할당 호출 직전 |
+| 구조체 할당 실패 | NULL | −12 | 0회 | E5_MM_RET −12, out_file 진입 |
+| 페이지 디렉터리 할당 실패 | NULL | −12 | 1회 | E5_MM_RET −12, out_file 진입 |
+
+- `kernel/fork.c`의 mm_alloc·mm_init과 `arch/arm/mm/pgd.c`의 pgd_alloc, `fs/exec.c` 호출자 분기를 배포 ARM에서 실행했다. 구조체 할당 실패 시 mm_init에는 들어가지 않는다. 반환 레지스터와 호출자의 저장 명령을 따로 확인했다. 각 조건에서 bprm->mm에 결과를 한 번 썼고 PID 1의 기존 mm와 active_mm 포인터는 유지됐다.
+- 정상 시 새 구조체의 두 참조 수가 각각 1이었다. 16 KiB 페이지 디렉터리 앞 12,224바이트의 초기화와 뒤 4,160바이트의 모의 커널 항목 복사를 확인했다. 각 IRQ 조건에서 두 실패의 링 기록은 바이트 단위로 같았다. 이 로그만으로는 실패한 하위 할당이나 해제 여부를 구분할 수 없다.
+- 기존 합성 호출 환경에 구조체 캐시 할당·해제, 연속 페이지 공급, 상위 벡터 조건과 페이지 디렉터리 원본, 캐시 정리 동작을 모의했다. 실제 물리 메모리와 MMU, 파일 정리 완료, 사용자 실행, 기기 부팅은 미확인이다. 제품 코드는 그대로 유지했다.
+- 직전 완료 대기·복귀 판독과 INT49·50 기본 대조는 기존 INT50의 알려진 CPU PM 오류를 포함해 기대와 일치했다. 다음은 같은 호출에서 첫 스택 VMA 할당 실패 시 새 mm의 참조 반환과 PGD 정리 순서를 확인하는 것이다.
+
 ## INT58 · CPU2가 S:7에서 다른 값을 읽었을 때 CPU1의 인계와 반환 구분
 
 기준 `afee50ab43c5` · [빌드 789e5f0e0261](https://github.com/gugu0das/android_kernel_samsung_msm8974/commit/789e5f0e02610f421f059b4972d7c03c96afba91) · [고정 입력](vboard_int58.json) · [연결 ARM 대조](check_int58_peer.py)
