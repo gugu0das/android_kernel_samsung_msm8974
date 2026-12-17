@@ -2,6 +2,42 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT55 · 프로그램 헤더 읽기와 E5_PHNUM의 의미
+
+기준 `ade6ddf2950` · [배포 입력](vboard_int55.json) · [ARM 및 R2 시험](check_int55_phnum.py) · [실제 ELF 경로](../../../fs/binfmt_elf.c).
+새 INT55 실기기 로그는 확인되지 않았다. 배포 ARM `53fcda67a39d`와 해시 고정 R2 CLI에서 신규 13건이
+통과했다. 기존 105건, 27건, 15건의 출력은 각각 직전과 바이트 단위로 일치했다.
+
+```sh
+# INT55는 배포 IMG, R2는 INT55-LogKit-R2.pyz, ORDER_LOG는 기존 check_resume_wait.py 출력
+python3 -B tools/testing/e470s/check_int55_phnum.py "$INT55" "$R2"
+python3 -B tools/testing/e470s/check_int55_format.py "$INT55" "$R2"
+python3 -B tools/testing/e470s/check_int55_copy.py "$INT55" "$R2"
+python3 -B tools/testing/e470s/check_int55_reader.py "$INT55" "$R2" "$ORDER_LOG"
+```
+
+정상 램디스크의 `/init`에서 `E5_READ_RET=128`은 처음 읽은 바이트 수다. 이후 별도로
+오프셋 52에서 32바이트짜리 프로그램 헤더 6개를 요청한다. 배포 ARM은 0xc0243490에서
+읽기 반환과 요청 길이를 비교한다. 두 값이 같으면 PID 1 진단 경로에서 0xc02434bc의
+기록 호출에 `e_phnum`을 전달한다. 따라서 같은 실행의 `E5_PHNUM=6`은 192바이트를 모두
+읽었다는 근거이며, 값 6은 프로그램 헤더의 총개수다. 세그먼트 매핑과 사용자 모드 진입은 그 뒤다.
+
+| 시험 | 건수 | 결과 |
+| --- | ---: | --- |
+| 192바이트 반환 | 1 | `E5_PHNUM=6`을 기록하고 프로그램 헤더 순회 전에 시험을 멈췄다. |
+| 191, 32, 0바이트 반환 | 3 | `-EIO`로 변환됐다. `E5_ELF_RET`, `E5_HANDLER_RET`, `INIT_EXEC` 모두 −5였다. |
+| −5, −4 오류 반환 | 2 | 원래 오류를 유지했다. −5를 직접 반환한 전체 로그는 세 짧은 읽기와 같았다. |
+| 꼬리 잘림, 진입 한 줄 누락 | 3 | `E5_ELF_IN`까지만 남기면 모든 접두부가 같았다. 오류 반환까지만 남은 경우와 진입 줄 없이 개수만 남은 경우도 분리했다. |
+| 후속 부팅 혼입, 순서 역전 | 4 | 후속 시도 세 건을 첫 기록에서 제외했다. 진입보다 먼저 나온 개수는 `UNKNOWN`으로 거부했다. |
+
+정상 파일을 메모리에서만 읽었다. 형식 선택과 자원 제공은 기존 격리 환경으로 모의했고
+실제 ARM 헤더 검사와 `kernel_read`를 실행했다. `vfs_read`의 요청과 반환, 오류 때의 두 해제
+호출 순서를 검증했다. 반환 길이만큼 원본을 제공했고 파일 내용은 바꾸지 않았다.
+로그 잘림과 혼입은 합성했다. 물리 저장장치, 실제 적재와 부팅은 검증하지 않았다.
+기본 가상보드에서 기존 INT50 CPU PM 거절 오류도 예상대로 재현됐다.
+
+다음은 정상 헤더 순회 후 `E5_FLUSH_IN`과 `flush_old_exec` 반환을 구분하는 시험이다.
+
 ## INT55 · 형식 탐색과 ELF 처리기 입구의 오류 분리
 
 기준 `ac549a458a0` · [배포 입력](vboard_int55.json) · [형식 시험](check_int55_format.py) · [형식 탐색](../../../fs/exec.c) · [ELF 처리](../../../fs/binfmt_elf.c).
