@@ -1241,6 +1241,26 @@ static int msm_rpm_send_smd_buffer(char *buf, uint32_t size, bool noirq)
 	return ret;
 
 }
+/* The S1 proxy caller rolls back its aggregate on a failed active vote.
+ * Do not carry an unsent disable into a later voltage-only transaction.
+ * Keep acknowledged keys. The regulator always adds scalar (u32) KVPs,
+ * so invalidating the cached size also forces an identical retry to stage.
+ */
+static void s1_discard_unsent(struct msm_rpm_request *req)
+{
+	u32 i;
+
+	for (i = 0; i < req->write_idx; i++) {
+		struct msm_rpm_kvp_data *kvp = &req->kvp[i];
+
+		if (!kvp->valid)
+			continue;
+		kvp->valid = false;
+		kvp->nbytes = 0;
+	}
+	req->msg_hdr.data_len = 0;
+}
+
 static int msm_rpm_send_data(struct msm_rpm_request *cdata,
 		int msg_type, bool noirq)
 {
@@ -1250,6 +1270,7 @@ static int msm_rpm_send_data(struct msm_rpm_request *cdata,
 	uint32_t msg_size;
 	int req_hdr_sz, msg_hdr_sz;
 	bool ahb = false, tracked = false;
+	bool s1 = false;
 	bool late = !noirq && e470s_rpm_releasing();
 
 	if (probe_status)
@@ -1343,7 +1364,19 @@ static int msm_rpm_send_data(struct msm_rpm_request *cdata,
 		tracked = late || ahb || e470s_a2_rpm(type, id, key) ||
 			e470s_cnoc_rpm(type, id, key);
 	}
+#ifdef CONFIG_E470S_BOOTDIAG
+	/* The non-atomic 8841_s1_ao proxy owns this handle until ACK.
+	 * A reused regulator handle can contain several cached keys.
+	 */
+	s1 = !noirq && cdata->msg_hdr.set == MSM_RPM_CTX_ACTIVE_SET &&
+		cdata == ACCESS_ONCE(s1_request);
+#endif
 	ret = msm_rpm_add_wait_list(cdata->msg_hdr.msg_id);
+	if (ret && s1) {
+		s1_queue(cdata, ret);
+		s1_discard_unsent(cdata);
+		return 0;
+	}
 	/* ID zero reports send failure to wait_for_ack(). Never issue a
 	 * tracked boot vote if its completion could not be allocated.
 	 */
@@ -1378,7 +1411,7 @@ static int msm_rpm_send_data(struct msm_rpm_request *cdata,
 			cdata->kvp[i].valid = false;
 		cdata->msg_hdr.data_len = 0;
 		ret = cdata->msg_hdr.msg_id;
-	} else if (ret < msg_size || (tracked && ret < 0)) {
+	} else if (ret < msg_size || ((s1 || tracked) && ret < 0)) {
 		struct msm_rpm_wait_data *rc;
 
 		/* msg_size is unsigned. A negative transport result must
@@ -1388,9 +1421,11 @@ static int msm_rpm_send_data(struct msm_rpm_request *cdata,
 			ACCESS_ONCE(e470s_ahb_id) = 0;
 		if (tracked)
 			e470s_diag_step(ahb ? "M2_WRITE_ERR" : "X3_WRITE_ERR", ret);
-		ret = 0;
-		pr_err("Failed to write data msg_size:%d ret:%d\n",
+		pr_err("Failed to write data msg_size:%u ret:%d\n",
 				msg_size, ret);
+		if (s1)
+			s1_discard_unsent(cdata);
+		ret = 0;
 		rc = msm_rpm_get_entry_from_msg_id(cdata->msg_hdr.msg_id);
 		if (rc)
 			msm_rpm_free_list_entry(rc);
