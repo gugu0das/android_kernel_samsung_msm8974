@@ -195,10 +195,13 @@ class Route(Cluster):
             self.parked = u.context_save()
         return u.reg_read(UC_ARM_REG_R0)
 
-    def send(self):
+    def setup_request(self):
         self.u.mem_write(REQ, struct.pack('<12I', 0, 0, 0, 0, 0x62706d73, 1, 12,
                                           REQ + 128, 1, 1, REQ + 256, 256))
         self.u.mem_write(REQ + 128, struct.pack('<4I', 0x6e657773, 4, REQ + 160, 1))
+
+    def send(self):
+        self.setup_request()
         self.call(0, 'e470s_rpm_watch', REQ)
         assert self.call(0, 'msm_rpm_send_request', REQ) == 148
         assert self.rd(self.head) == NODE and not self.held

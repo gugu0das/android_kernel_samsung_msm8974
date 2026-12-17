@@ -134,6 +134,24 @@ python3 -B tools/testing/e470s/check_int58_peer.py "$INT57" "$READER57" "$INT58"
 - 각 IRQ 조건에서 네 경로의 R2 입력 링은 바이트까지 같았다. 모두 E5_MM_RET=0 이후 E5_READ_RET이 없었다. 이 기록만으로는 인자 확인 실패와 prepare_binprm 진입을 가를 수 없다. 파일 헤더 읽기 성공, 사용자 실행과 기기 부팅은 미확인이다.
 - 직전 VMA 6건과 INT49·50 기본 대조는 고정 INT50의 알려진 CPU PM 실패까지 기대와 일치했다. 제품·이미지 변경은 없다. 다음은 같은 호출에서 prepare_binprm이 헤더 읽기 전에 반환하는 경우와 kernel_read 도달을 구별하는 것이다.
 
+### INT59 첫 일반 부팅 · P9_LOCKED 뒤 응답과 공급자 반환 기록
+
+INT59 `I59_A2042F29` TAR 자체의 SHA-256과 전용 R2를 확인했다. 첫 일반 부팅 1~2,124행에서 마지막 표식은 `P9_LOCKED rc=148`이었다. 148은 요청 ID이며, 이 위치는 [RT 뮤텍스 획득 뒤 완료 대기 직전](../../../drivers/soc/qcom/rpm-smd.c#L1474)이다. 이 세션에서 S:7 판정 프레임이나 PID 1 재개는 관측되지 않았다.
+
+- 보존한 INT54·57의 짧은 첫 부팅 두 건과 비교했다. 세션 ID를 제외한 E470D1 행 번호·이름·값 123쌍 중 빌드 표식만 달랐다. 두 빌드의 별도 수집본 첫 일반 부팅에서는 각각 148의 RX·MATCH가 LOCKED보다 먼저 보였고, WOKE 뒤 2,136행과 2,177행에 P8_A_ACK_RET=0이 남았다. 이 기록은 INT59의 누락 구간을 채우는 자료로 쓰지 않았다.
+- `python3 -B tools/testing/e470s/check_int59_rpm_return.py "$INT59" "$READER59"`로 고정 IMG와 판독기를 검증했다. [INT57 시험](check_int57_rpm_trace.py)의 SMD·기록 환경을 재사용하되 이번에는 [rpm_vreg_send_request](../../../drivers/regulator/rpm-smd-regulator.c#L421)부터 실행했다. 각 조건 안에서 처음 등록한 요청과 완료 객체, ARM 호출자 스택을 유지했다.
+
+| 모의 입력 | 실제 ARM에서 관측한 완료 횟수 값과 호출자 | LOCKED 이후 링에 추가된 표식 |
+|---|---|---|
+| 응답 미제공 | 0 유지, 대기 노드 등록 후 schedule_timeout 입구에서 관측 종료 | 없음 |
+| 응답 제공, 기록 경합 없음 | 0→1→0, 공급자 0 반환 | DATA·TASK·RX·MATCH·WOKE, P8_A_ACK_RET=0 |
+| 응답 제공, WOKE 기록 시도까지 경합 | 0→1→0, 공급자 0 반환 | P8_A_ACK_RET=0 한 건 |
+| 응답 제공, 공급자 반환 표식까지 경합 | 0→1→0, 공급자 0 반환 | 없음 |
+
+- 첫째와 넷째의 링 바이트가 같았다. 셋째에서는 [P8_A_ACK_RET](../../../drivers/regulator/rpm-smd-regulator.c#L452)이 처음으로 대기 복귀 결과를 구분했다. 이 요청의 등록과 일치를 확인한 모의 조건에 한한다. P8·P9는 [X3·R7 기록 실패 계수](../../../drivers/soc/qcom/e470s_bootdiag.c#L451)에 포함되지 않아 R2의 loss_observed는 네 조건 모두 false였다.
+- 응답은 대기 함수 첫 명령 직전에 제공했다. 하드웨어·IRQ 전달, 태스크 배치, RT 뮤텍스, 할당과 다른 코어의 기록 경합 시점, TAR 앞뒤는 합성했다. 미제공 대조의 대기 인자는 MAX_SCHEDULE_TIMEOUT이며 경과 시간이나 타임아웃을 측정하지 않았다. 실제 잠든 태스크의 깨움, 현장의 응답 여부·정체 원인은 미확인이다.
+- 공유 요청 준비 코드를 분리한 뒤 INT57 기존 3건과 INT49·50 기본 검사는 고정 INT50의 알려진 CPU PM 실패를 포함해 기대와 일치했다. 제품과 이미지는 유지했다. 다음은 대기 노드를 등록하고 잠금을 놓은 뒤 도착하는 같은 요청의 완료 통지와 대기 복귀를 구분하는 것이다.
+
 ## INT58 · CPU2가 S:7에서 다른 값을 읽었을 때 CPU1의 인계와 반환 구분
 
 기준 `afee50ab43c5` · [빌드 789e5f0e0261](https://github.com/gugu0das/android_kernel_samsung_msm8974/commit/789e5f0e02610f421f059b4972d7c03c96afba91) · [고정 입력](vboard_int58.json) · [연결 ARM 대조](check_int58_peer.py)
