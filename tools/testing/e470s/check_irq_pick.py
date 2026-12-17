@@ -58,7 +58,8 @@ def call(u, addr, a, b):
     old = u.context_save()
     u.reg_write(UC_ARM_REG_CPSR, 0xd3)
     u.reg_write(UC_ARM_REG_CP_REG, (15, 0, 0, 13, 0, 0, 4, offset(0)))
-    u.reg_write(UC_ARM_REG_SP, D + 0x4000 + TOP)
+    # D + 0x4000 holds the suspended CPU1 frame in the INT59 fixture.
+    u.reg_write(UC_ARM_REG_SP, D + 0x2e000 + TOP)
     u.reg_write(UC_ARM_REG_LR, END)
     u.reg_write(UC_ARM_REG_R0, a)
     u.reg_write(UC_ARM_REG_R1, b)

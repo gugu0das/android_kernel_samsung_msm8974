@@ -61,6 +61,14 @@ class Race(Dual):
         sender('e470s_idle_report', gen)
         sender('e470s_s7_report')
 
+    def prepare_window(self, u, s):
+        u.mem_map(RING, 4096)
+        for addr, val in [(s['ring'], RING), (RING, 0x4d474f4c), (s['slot_at'], 128),
+                          (s['slot_crc'], self.crc), (s['slot_live'], 1),
+                          (SENDER + 4, 1), (SENDER + 20, 0)]:
+            self.wr(addr, val)
+        u.mem_write(RING + 136, b'.' * self.width)
+
     def drive_contention(self, u, s, start):
         def advance(pc, end):
             return Peer.advance(self, pc, end)
@@ -82,12 +90,7 @@ class Race(Dual):
             assert self.returns == [0] and self.owner == OTHER
             assert self.rd(s['e470s_cpu1_pc']) == (256 | ord('Z'))
 
-        u.mem_map(RING, 4096)
-        for addr, val in [(s['ring'], RING), (RING, 0x4d474f4c), (s['slot_at'], 128),
-                          (s['slot_crc'], self.crc), (s['slot_live'], 1),
-                          (SENDER + 4, 1), (SENDER + 20, 0)]:
-            self.wr(addr, val)
-        u.mem_write(RING + 136, b'.' * self.width)
+        self.prepare_window(u, s)
         # Pause at the entry to the existing MMIO trace hook.
         pc = advance(start, s['uncached_logk'])
         if self.timing in ('early', 'before'):
@@ -105,7 +108,8 @@ class Race(Dual):
             resume_one()
         self.held(2)
         self.issue(sender)
-        self.observed = bytes(u.mem_read(RING + 136, self.width))
+        base = self.rd(s['ring']) + 8 + self.rd(s['slot_at'])
+        self.observed = bytes(u.mem_read(base, self.width))
         self.held(2)
         assert u.reg_read(UC_ARM_REG_CPSR) & 128
         if self.release:
