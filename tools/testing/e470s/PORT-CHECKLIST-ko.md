@@ -2,6 +2,43 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT55 · flush_old_exec 진입 전 기록과 실제 반환 분리
+
+기준 `ce92234d5f2` · [고정 입력](vboard_int55.json) · [ARM 및 R2 시험](check_int55_flush.py) · [ELF 호출자](../../../fs/binfmt_elf.c) · [실행 환경 전환](../../../fs/exec.c).
+새 INT55 실기기 자료는 확인되지 않았다. 배포 ARM `53fcda67a39d`와 고정 LogKit R2의 신규 12건이
+통과했다. 기존 105·27·15·13건의 출력은 직전 결과와 각각 바이트 단위로 일치했다.
+
+```sh
+# INT55는 배포 IMG, R2는 INT55-LogKit-R2.pyz, ORDER_LOG는 기존 check_resume_wait.py 출력
+python3 -B tools/testing/e470s/check_int55_flush.py "$INT55" "$R2"
+for part in phnum format copy
+do
+    python3 -B "tools/testing/e470s/check_int55_${part}.py" "$INT55" "$R2"
+done
+python3 -B tools/testing/e470s/check_int55_reader.py "$INT55" "$R2" "$ORDER_LOG"
+```
+
+변경하지 않은 램디스크 `/init`의 프로그램 헤더 6개를 순회했다. `PT_INTERP`가 없는 이 입력에서
+0xc0243660의 `E5_FLUSH_IN=0` 기록이 0xc024369c의 함수 호출보다 먼저다. 실제 ARM 함수 입구
+0xc020779c와 반환 직후 0xc02436a0까지 보존 로그 바이트는 같았다. 0xc02436b8에서
+`E5_FLUSH_RET`을 기록한 뒤 0xc02436c0에서 분기한다. 진입 표식만 남은 로그로 함수 실행이나 정지를 확정할 수 없다.
+
+| 시험 | 건수 | 확인 결과 |
+| --- | ---: | --- |
+| 공유·단독 신호 처리표 | 2 | 공유 시 새 표를 얻고 단독 시 기존 표를 유지했다. 둘 다 모의 태스크가 새 mm을 인계받고 반환값 0으로 성공 분기 입구에 도달했다. |
+| 공유 처리표 할당 실패 | 1 | 기존 표와 mm 상태를 보존한 채 정리 분기로 갔다. `E5_FLUSH_RET`, `E5_ELF_RET`, `E5_HANDLER_RET`, `INIT_EXEC`가 모두 −12였다. |
+| 꼬리 잘림과 한 줄 누락 | 5 | 성공·실패 모두 진입 표식까지 동일했다. 반환 한 줄만 빠지면 뒤의 ELF 오류로 실패 위치를 정할 수 없다. |
+| 다음 부팅과 순서 역전 | 4 | 후속 부팅 세 건의 표식을 첫 부팅에서 제외했고, 역순 입력은 `UNKNOWN`으로 거부했다. |
+
+[PID 1 생성](../../../init/main.c)의 `CLONE_SIGHAND`를 참고했다. 단일 스레드, 신호 처리표 참조 수 2 또는 1,
+기존 사용자 mm이 없는 태스크와 빌린 active_mm은 합성 조건이다. 실제 배포 ARM의 헤더 순회,
+함수 본체와 반환 분기를 실행했다. VFS·할당·해제, 타이머 정리, 잠금과 CPU 번호, 실행 파일 등록,
+mm_release, 하드웨어 문맥 전환, 주소 배치와 flush_thread 등 외부 호출은 모의했다.
+실제 MMU 전환·잠금 경합·세그먼트 매핑·사용자 모드 진입·기기 부팅은 미검증이다.
+고정 가상보드에서 기존 INT50 CPU PM 거절 오류가 예상대로 재현됐다.
+
+다음은 전환 성공 이후 `setup_arg_pages` 반환과 첫 `E5_MAP_IN` 사이의 관측 범위다.
+
 ## INT55 · 프로그램 헤더 읽기와 E5_PHNUM의 의미
 
 기준 `ade6ddf2950` · [배포 입력](vboard_int55.json) · [ARM 및 R2 시험](check_int55_phnum.py) · [실제 ELF 경로](../../../fs/binfmt_elf.c).
