@@ -130,7 +130,9 @@ def transactions(version, image, s, reg):
     u.reg_write(UC_ARM_REG_CPSR, 0xd3)
     mapping(s, wr, reg)
     sample = s.get('e470s_s7_first')
-    assert bool(sample) == (version == '55')
+    assert bool(sample) == (version in ('55', '56', '57'))
+    match = s.get('e470s_s7_match')
+    assert bool(match) == (version == '57')
     phase = 0x17400 | ord('t')
     cases = [([TID], TID, reg, phase, True)]
     for token in (0, 1, 22, 128, 129, 131, 255, 0x182):
@@ -141,6 +143,8 @@ def transactions(version, image, s, reg):
     for seq, tid, slot, state, record in cases:
         if sample:
             wr(sample, 0)
+        if match:
+            wr(match, 0x17300)  # previous attempt must survive unrelated calls
         wr(s['e470s_cpu2_phase'], state)
         trace.clear()
         pending[:] = seq
@@ -153,6 +157,9 @@ def transactions(version, image, s, reg):
         if sample:
             want = ((state & ~255) | min(seq[0], 255)) if record else 0
             assert struct.unpack('<I', u.mem_read(sample, 4))[0] == want
+        if match:
+            want = (state & ~255) if record else 0x17300
+            assert struct.unpack('<I', u.mem_read(match, 4))[0] == want
     print('PASS INT' + version, len(cases), 'SFPB transaction/guard cases')
 
 

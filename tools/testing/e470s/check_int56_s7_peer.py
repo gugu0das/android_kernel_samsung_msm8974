@@ -24,8 +24,8 @@ OTHER = 128 + 1
 
 
 class Peer(Late):
-    def __init__(self, reg, order):
-        super().__init__('56', 'abort', 'remote-busy', reg, 't')
+    def __init__(self, reg, order, version='56'):
+        super().__init__(version, 'abort', 'remote-busy', reg, 't')
         self.delayed = order == 'retrying'
         self.published = order == 'published'
         self.peer_ops = []
@@ -148,6 +148,9 @@ class Peer(Late):
         self.held(2)
         expected = (phase & ~255) | ord('u') if self.published else phase
         assert self.rd(s['e470s_cpu2_phase']) == expected
+        if self.version == '57':
+            # One cached match only on successful readback, before 'u'.
+            assert self.rd(s['e470s_s7_match']) == (0 if self.delayed else phase & ~255)
         sender('e470s_s7_report')
         self.observed = bytes(u.mem_read(RING + 136, self.width))
         if self.delayed:

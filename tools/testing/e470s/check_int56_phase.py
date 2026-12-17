@@ -27,7 +27,7 @@ from check_rpm_route import pinned
 from check_s7_readback import Sample
 
 READER56 = '33433795d8516e6c9f5221b081e507afb5f5a741ddb09a816232504a58461267'
-MARK = {'55': 'I55_8F72A13F', '56': 'I56_F7A198A2'}
+MARK = {'55': 'I55_8F72A13F', '56': 'I56_F7A198A2', '57': 'I57_284AF0E5'}
 RING = D + 0x30000
 
 
@@ -49,7 +49,7 @@ class Late(Sample):
         super().__init__(ver, case, site, reg)
         self.late = late
         self.head, self.crc = header(ver, base)
-        self.width = 232 if ver == '56' else 224
+        self.width = {'55': 224, '56': 232, '57': 240}[ver]
 
     def run(self, u, s, start, case, veto):
         def sender(fn, *args):
@@ -104,7 +104,7 @@ class Late(Sample):
         self.observed = read()
         assert self.observed[96:98] == self.observed[104:106] == b't2'
         assert self.observed[216:218] == (b'B2' if self.contended else b'F2')
-        if self.version == '56':
+        if self.version in ('56', '57'):
             assert self.observed[224:226] == (self.late + '2').encode()
         if self.contended and self.late == 't':
             self.owner = 0
@@ -112,7 +112,12 @@ class Late(Sample):
         self.saved = read()
         assert self.saved[192:194] == (b'T2' if case == 'abort' else b'Z2')
         sender('e470s_s7_report')
-        assert read() == self.saved and self.saved[216:] == self.observed[216:]
+        assert read() == self.saved and self.saved[216:232] == self.observed[216:232]
+        if self.version == '57':
+            # The post-suspend reporter may fill the new slot first.
+            delayed = self.contended and self.late == 't'
+            assert self.observed[232:234] == (b'..' if delayed else b'A2')
+            assert self.saved[232:234] == (b'L2' if delayed else b'A2')
         assert self.rd(s['slot_writers']) == 0
 
 

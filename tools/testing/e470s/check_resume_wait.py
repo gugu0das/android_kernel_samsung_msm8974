@@ -115,9 +115,12 @@ class ResumeWait(AfterMove, ResumePath):
         self.check_slot(3, None)
         self.check_slot(9, None)
 
-    def verify(self):
-        assert self.pm == [(24, 'Z'), (25, 'J'), (26, 'O'), (17, 'Y'),
-                           (18, 'K'), (19, 'R'), (11, 'Y'), (20, 'D')]
+    def verify(self, *, expect_late_match=False):
+        expected = [(24, 'Z'), (25, 'J'), (26, 'O'), (17, 'Y'),
+                    (18, 'K'), (19, 'R'), (11, 'Y'), (20, 'D')]
+        if expect_late_match:
+            expected.insert(1, (29, 'L'))
+        assert self.pm == expected, self.pm
         self.check_notification()
         self.block()
         self.no_signal()
