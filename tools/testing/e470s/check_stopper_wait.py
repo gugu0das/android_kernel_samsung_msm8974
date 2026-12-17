@@ -252,6 +252,9 @@ class Stopper(Choice):
         if self.trial in ('other', 'no-signal'):
             self.pending_control()
 
+    def exec_entry(self):
+        return self.s['sched_exec']
+
     def source_call(self):
         u, rd, wr, s = self.u, self.rd, self.wr, self.s
         wr(rd(s['cpu_active_mask']), 15)
@@ -274,7 +277,7 @@ class Stopper(Choice):
         wr(WORKER + 4, WORK_TI)
         wr(WORK_TI + 12, WORKER)
         self.setup_cpu0(TI)
-        self.execute(s['sched_exec'], s['__switch_to'] + 8)
+        self.execute(self.exec_entry(), s['__switch_to'] + 8)
         assert rd(rq + CURR) == AUX and rd(TI + 60) == u.reg_read(UC_ARM_REG_SP)
         assert u.reg_read(UC_ARM_REG_R0) == INIT
         assert rd(TI + 4) == (0x40000002 if self.early else 2)

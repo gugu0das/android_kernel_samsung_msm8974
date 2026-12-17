@@ -247,7 +247,7 @@ class AfterMove(Credit):
         self.cell(9, True, b'A2')
         self.cell(3, True, b'H2')
 
-    def resume_caller(self):
+    def resume_caller(self, end=END):
         u, rd, s = self.u, self.rd, self.s
         self.source, self.phase = False, 'irq'
         u.context_restore(self.idle)
@@ -264,7 +264,7 @@ class AfterMove(Credit):
         self.steps.clear()
         self.selected = None
         self.phase, self.picking = 'resume', True
-        self.execute(tick, END)
+        self.execute(tick, end)
         assert self.steps == ['schedule', '__schedule', 'pick_next_task_fair', 'set_next_entity',
                               'picked', 'clear', 'curr', '__switch_to', 'restored', 'finish_task_switch']
         assert self.switches == [(TASK, INIT), (INIT, TASK), (TASK, INIT)]
