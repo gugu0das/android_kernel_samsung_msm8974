@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""INT59 S1: inject a response only after the ARM waiter has switched out.
+"""INT59 S1: inject a response before or after the ARM waiter leaves its rq.
 
 Synthetic initial CFS state, peer frame, CPU timing, IRQ delivery and SMD
 packet. The provider's caller, completion and saved stack stay in one VM.
@@ -12,7 +12,8 @@ import struct
 import unicorn as uc
 from unicorn.arm_const import (
     UC_ARM_REG_CP_REG, UC_ARM_REG_CPSR, UC_ARM_REG_LR, UC_ARM_REG_PC,
-    UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_SP,
+    UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
+    UC_ARM_REG_R4, UC_ARM_REG_R9, UC_ARM_REG_R10, UC_ARM_REG_SP,
 )
 
 from check_idle_abort import D, END, offset
@@ -22,13 +23,14 @@ from check_int57_rpm_trace import ACK
 from check_int59_late import READER59
 from check_int59_rpm_return import DELIVERY, PREFIX, PROVIDER, REG, RETURN, Provider
 from check_irq_pick import (
-    CFS, CURR, HIGH, INIT, LOW, NR, ON_CPU, ON_RQ, PEER, QUEUED, SAVED, THREAD, TOP,
-    call, hook, queue, saved_frame, skip, unexpected,
+    CFS, CFS_NR, CURR, HIGH, H_NR, INIT, LOW, NR, ON_CPU, ON_RQ, PEER, QUEUED, SAVED,
+    THREAD, TOP, call, hook, queue, saved_frame, skip, unexpected,
 )
 from check_rpm_route import DIST, REQ, STACK, pinned
 from check_s7_return import after_bl
 
 HEAD = ACK + 20
+WAIT_LOCK, PI_LOCK = ACK + 4, INIT + 1096
 GROUP, ACTIVE = D + 0x32000, D + 0x33000
 PEER_TI = THREAD[PEER]
 PEER_RETURN = END + 4
@@ -71,7 +73,7 @@ class Sleeping(Provider):
         wr(PEER + 444, 4)
         call(u, s['__raw_spin_lock_init'], s['nr_lock'] + offset(0), 0)
         wr(s['nr'] + offset(0), 2)
-        call(u, s['__raw_spin_lock_init'], INIT + 1096, 0)
+        call(u, s['__raw_spin_lock_init'], PI_LOCK, 0)
         u.mem_write(PEER_TI, frame)
         wr(REQ + 2048 + 4, STACK + 8192)  # CPU2 interrupt context
         self.setup_provider(INIT)
@@ -150,7 +152,7 @@ class Sleeping(Provider):
             raise RuntimeError((site, self.events)) from exc
         assert self.u.reg_read(UC_ARM_REG_PC) == end, self.events
 
-    def sleep(self):
+    def begin(self, end):
         u, s = self.u, self.s
         u.reg_write(UC_ARM_REG_CP_REG, (15, 0, 0, 13, 0, 0, 4, offset(0)))
         u.reg_write(UC_ARM_REG_CPSR, 0x53)
@@ -158,15 +160,22 @@ class Sleeping(Provider):
         u.reg_write(UC_ARM_REG_LR, END)
         u.reg_write(UC_ARM_REG_R0, REG)
         u.reg_write(UC_ARM_REG_R1, 0)
-        self.run(s[PROVIDER], END)
-        assert u.reg_read(UC_ARM_REG_SP) == PEER_TI + TOP
+        self.run(s[PROVIDER], end)
         assert self.attempts == PREFIX and self.waits == [0]
+
+    def sleep(self):
+        self.begin(END)
+        self.save_switch()
+        self.blocked()
+
+    def save_switch(self):
+        u, s = self.u, self.s
+        assert u.reg_read(UC_ARM_REG_SP) == PEER_TI + TOP
         self.frame = bytes(u.mem_read(STACK + 28, 40))
         resume = self.rd(STACK + 64)
         assert resume == s['__schedule'] + 0x568
         hook(u, resume, self.observe, 'restored')
         self.peer = u.context_save()
-        self.blocked()
 
     def blocked(self):
         rd = self.rd
@@ -175,13 +184,17 @@ class Sleeping(Provider):
         assert rd(self.rq + CURR) == PEER and rd(self.rq + NR) == 1
         assert rd(INIT) == 2 and not rd(INIT + ON_RQ) and not rd(INIT + ON_CPU)
         assert not rd(INIT + QUEUED)
-        assert rd(self.rq + 8) == rd(ACK + 12) == 0xffffffff
         assert self.events == BLOCK and not self.sgir
         assert bytes(self.u.mem_read(STACK + 28, 40)) == self.frame
         assert rd(PEER + ON_CPU) and not (rd(PEER_TI) & 2)
         assert rd(self.s['s1_id']) == 148
-        for lock in (self.rq, ACK + 4):
-            assert rd(lock) & 0xffff == rd(lock) >> 16
+        for lock in (self.rq, WAIT_LOCK):
+            self.released(lock)
+
+    def released(self, lock):
+        word = self.rd(lock)
+        assert (word & 0xffff) == word >> 16
+        assert self.rd(lock + 8) == 0xffffffff
 
     def ready(self):
         rd = self.rd
@@ -203,13 +216,112 @@ class Sleeping(Provider):
         u.context_restore(self.peer)
         u.reg_write(UC_ARM_REG_LR, PEER_RETURN)
         self.run(self.s['schedule'], END)
-        assert self.events == RESUME and self.changes == [(0, 1), (1, 0)]
+        assert self.events == RESUME
+        self.returned()
+
+    def returned(self):
+        u = self.u
+        assert self.changes == [(0, 1), (1, 0)]
         assert self.attempts == PREFIX + DELIVERY + RETURN
         assert self.rd(self.rq + CURR) == INIT and self.rd(INIT + ON_CPU) == 1
         assert not self.held and not self.allocated and not self.rd(self.s['s1_id'])
         assert self.rd(self.head) == self.rd(self.head + 4) == self.head
         assert u.reg_read(UC_ARM_REG_SP) == STACK + TOP
         assert u.reg_read(UC_ARM_REG_R0) == 0
+
+
+class OnQueue(Sleeping):
+    """Let the IRQ run after wait.lock is released, before schedule() runs."""
+
+    def still_current(self, matched):
+        rd = self.rd
+        self.registered(matched)
+        assert self.node() == self.wait_link and rd(self.rq + CURR) == INIT
+        assert rd(INIT) == (0 if matched else 2)
+        assert rd(INIT + ON_RQ) == rd(INIT + ON_CPU) == rd(INIT + QUEUED) == 1
+        assert rd(self.rq + NR) == rd(self.rq + CFS_NR) == rd(self.rq + H_NR) == 2
+        assert self.events == ['schedule_timeout'] + (['try_to_wake_up'] if matched else [])
+        assert self.changes == ([(0, 1)] if matched else [])
+        assert not self.sgir
+        for lock in (WAIT_LOCK, self.rq, PI_LOCK):
+            self.released(lock)
+
+    def observe(self, u, addr, size, name):
+        if name != 'try_to_wake_up':
+            return super().observe(u, addr, size, name)
+        assert self.core == 2 and u.reg_read(UC_ARM_REG_R0) == INIT
+        assert u.reg_read(UC_ARM_REG_R1) == 3 and self.rd(INIT) == 2
+        assert self.node() == self.wait_link and self.rd(ACK) == 1
+        assert self.rd(INIT + ON_RQ) == self.rd(INIT + ON_CPU) == 1
+        self.events.append(name)
+
+    def inspect_wake(self, u, addr, size, label):
+        # Inlined ttwu_remote: on_rq before and under the rq lock, then
+        # its result after the unlock. All three are live ARM registers.
+        assert self.core == 2 and u.reg_read(UC_ARM_REG_R4) == INIT
+        assert self.rd(WAIT_LOCK + 8) == self.rd(PI_LOCK + 8) == 2
+        if label == 'locked':
+            assert u.reg_read(UC_ARM_REG_R9) == self.rq
+            assert self.rd(self.rq + 8) == 2
+        else:
+            self.released(self.rq)
+        reg = UC_ARM_REG_R3 if label == 'initial' else UC_ARM_REG_R10
+        self.reads.append((label, u.reg_read(reg)))
+
+    def membership(self, u, kind, addr, size, value, unused):
+        assert addr == INIT + ON_RQ and size == 4
+        self.rq_writes.append((self.rd(addr), value))
+
+    def interleave(self, packets, readback):
+        u, rd, s = self.u, self.rd, self.s
+        self.reads = []
+        wake = s['try_to_wake_up']
+        for off, op, label in ((0x4c, 0xe594301c, 'initial'),
+                               (0x90, 0xe594a01c, 'locked'),
+                               (0xc8, 0xe35a0000, 'remote')):
+            assert rd(wake + off) == op
+            hook(u, wake + off + (0 if label == 'remote' else 4), self.inspect_wake, label)
+
+        self.begin(s['schedule'])
+        assert u.reg_read(UC_ARM_REG_LR) == after_bl(
+            s, rd, 'schedule_timeout', 'schedule', 0x30)
+        assert not u.reg_read(UC_ARM_REG_CPSR) & 0x80
+        assert u.reg_read(UC_ARM_REG_SP) & ~8191 == STACK
+        self.still_current(False)
+        self.rq_writes = []
+        u.hook_add(uc.UC_HOOK_MEM_WRITE, self.membership,
+                   begin=INIT + ON_RQ, end=INIT + ON_RQ + 3)
+        waiter = u.context_save()
+        for ident in packets:
+            self.irq(ident)
+            self.still_current(ident == 148)
+            if ident != 148:
+                assert not self.reads
+                readback(self.ring(PREFIX + DELIVERY[:2]))
+
+        # Resume exactly at the interrupted call. Never set task state,
+        # release a guest lock, or select the winner on the host.
+        self.core = 0
+        u.context_restore(waiter)
+        assert u.reg_read(UC_ARM_REG_PC) == s['schedule']
+        self.run(s['schedule'], END)
+        if 148 not in packets:
+            assert self.events == BLOCK and self.rq_writes == [(1, 0)]
+            self.save_switch()
+            self.blocked()
+            assert self.attempts == PREFIX + DELIVERY[:2]
+            print('PASS on-rq', packets, 'still waiting after ARM switch', self.events)
+            return
+        assert self.reads == [('initial', 1), ('locked', 1), ('remote', 1)]
+        assert self.events == ['schedule_timeout', 'try_to_wake_up', 'list_del', 'wait-return']
+        assert not self.rq_writes and not self.sgir
+        assert rd(INIT) == 0 and rd(INIT + ON_RQ) == rd(INIT + QUEUED) == 1
+        assert rd(self.rq + NR) == rd(self.rq + CFS_NR) == rd(self.rq + H_NR) == 2
+        self.returned()
+        data = self.ring(PREFIX + DELIVERY + RETURN)
+        readback(data)
+        print('PASS on-rq', packets, self.reads, self.events, self.changes)
+        return data
 
 
 def check(boot, reader):
@@ -252,6 +364,13 @@ def check(boot, reader):
                   vm.events, vm.changes)
     assert completed[0] == completed[1]
     print('PASS identical saved trace for 149 then 148 and 148 alone')
+
+    for packets in ((149,), (148,), (149, 148)):
+        vm = OnQueue(image, syms)
+        vm.setup(frame)
+        result = vm.interleave(packets, readback)
+        assert result == (completed[0] if 148 in packets else None)
+    print('PASS identical completed P8/P9 records before and after dequeue')
 
 
 if __name__ == '__main__':
