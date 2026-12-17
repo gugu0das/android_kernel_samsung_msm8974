@@ -2,6 +2,45 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT55 · 인자 스택 반환과 첫 PT_LOAD 요청 구분
+
+기준 `6dc0cc08901e` · [배포 입력](vboard_int55.json) · [ARM 및 R2 시험](check_int55_stack_map.py) · [호출 순서](../../../fs/binfmt_elf.c) · [인자 스택](../../../fs/exec.c).
+
+새 INT55 실기기 자료는 확인되지 않았다. 배포 ARM `53fcda67a39d`에서 원본 램디스크 `/init`의
+첫 프로그램 헤더는 `PT_LOAD`이고 인덱스는 0이다. 고정 R2 CLI는 같은 부팅의 `sync`와
+`elf_maps`를 따로 반환한다. `last_pid1_path`만 보면 첫 매핑 기록을 놓칠 수 있다.
+
+| INT55 ARM 호출 순서 | 같은 실행에서 확인할 수 있는 범위 |
+| --- | --- |
+| 0xc0243780 → 0xc024379c | `setup_arg_pages()` 반환값이 `E5_STACK_RET`에 남는다. 앞선 초기 스택의 `S6_STACK_RET`과 구분한다. |
+| 0xc02437a0 → 0xc02437b0 | 음수면 오류 처리로 간다. −12와 −14 모두 첫 매핑 요청 없이 같은 오류가 `E5_ELF_RET`까지 전달됐다. |
+| 0xc024394c → 0xc0243974 | `E5_MAP_IN rc=0`은 이 스택 오류 분기를 통과했다는 근거다. 0은 헤더 인덱스다. 기록 직후부터 `elf_map()` 입구까지 보존된 바이트가 같아 호출 완료 여부는 알 수 없다. |
+| 0xc0243978 → 0xc02439bc | 반환 주소가 `BAD_ADDR` 검사를 통과해야 `E5_MAP_OK rc=0`이 남는다. 이 한 세그먼트의 결과만 가리킨다. |
+
+신규 **15건**을 통과했다. ARM 호출자 4건은 첫 매핑 정상 주소와 −12, 스택 −12와 −14를 대조했다.
+CLI의 꼬리 잘림 4건과 줄 누락 4건에서 정상 주소와 매핑 −12의 기록이 `E5_MAP_IN`까지 같았다.
+`E5_STACK_RET`과 `E5_MAP_IN`을 모두 잃으면 스택과 매핑에서 각각 발생한 −12의 남은 기록이
+동일했다. `E5_ELF_RET=-12`만으로 원인 위치를 특정할 수 없다. 다음 부팅 혼입 3건에서 첫 시도만 판독했다.
+
+실제 배포 ARM의 ELF 호출 분기, 인자 구성, 기록 함수와 오류 정리 순서를 실행했다.
+기존 합성 태스크와 파일 입력에 ARMv7 CPU 유형, 고정 난수, `setup_new_exec`을 모의했다.
+`setup_arg_pages`의 반환과 스택 위치, `elf_map` 반환, 신호 전달은 모의했다. 실제 MMU·페이지 이동,
+파일 매핑, 사용자 코드 실행과 기기 부팅은 미검증이다. 커널과 판독기는 변경하지 않았다.
+기존 172건(105·27·15·13·12)의 출력은 직전과 바이트 단위로 일치했다.
+별도 INT49/50 기본 가상보드는 각 4개 DT 조합을 확인했고 INT50의 기존 CPU PM 거절 오류를 재현했다.
+
+```sh
+# INT55는 배포 IMG, R2는 INT55-LogKit-R2.pyz, ORDER_LOG는 check_resume_wait.py 기존 출력
+python3 -B tools/testing/e470s/check_int55_stack_map.py "$INT55" "$R2"
+for part in flush phnum format copy
+do
+    python3 -B "tools/testing/e470s/check_int55_${part}.py" "$INT55" "$R2"
+done
+python3 -B tools/testing/e470s/check_int55_reader.py "$INT55" "$R2" "$ORDER_LOG"
+```
+
+다음은 첫 `E5_MAP_OK` 이후 두 번째 `PT_LOAD` 결과와 `E5_LOADS_OUT` 사이의 판정 범위다.
+
 ## INT55 · flush_old_exec 진입 전 기록과 실제 반환 분리
 
 기준 `ce92234d5f2` · [고정 입력](vboard_int55.json) · [ARM 및 R2 시험](check_int55_flush.py) · [ELF 호출자](../../../fs/binfmt_elf.c) · [실행 환경 전환](../../../fs/exec.c).
