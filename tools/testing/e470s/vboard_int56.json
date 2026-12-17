@@ -1,0 +1,10 @@
+{
+  "base": "f7a198a26e0ddaf2daa2136bcabea421204c8388",
+  "boot": "738c45aa5c7b68cba81e76aab2d171235e240e5f810db35206d8d70958b09c22",
+  "commit": "a2c6befe37113e947ffdcad0699c5bb10a09a6ae",
+  "common_manifest": "bf4977f2067430c75e3bc31623fc5b1fc2b1c3b281c18cb020882e25b6cd87a7",
+  "image": "8cf9c867e699868ea1f34e3af70348a5c9d6e7e4242a15f82a89d95b772d5a63",
+  "kernel": "f915617efb4caa7cf80db1030134b33bf81655c2364ee2eca7a62e54bc77341f",
+  "marker": "I56_F7A198A2",
+  "system_map": "5ec561dfce2fea84395db3d3fb119eb1aa7422665fb4926af653124a5cdca52c"
+}
