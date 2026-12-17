@@ -2,6 +2,45 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT55 · 헤더 순회 후 BSS 준비와 오류 위치 판정
+
+기준 `96493cf7b0f` · [고정 입력](vboard_int55.json) · [ARM 및 R2 시험](check_int55_bss.py) · [ELF 처리](../../../fs/binfmt_elf.c) · [메모리 요청](../../../mm/mmap.c) · [ARM 추가 페이지](../../../arch/arm/kernel/process.c).
+
+새 INT55 실기기 로그는 확인되지 않았다. 배포 ARM `53fcda67a39d`에서 원본 `/init`의 두 번째
+세그먼트가 끝난 뒤 `E5_LOADS_OUT=0`부터 `arch_setup_additional_pages()` 입구까지 새 표식은 없다.
+이 표식만 남으면 BSS 준비 전과 완료 후, 오류 보고 직전의 꼬리 잘림을 구분할 수 없다.
+
+| 격리 시험 | 실제 ARM에서 관찰한 경로와 기록 |
+| --- | --- |
+| 정상 | `set_brk(0xcb684, 0xcf834)`가 `vm_brk(0xcc000, 0x4000)`를 요청했다. 두 brk 필드가 0xd0000으로 바뀌고 함수가 0을 반환했다. 이후 `padzero`가 호출됐고 원본에서 복사한 모의 페이지의 앞 1,668바이트는 보존됐다. 끝 2,428바이트는 각각 한 번씩 0으로 채워졌다. |
+| 할당 실패 | `do_brk`에 −12를 돌려주면 두 필드를 유지한 채 `set_brk`가 −12를 반환했다. `padzero`에 들어가지 않고 오류 처리 후 `E5_ELF_RET=-12`가 남았다. |
+| 끝부분 초기화 실패 | `__clear_user_std`에 미처리 길이 1 또는 2,428을 돌려주면 `padzero`가 −14를 반환했다. 두 로그는 `E5_ELF_RET=-14`까지 동일했다. 남은 길이는 복원할 수 없다. |
+| BSS 이후 실패 | `padzero` 성공 후 `arch_setup_additional_pages`에서 −12를 돌려줘도 앞선 할당 실패와 로그가 바이트 단위로 같았다. `E5_ELF_RET=-12`만으로 실패 지점을 특정할 수 없다. |
+
+신규 **13건**은 위 5개 ARM 조건과 CLI 잘림·누락 4건, 후속 부팅 혼입 4건이다.
+두 번째 `E5_MAP_OK`와 `E5_LOADS_OUT`이 모두 빠지면 BSS 할당 실패 기록이 두 번째 매핑 실패 기록과도 같았다.
+고정 R2 CLI는 첫 부팅 기록만 반환했다. 커널과 판독기는 변경하지 않았다.
+
+[기존 합성 태스크와 매핑 반환](check_int55_loads.py)을 이어받았다. 연결된 ARM의 `set_brk`,
+`vm_brk`, `padzero`, 정상 [페이지 끝 초기화](../../../arch/arm/lib/clear_user.S), 호출자 분기 및 기록 코드를 실행했다.
+세마포어 동작, `do_brk`의 메모리 할당 결과, 초기화 실패 시 미처리 길이, 신호 전달과 추가 페이지 오류는 모의했다.
+실제 MMU·파일 매핑, 사용자 코드 실행과 기기 부팅은 미검증이다.
+
+기존 **203건**의 출력은 직전과 바이트 단위로 일치했다. 별도 INT49/50 가상보드 기본 검사는
+각각 4개 DT 조합을 확인했고 INT50의 기존 CPU PM 거절 오류를 재현했다.
+
+```sh
+# INT55는 배포 IMG, R2는 INT55-LogKit-R2.pyz, ORDER_LOG는 check_resume_wait.py 기존 출력
+python3 -B tools/testing/e470s/check_int55_bss.py "$INT55" "$R2"
+for part in loads stack_map flush phnum format copy
+do
+    python3 -B "tools/testing/e470s/check_int55_${part}.py" "$INT55" "$R2"
+done
+python3 -B tools/testing/e470s/check_int55_reader.py "$INT55" "$R2" "$ORDER_LOG"
+```
+
+다음은 `arch_setup_additional_pages()` 내부의 신호 페이지 준비·등록 결과와 호출자 복귀 경계다.
+
 ## INT55 · 두 번째 PT_LOAD 반환과 프로그램 헤더 순회 완료
 
 기준 `a8fdfacf642` · [고정 입력](vboard_int55.json) · [ARM 및 R2 시험](check_int55_loads.py) · [ELF 호출 순서](../../../fs/binfmt_elf.c).
