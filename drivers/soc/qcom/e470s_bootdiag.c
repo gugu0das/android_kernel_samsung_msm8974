@@ -171,7 +171,7 @@ void e470s_slot_arm(unsigned int src, unsigned int dst)
 {
 	unsigned long flags;
 	unsigned long long tick;
-	char line[352];
+	char line[360];
 	u32 pos, crc, len, start, at;
 
 	if (!ring || !test_bit(E470S_BEGIN, &seen[0]) || src >= 4 || dst >= 4)
@@ -188,7 +188,7 @@ void e470s_slot_arm(unsigned int src, unsigned int dst)
 		"\nS44ID %08x %016llx %08x\n", session_start, tick, pos);
 	start = len;
 	len += scnprintf(line + len, sizeof(line) - len,
-		"S44V6 %08x %016llx %08x s%u d%u pid1 ",
+		"S44V7 %08x %016llx %08x s%u d%u pid1 ",
 		session_start, tick, pos, src, dst);
 	crc = crc32_le(~0U, (u8 *)line + start, len - start) ^ ~0U;
 	len += scnprintf(line + len, sizeof(line) - len, "%08x ", crc);
@@ -299,13 +299,12 @@ void e470s_idle_report(u32 sample)
  * and cluster locks. A subsequent generation or a closed frame is a miss.
  * These are observed tokens, not a claim about who still owns the lock.
  */
-void e470s_s7_report(void)
+static void report_first_token(u32 gen)
 {
-	u32 gen = ACCESS_ONCE(watched_gen);
 	u32 first = ACCESS_ONCE(e470s_s7_first);
 	char code;
 
-	if (!gen || IDLE_GEN(first) != gen)
+	if (IDLE_GEN(first) != gen)
 		return;
 	switch (first & 0xff) {
 	case REMOTE_SPINLOCK_TID_START + 2: code = 'F'; break; /* CPU2 token on first read */
@@ -317,6 +316,23 @@ void e470s_s7_report(void)
 	default: code = 'U'; break;
 	}
 	e470s_slot_stamp(E55_S7_FIRST, code, 2);
+}
+
+void e470s_s7_report(void)
+{
+	u32 gen = ACCESS_ONCE(watched_gen);
+	u32 phase;
+
+	if (!gen)
+		return;
+	report_first_token(gen);
+	/* One later observation by the stopper after complete(). CPU2 may
+	 * already be in another iteration. Never attribute that phase to
+	 * this attempt. A closed frame still rejects both stamps.
+	 */
+	phase = ACCESS_ONCE(e470s_cpu2_phase);
+	e470s_slot_stamp(E56_AFTER_SIGNAL,
+			 IDLE_GEN(phase) == gen ? (char)phase : 'X', 2);
 }
 
 void e470s_idle_step(enum e470s_idle_phase phase)
