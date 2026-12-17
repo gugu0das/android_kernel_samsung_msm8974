@@ -262,6 +262,9 @@ static void __raw_remote_sfpb_spin_unlock(raw_remote_spinlock_t *lock)
 static void __raw_remote_sfpb_spin_lock_rlock_id(raw_remote_spinlock_t *lock,
 						 uint32_t tid)
 {
+#if defined(CONFIG_E470S_BOOTDIAG) && defined(CONFIG_SMP)
+	u32 gen = 0;
+#endif
 	if (unlikely(!tid)) {
 		pr_err("%s: unsupported rlock tid=0\n", __func__);
 		BUG();
@@ -281,18 +284,28 @@ static void __raw_remote_sfpb_spin_lock_rlock_id(raw_remote_spinlock_t *lock,
 		    lock_count > 7 && lock_size &&
 		    lock == hw_mutex_reg_base + lock_offset + 7 * lock_size) {
 			phase = ACCESS_ONCE(e470s_cpu2_phase);
-			if ((phase & 0xff) == E54_REMOTE_IN && (phase >> 8))
+			if ((phase & 0xff) == E54_REMOTE_IN && (phase >> 8)) {
+				gen = phase & ~0xffU;
 				ACCESS_ONCE(e470s_s7_first) =
-					(phase & ~0xffU) | min(value, 255U);
+					gen | min(value, 255U);
+			}
 		}
 		if (value == tid)
-			return;
+			goto matched;
 	}
 #endif
 	do {
 		writel_relaxed(tid, lock);
 		smp_mb();
 	} while (readl_relaxed(lock) != tid);
+#if defined(CONFIG_E470S_BOOTDIAG) && defined(CONFIG_SMP)
+matched:
+	/* Same read that terminates the lock loop. Publish only a cached
+	 * generation, never a ring write or another hardware transaction.
+	 */
+	if (gen)
+		ACCESS_ONCE(e470s_s7_match) = gen;
+#endif
 }
 
 static void __raw_remote_sfpb_spin_unlock_rlock(raw_remote_spinlock_t *lock)

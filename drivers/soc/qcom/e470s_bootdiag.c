@@ -118,6 +118,9 @@ u32 e470s_cpu2_phase;
  * handoff. The low byte is the first SFPB readback, saturated at 255.
  */
 u32 e470s_s7_first;
+/* Last CPU2 S:7 read equal to the requested token, tagged by idle
+ * generation. No statement about subsequent hardware ownership. */
+u32 e470s_s7_match;
 static u32 watched_gen;
 static bool idle_closed;
 
@@ -171,7 +174,7 @@ void e470s_slot_arm(unsigned int src, unsigned int dst)
 {
 	unsigned long flags;
 	unsigned long long tick;
-	char line[360];
+	char line[368];
 	u32 pos, crc, len, start, at;
 
 	if (!ring || !test_bit(E470S_BEGIN, &seen[0]) || src >= 4 || dst >= 4)
@@ -188,7 +191,7 @@ void e470s_slot_arm(unsigned int src, unsigned int dst)
 		"\nS44ID %08x %016llx %08x\n", session_start, tick, pos);
 	start = len;
 	len += scnprintf(line + len, sizeof(line) - len,
-		"S44V7 %08x %016llx %08x s%u d%u pid1 ",
+		"S44V8 %08x %016llx %08x s%u d%u pid1 ",
 		session_start, tick, pos, src, dst);
 	crc = crc32_le(~0U, (u8 *)line + start, len - start) ^ ~0U;
 	len += scnprintf(line + len, sizeof(line) - len, "%08x ", crc);
@@ -328,11 +331,14 @@ void e470s_s7_report(void)
 	report_first_token(gen);
 	/* One later observation by the stopper after complete(). CPU2 may
 	 * already be in another iteration. Never attribute that phase to
-	 * this attempt. A closed frame still rejects both stamps.
+	 * this attempt. A closed frame rejects late stamps.
 	 */
 	phase = ACCESS_ONCE(e470s_cpu2_phase);
 	e470s_slot_stamp(E56_AFTER_SIGNAL,
 			 IDLE_GEN(phase) == gen ? (char)phase : 'X', 2);
+	/* Sample independently of the phase. A match can precede 'u'. */
+	if (IDLE_GEN(phase) == gen && ACCESS_ONCE(e470s_s7_match) == gen)
+		e470s_slot_stamp(E57_S7_MATCH, 'A', 2);
 }
 
 void e470s_idle_step(enum e470s_idle_phase phase)
@@ -381,6 +387,11 @@ void e470s_idle_step(enum e470s_idle_phase phase)
 	default: return;
 	}
 	e470s_slot_stamp(cell, phase, 2);
+	/* If the stopper sampled too early, CPU2 can report the same
+	 * generation after cpu_suspend returns. First writer wins.
+	 */
+	if (cell == E53_RESULT && ACCESS_ONCE(e470s_s7_match) == gen)
+		e470s_slot_stamp(E57_S7_MATCH, 'L', 2);
 }
 #endif
 
