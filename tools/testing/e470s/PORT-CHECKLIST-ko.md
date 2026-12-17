@@ -2,6 +2,50 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT57 · 첫 일반 부팅의 S1 응답과 P9 기록 경합
+
+배포 `38081c7e1b9` · [고정 ARM 대조](check_int57_rpm_trace.py) · [INT54 경로 시험](check_rpm_route.py)
+
+INT57 한 수집본과 INT54 두 수집본의 TAR 해시를 각각 확인했다. 각 판독기로 첫 일반 부팅만 골랐다.
+INT57과 INT54의 첫 수집본은 1~2,124행에서 세션 ID를 제외하고 비교한 E470D1 이름·값·행 번호
+123쌍 중 빌드 표식 한 쌍만 다르다. S1 구간 22개가 모두 일치한다.
+끝의 `P9_LOCKED rc=148`은 [RT 뮤텍스 획득 뒤 대기 호출 직전](../../../drivers/soc/qcom/rpm-smd.c#L1468)이다.
+148은 요청 번호다. 이 두 세션의 S:7 판정 프레임은 없다.
+
+INT54의 별도 재수집본 첫 4,604행에서 `P9_DATA`(2,120행)와 `P9_TASK`(2,122행)는
+[채널 알림과 tasklet](../../../drivers/soc/qcom/rpm-smd.c#L826)을 보여 준다.
+두 칸의 숫자는 감시 중인 ID다. 물리 IRQ 수신 코어나 해당 패킷 ID를 뜻하지 않는다.
+`P9_RX`(2,124행)는 패킷에서 148을 확인했다는 뜻이다. 대기 목록에서 같은 ID를 찾고
+[`complete()`를 호출한 뒤](../../../drivers/soc/qcom/rpm-smd.c#L945) `P9_MATCH`(2,126행)를 기록했다.
+그 뒤 `P9_LOOKUP` → `P9_LOCK_IN` → `P9_LOCKED` → `P9_WOKE`(2,134행) → `P8_A_ACK_RET=0` 순이었다.
+이는 선행 응답이다. 대기자가 먼저 잠든 다른 순서에도 항상 MATCH가 WOKE보다 일찍 기록된다고 가정하지 않는다.
+
+```sh
+python3 -B tools/testing/e470s/check_int57_rpm_trace.py "$INT57" "$R2_57"
+```
+
+기존 경로 시험과 달리 이번에는 배포 ARM의 [로그 쓰기](../../../drivers/soc/qcom/e470s_bootdiag.c#L402),
+`complete()`와 이미 도착한 완료 신호를 소비하는 대기 경로까지 실행했다.
+CPU0이 대기 함수 첫 명령 직전에 멈춘 동안 CPU2의 SMD 처리기와 tasklet을 실행했다.
+CPU1이 기록용 잠금을 잡는 구간을 합성했다. 세 경우 모두 같은 완료 객체에서 0→1→0을 확인했고
+`msm_rpm_wait_for_ack`가 0을 반환했다.
+
+| 기록용 잠금 경합 구간 | LOCKED 뒤 저장된 P9 표식 |
+| --- | --- |
+| 없음 | DATA, TASK, RX, MATCH, WOKE |
+| 수신부터 MATCH까지 | WOKE |
+| 수신부터 WOKE까지 | 없음. 응답 전달 전과 같은 P9 바이트가 남음 |
+
+[P9는 X3·R7 유실 계수 대상에서 제외된다.](../../../drivers/soc/qcom/e470s_bootdiag.c#L432)
+판독기에서 세 경우 모두 `loss_observed=false`였다. 이 값으로 P9 보존을 보증하지 않는다.
+부트 앞뒤와 TAR 포장, IRQ 전달과 CPU 배치, 채널 스캔과 패킷, RT 뮤텍스, 할당은 모의했다.
+실제 잠든 태스크의 깨움, 경합 지속 시간, 이후 전원 요청 정리와 실제 부팅은 검증하지 않았다.
+이 대조는 P9 구간의 관측 한계만 보여 주며 실기기 경합이나 로그 전체가 끝난 이유를 확정하지 않는다.
+제품 코드는 유지했다.
+
+다음 확인은 별도 수집본의 첫 일반 부팅에서 `P9_MATCH`와 `P9_WOKE`가 비어도
+같은 S1 요청의 `P8_A_ACK_RET` 또는 `P7_S1_DIS_RET`이 남는지다.
+
 ## INT57 · CPU2 S:7 획득 조건과 첫 판독 분리
 
 기준 `284af0e50df` · 빌드 `38081c7e1b9` · `I57_284AF0E5` · [고정 입력](vboard_int57.json) · [연결 ARM 시험](check_int57_s7.py)
