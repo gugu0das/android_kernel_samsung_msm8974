@@ -167,6 +167,9 @@ class Route(Cluster):
         u.reg_write(UC_ARM_REG_R0, ret)
         u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
 
+    def run_call(self, start):
+        self.u.emu_start(start, END, count=20000)
+
     def call(self, cpu, name, *args, irq=0, park=False):
         assert cpu not in self.active
         u = self.u
@@ -185,7 +188,7 @@ class Route(Cluster):
         else:
             u.context_restore(self.parked)
         try:
-            u.emu_start(self.s[name] if name else u.reg_read(UC_ARM_REG_PC), END, count=20000)
+            self.run_call(self.s[name] if name else u.reg_read(UC_ARM_REG_PC))
         except uc.UcError:
             print(name, 'PC/LR', *(hex(u.reg_read(r)) for r in (UC_ARM_REG_PC, UC_ARM_REG_LR)))
             raise
