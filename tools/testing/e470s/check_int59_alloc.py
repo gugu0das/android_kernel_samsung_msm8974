@@ -37,6 +37,9 @@ POISON = b'\xa5' * SIZE
 
 
 class Allocation(Wait):
+    # No release of a live mm is expected before VMA setup.
+    release_event = staticmethod(unexpected)
+
     def task(self):
         assert self.u.reg_read(UC_ARM_REG_SP) & ~8191 == TI
         assert self.rd(TI + 20) == 2 and self.rd(TI + 12) == INIT
@@ -101,7 +104,7 @@ class Allocation(Wait):
                      'cpu_v7_dcache_clean_area', 'kmem_cache_free'):
             hook(u, s[name], self.event, name)
         for name in ('pgd_free', 'free_pages', '__mmdrop', 'mmput'):
-            hook(u, s[name], unexpected, name)
+            hook(u, s[name], self.release_event, name)
 
     def proceed(self, case, reader):
         before = self.reach_alloc()[-1][1]

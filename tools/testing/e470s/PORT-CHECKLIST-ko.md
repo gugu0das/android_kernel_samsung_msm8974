@@ -101,6 +101,22 @@ python3 -B tools/testing/e470s/check_int58_peer.py "$INT57" "$READER57" "$INT58"
 - 기존 합성 호출 환경에 구조체 캐시 할당·해제, 연속 페이지 공급, 상위 벡터 조건과 페이지 디렉터리 원본, 캐시 정리 동작을 모의했다. 실제 물리 메모리와 MMU, 파일 정리 완료, 사용자 실행, 기기 부팅은 미확인이다. 제품 코드는 그대로 유지했다.
 - 직전 완료 대기·복귀 판독과 INT49·50 기본 대조는 기존 INT50의 알려진 CPU PM 오류를 포함해 기대와 일치했다. 다음은 같은 호출에서 첫 스택 VMA 할당 실패 시 새 mm의 참조 반환과 PGD 정리 순서를 확인하는 것이다.
 
+### INT59 후속 · 같은 PID 1에서 초기 스택 VMA 준비와 실패 정리
+
+`python3 -B tools/testing/e470s/check_int59_stack.py "$INT59" "$READER59"`로 고정 IMG(`cac6e190ebcb`, `I59_A2042F29`)와 R2를 대조했다. 새 실기기 수집본은 없었다. IRQ 전달·보류 각각에서 아래 세 조건을 확인했다. 매번 배포 ARM의 완료 대기 복귀와 mm_alloc을 거친 같은 PID 1 스택에서 계속 실행했다. 6건 모두 `S6_ALLOC_RET=0`과 `S6_STACK_IN=0`까지 기록이 같았다.
+
+| VMA 할당과 삽입 반환 입력 | S6_STACK_RET / E5_MM_RET | VMA 해제 요청 | pgd_free / free_pages / mm 구조체 해제 요청 | 호출자 관찰 종료점 |
+|---|---|---:|---|---|
+| 영 초기화한 VMA, 삽입 0 | 0 / 0 | 0회 | 0 / 0 / 0회 | argv 개수 확인 전 |
+| 할당 NULL, 삽입 호출 없음 | −12 / −12 | 0회 | 1 / 1 / 1회 | out_file 진입 |
+| VMA 할당 후 삽입 −ENOMEM | −12 / −12 | 1회 | 1 / 1 / 1회 | out_file 진입 |
+
+- 성공 조건에서는 ARM 호출자가 4 KiB 구간을 준비하고 stack_vm·total_vm에 각각 1을 썼다. bprm에 새 mm과 VMA를 유지했고 mm_count와 mm_users는 각각 1이었다. 모든 조건에서 기존 current->mm(NULL)와 active_mm 포인터에 쓰기가 없었다.
+- 삽입 실패 때만 쓰기 잠금을 풀고 bprm->vma를 비운 뒤 VMA 반환을 요청했다. 두 실패 모두 S6_STACK_RET 기록 시점에는 새 mm 참조가 남아 있었다. 이후 bprm->mm를 비우고 같은 mm의 mm_count를 1→0으로 내렸다. __mmdrop에서 그 mm과 PGD로 pgd_free를 호출하고 같은 PGD에 free_pages(order 2)를 한 번 요청한 뒤 mm 구조체 반환을 요청했다. E5_MM_RET은 이 정리 뒤에 기록됐다.
+- 두 실패의 링 기록은 각 IRQ 조건 안에서 바이트까지 같았다. 이 두 표식만으로 실패 위치나 VMA 해제 여부를 구분할 수 없다. 이전 단계의 mm_alloc 실패도 E5_MM_RET은 −12지만 S6_ALLOC_RET부터 −12이며 스택 준비에 진입하지 않는다.
+- 격리 환경에 전체 커널 초기화 상태가 없으므로 insert_vm_struct 호출에서 결과를 모의했다. VMA·mm 저장 공간 제공과 실제 하위 메모리 반환도 모의했다. ARM의 초기 필드 설정, 잠금·해제, 참조 감소, 해제 호출 및 분기는 실행했다. VMA 트리 연결, 물리 페이지 반환, 파일 정리 완료, 사용자 모드와 실기기 부팅은 미확인이다.
+- 기존 완료 대기·할당 회귀와 INT49·50 가상보드 기본 검사는 고정 INT50의 알려진 CPU PM 실패를 포함해 기대와 일치했다. 제품 코드와 이미지는 유지했다. 다음은 같은 호출에서 argv·envp 개수 확인 결과에 따라 prepare_binprm 진입 여부가 어떻게 갈리는지 확인하는 것이다.
+
 ## INT58 · CPU2가 S:7에서 다른 값을 읽었을 때 CPU1의 인계와 반환 구분
 
 기준 `afee50ab43c5` · [빌드 789e5f0e0261](https://github.com/gugu0das/android_kernel_samsung_msm8974/commit/789e5f0e02610f421f059b4972d7c03c96afba91) · [고정 입력](vboard_int58.json) · [연결 ARM 대조](check_int58_peer.py)
