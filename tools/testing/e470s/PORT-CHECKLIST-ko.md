@@ -2,6 +2,40 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT58 · CPU2가 S:7에서 다른 값을 읽었을 때 CPU1의 인계와 반환 구분
+
+기준 `afee50ab43c5` · [빌드 789e5f0e0261](https://github.com/gugu0das/android_kernel_samsung_msm8974/commit/789e5f0e02610f421f059b4972d7c03c96afba91) · [고정 입력](vboard_int58.json) · [연결 ARM 대조](check_int58_peer.py)
+
+### 첫 일반 부팅에서 확인한 범위
+
+INT57 재수집 TAR 자체 해시와 빌드가 일치했다. 42~4,645행 한 세션만 사용했다.
+2,167~2,177행과 2,239~2,249행에서 RPM 148·149 각각 MATCH, WOKE, ACK 반환 0을 확인했다.
+S1 disable과 별도 전압 요청 해제도 각각 2,193·2,255행에서 0을 반환했다.
+4,626행은 /init 열기 성공이다. CPU2 큐 등록 E2와 SGIR 쓰기 C2, 소프트웨어 선택 42,
+세 시점의 t2, 첫 판독 B2(129), S8_CREDIT 및 4,645행 S8_SIG_OUT까지 확인했다.
+130 일치, 수신 IRQ, PID 1 선택·문맥 복원, 대기 복귀와 사용자 실행은 미관측이다.
+B2만으로 CPU1의 실제 소유 여부나 보유 시간, 교착, 패닉을 판정할 수 없다.
+
+### 경로 대조와 변경 범위
+
+- [삼성 3.4](https://github.com/gugu0das/android_kernel_samsung_msm8974/blob/5cc10ab0f1b1af614dbfa24fba23ec592f95ad78/arch/arm/mach-msm/msm-pm.c#L496)는 cpu_count를 증감하며 qcom,allow-synced-levels로 원격 잠금을 조건화한다. 3.4 원복본의 네 DT에서는 해당 속성이 없다.
+- [LG G2 CAF](https://github.com/CAFans/android_kernel_lge_msm8974/blob/251c5495f8380c0d8d6c21282a83cb394fcbc41f/drivers/cpuidle/lpm-levels.c#L1031)와 이 트리의 lpm_cpu_pre_pc_cb는 클러스터 락 안에서 S:7을 획득하고 로컬 락을 놓는다. 두 소스 모두 원격 해제 책임을 보안 모니터에 둔다. [LG의 호출부](https://github.com/CAFans/android_kernel_lge_msm8974/blob/251c5495f8380c0d8d6c21282a83cb394fcbc41f/drivers/power/qcom/msm-pm.c#L224)와 마찬가지로 직접 돌아온 SCM 값은 cpu_suspend의 결과와 다르다. 절전 호출에서 돌아오면 클러스터와 CPU 순으로 정리한다. 펌웨어가 실제로 해제했는지는 이 코드로 알 수 없다.
+- 진단 전용이다. CPU1 단일 작성자가 MMU 사용 가능 구간에서 정렬된 32비트 캐시 값에 시도 번호와 단계를 갱신한다. 번호 포화 시 재사용하지 않는다. 이번 경로에서 CPU0 작업자가 CPU2 큐 등록 직후와 완료 통지 후 표본을 비교해 새 S44V9 프레임 끝 두 칸에 기록한다. CPU1 표본 번호와 CPU2 시도 번호는 서로 독립이다. 추가 MMIO 판독, 폴링 루프 기록, 강제 해제, 절전 정책 변경은 없다.
+- I1은 준비, U1은 S:7 호출 반환, H1은 인계 콜백 반환 직후로 캐시 정리 전이다. T1/Z1은 H1을 거친 cpu_suspend의 양수/0 반환, G1은 음수 반환이다. N1은 인계 미확인, X1은 시도 변경 또는 추적 만료다. 공백은 미관측이며 값의 관측 시각과 펌웨어 내부 진행은 같다고 가정하지 않는다.
+
+### 모의 및 패키지 확인
+
+```sh
+python3 -B tools/testing/e470s/check_int58_peer.py "$IMG57" "$R2_57" "$IMG58" "$R2_58"
+```
+
+- 두 IMG에서 직접 복원한 ARM과 각 배포용 CLI로 확인했다. CPU1 인계 후 모니터 직전 보류, 모의 SCM 0/−5 반환, MMU 복원 이후로 연결, 새 시도 시작의 5조건에서 INT57의 30칸은 모두 동일했다. INT58은 H1→H1/T1/T1/Z1/X1로 구분했다. 직접 반환 두 경우는 모두 cpu_suspend_abort를 거쳐 양수 1을 남겼다.
+- CPU1 별도 idle 경로에서 다른 코어의 투표 없음/CPU2 투표 유지 각각 취소·복귀·idmap 미준비·조기 복귀를 연속 실행했다. 양쪽 빌드 각 8전이에서 클러스터 투표, 로컬 잠금, 클럭, 타이머 및 PM 통지 정리를 확인했다. INT58의 관측값은 T, Z, G, Z 순서다. 각 빌드에서 SFPB 13조건도 통과했다.
+- CPU1·2의 S:7 경합은 코어 교대 실행으로 비교했다. 토큰 유지와 해제 시점, SCM 반환, MMU 복원 지점, 캐시·클럭·시각·IRQ와 작업자 호출 시점은 모의 입력이다. 실제 펌웨어나 동시성, 기기의 패널·부팅 성공을 입증하지 않는다.
+- INT58 전용 R2에서 CPU1 공백, 일부 기록 손상, 슬롯 교환, 중복 세션 ID, 다른 부팅과 구버전 혼입을 대조했다. 기본 회귀 107건은 48건 판독과 59건 판정 보류가 기대값과 일치했다. 링 정렬·경계 389건, 분할 칸 128건, CPU PM 거절/재시도와 ARM 진입 회귀를 통과했다.
+- 빌드 표식 `I58_AFEE50AB`, 10,108,944바이트. ARM 모듈 17개와 심벌 버전, 기존 부트 레이아웃·설정·램디스크·QCDT 네 조합을 대조했다. 재다운로드 후 동일 바이트와 연결 ARM 결과를 확인했다.
+- 다음은 같은 첫 부팅에서 cpu1-at-queue와 cpu1-after-signal을 CPU2의 s7-match, suspend-result, IRQ 및 PID 1 표식과 대조하는 것이다.
+
 ## INT57 · 첫 일반 부팅의 S1 응답과 P9 기록 경합
 
 배포 `38081c7e1b9` · [고정 ARM 대조](check_int57_rpm_trace.py) · [INT54 경로 시험](check_rpm_route.py)

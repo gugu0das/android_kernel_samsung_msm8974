@@ -148,7 +148,7 @@ class Peer(Late):
         self.held(2)
         expected = (phase & ~255) | ord('u') if self.published else phase
         assert self.rd(s['e470s_cpu2_phase']) == expected
-        if self.version == '57':
+        if self.version in ('57', '58'):
             # One cached match only on successful readback, before 'u'.
             assert self.rd(s['e470s_s7_match']) == (0 if self.delayed else phase & ~255)
         sender('e470s_s7_report')

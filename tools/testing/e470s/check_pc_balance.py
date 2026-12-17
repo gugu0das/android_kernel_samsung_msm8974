@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CPU2 idle collapse cleanup, E470S ARMv7 kernels under Unicorn 2.1.4.
+"""CPU1/CPU2 idle collapse cleanup, E470S ARMv7 kernels under Unicorn 2.1.4.
 
 Pass an uncompressed Image and matching System.map from the specified build.
 Fixtures use GCC 4.8 layouts, registered idle levels, a four-CPU online mask,
@@ -29,7 +29,12 @@ LOCAL_EVT, BC_EVT, SET_MODE = D + 0x1c000, D + 0x1d000, D + 0x3900
 def exercise(image, s, profile, mode, other, veto_probe=False, *,
              count_fixed=False, reject_entry=False, timer_policy='cluster',
              veto_errno=1, deadlines=None, idle_veto=None, observer=None,
-             saw_retry=False, handoff=None, post_resume=None):
+             saw_retry=False, handoff=None, post_resume=None, core=2):
+    if core != 2:
+        assert core == 1 and profile == 'fixed' and mode == 3
+        assert not (handoff or post_resume or veto_probe or deadlines or saw_retry)
+        assert other in (0, 4)
+    bit = 1 << core
     if post_resume is not None:
         assert handoff is not None and observer is None and not saw_retry
     if handoff is not None:
@@ -78,6 +83,9 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
 
     def hook(vm, addr, size, name):
         nonlocal clock, sched, saved_sp
+        # Interleaved CPU1 can have its own clock/monitor fixtures.
+        if getattr(handoff, "cpu1_active", False):
+            return
         a, b, c = (vm.reg_read(reg) for reg in REGS)
         val = 0
         if name == 'menu_reflect':
@@ -92,7 +100,7 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
                     return_sites.add(site)
                     vm.hook_add(uc.UC_HOOK_CODE, enter_result, begin=site, end=site)
             if name == 'clockevents_notify':
-                assert rd(b) == 2
+                assert rd(b) == core
                 events.append(('timer', a))
             elif name == 'lpm_stats_cpu_exit':
                 events.append(('stats', a, b))
@@ -103,8 +111,8 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
             if name == 'msm_cpu_pm_enter_sleep':
                 if not old:
                     assert rd(LOCAL_EVT + 48) == (1 if broadcast else 3)
-                    assert rd(s['tick_broadcast_oneshot_mask']) == (other | (4 if broadcast else 0))
-                    wanted = other | (4 if timer_policy == 'cluster' else 0)
+                    assert rd(s['tick_broadcast_oneshot_mask']) == (other | (bit if broadcast else 0))
+                    wanted = other | (bit if timer_policy == 'cluster' else 0)
                     assert votes() == (wanted, wanted, wanted,
                                        wanted if mode == 3 else other), votes()
                 assert (a, b) == (mode, 1), (a, b, mode)
@@ -146,7 +154,7 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
             saved_sp = c
             wr(a + 4, c)
         elif name == '_remote_spin_lock_rlock_id':
-            assert masked() and b == 130, (a, b)
+            assert masked() and b == 128 + core, (a, b)
             events.append('handoff')
             if handoff is not None:
                 handoff.enter(a, b)
@@ -164,7 +172,7 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
                 assert rd(s['cpu_count']) == 1
             if not old and case == 'early':
                 # Model a tick already pending on exit.
-                wr(s['tick_broadcast_pending_mask'], 4)
+                wr(s['tick_broadcast_pending_mask'], bit)
             if case in ('resume', 'early'):
                 # The backend input must not depend on whether we expect
                 # this kernel to stop before issuing the call.
@@ -206,14 +214,14 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
         wr(s['__cpu_logical_map'] + 4 * i, i)
     wr(TASK + 4, IDLE)
     wr(IDLE + 12, TASK)
-    wr(IDLE + 20, 2)
+    wr(IDLE + 20, core)
     wr(IDLE + 4, 1)
     wr(TASK + (504 if old else 536), MM)
     wr(MM + (40 if old else 32), BASE)
     wr(DEV, 2)
-    wr(DEV + 4, 2)
+    wr(DEV + 4, core)
     wr(DRV + (80 if old else 84), s['lpm_cpuidle_enter'])
-    wr(s['cpu_clks'] + offset(2), CORE_CLK)
+    wr(s['cpu_clks'] + offset(core), CORE_CLK)
     # Several symbols are named l2_clk. Use the local msm-pm.c BSS
     # layout and verify the actual pointer arguments on both transitions.
     wr(s['retention_cpus'] + (20 if old else 8), L2_CLK)
@@ -238,12 +246,12 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
                   'lpm_set_l2_mode.constprop.7', 'sched_clock', 'msm_pm_add_stat',
                   'snprintf', 'sec_debug_task_sched_log_short_msg', 'sec_debug_is_enabled']
     else:
-        wr(s['cpu_cluster'] + offset(2), CL)
+        wr(s['cpu_cluster'] + offset(core), CL)
         wr(CL + 664, CPU)
         wr(CL + 652, 2 if timer_policy == 'cluster' else 3)
         wr(CL + 644, 3)
-        # A non-final CPU and an existing L2 provider. CPU1 optionally
-        # holds a PC vote that must survive CPU2's round trip.
+        # A non-final CPU and an existing L2 provider. Another CPU may
+        # hold a PC vote that must survive the tested round trip.
         wr(CL + 28, D + 0x1b000)
         wr(sync - 4, 15)
         if profile != 'caf':
@@ -255,7 +263,7 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
         wr(CPU + 224, len(LEVELS))
         wr(s['lpm_pdev'], D + 0x15000)
         avail = D + 0x16000
-        wr(s['cpu_level_available'] + 8, avail)
+        wr(s['cpu_level_available'] + 4 * core, avail)
         for i, table in enumerate(LEVELS):
             wr(avail + 40 * i, 1)
             wr(CPU + 28 * i + 4, i)
@@ -267,7 +275,7 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
             wr(CL + 48 + i * 76, other)
         # The generic governor supplies slot 0. Let the real LPM
         # selector choose the level and the real menu callback consume it.
-        wr(s['cpuidle_devices'] + offset(2), DEV)
+        wr(s['cpuidle_devices'] + offset(core), DEV)
         wr(s['cpuidle_curr_governor'], D + 0x3000)
         wr(D + 0x3000 + 36, D + 0x3800)
         wr(D + 0x3000 + 40, s['menu_reflect'])
@@ -277,15 +285,15 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
         wr(off, 0)
         wr(off + 4, 1)
         # Ten buckets in struct level_stats, 62500 ns first bucket.
-        stats = s['cpu_stats'] + offset(2)
+        stats = s['cpu_stats'] + offset(core)
         wr(stats + 256, D + 0x1a000)
         level = D + 0x1a000 + mode * 240
         wr(level + 8, 62500)
         hooks += ['is_scm_armv8', 'v7_flush_kern_cache_louis']
         # One-shot MMIO broadcast and a CPU-local C3STOP clockevent.
         # No earlier local deadline. Only the device callback is a stub.
-        wr(s['tick_cpu_device'] + offset(2), LOCAL_EVT)
-        wr(s['tick_cpu_device'] + offset(2) + 4, 1)
+        wr(s['tick_cpu_device'] + offset(core), LOCAL_EVT)
+        wr(s['tick_cpu_device'] + offset(core) + 4, 1)
         wr(s['tick_broadcast_device'], BC_EVT)
         wr(s['tick_broadcast_device'] + 4, 1)
         wr(s['tick_broadcast_oneshot_mask'], other)
@@ -376,10 +384,10 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
         wr(s['idmap_pgd'], 0 if case == 'nomap' else BASE)
         # Model a fresh governor selection consuming any prior update.
         if not old:
-            menu = s['menu_devices'] + offset(2)
+            menu = s['menu_devices'] + offset(core)
             wr(menu + 4, 0)
         u.reg_write(UC_ARM_REG_CPSR, 0xd3)
-        u.reg_write(UC_ARM_REG_CP_REG, (15, 0, 0, 13, 0, 0, 4, offset(2)))
+        u.reg_write(UC_ARM_REG_CP_REG, (15, 0, 0, 13, 0, 0, 4, offset(core)))
         u.reg_write(UC_ARM_REG_SP, IDLE + 8128)
         u.reg_write(UC_ARM_REG_LR, END)
         for reg, val in zip(REGS, (DEV, DRV, 0)):
@@ -410,12 +418,12 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
         report = index if charged else 0xfffffffc  # ARM -EINTR
         if refused:
             report = (1 << 32) - veto_errno
-            want = [('sched_set_cpu_cstate', 2, mode + 1),
+            want = [('sched_set_cpu_cstate', core, mode + 1),
                     ('timer', 4), ('local_timer', 1), 'cpu_pm_enter',
                     ('timer', 5), ('local_timer', 3),
-                    ('sched_set_cpu_cstate', 2, 0), ('menu', report)]
+                    ('sched_set_cpu_cstate', core, 0), ('menu', report)]
         else:
-            want = expected(profile, mode, case, resumed, report)
+            want = expected(profile, mode, case, resumed, report, core)
             if case == 'unready':
                 # Stop after the SAW failure. Preserve both clock enables,
                 # timer restore, PM exit and idle accounting.
@@ -473,10 +481,10 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
     return len(cases)
 
 
-def expected(profile, mode, case, resumed, report):
+def expected(profile, mode, case, resumed, report, core=2):
     old = profile == 'samsung34'
     jtag = profile in ('before', 'fixed')
-    out = [] if old else [('sched_set_cpu_cstate', 2, mode + 1)]
+    out = [] if old else [('sched_set_cpu_cstate', core, mode + 1)]
     out.append(('timer', 4))
     if not old:
         out += [('local_timer', 1), 'cpu_pm_enter']
@@ -513,7 +521,7 @@ def expected(profile, mode, case, resumed, report):
         out.append(('stats', mode, int(resumed)))
     out.append(('timer', 5))
     if not old:
-        out += [('local_timer', 3), 'cpu_pm_exit', ('sched_set_cpu_cstate', 2, 0),
+        out += [('local_timer', 3), 'cpu_pm_exit', ('sched_set_cpu_cstate', core, 0),
                 ('menu', report)]
     return out
 
