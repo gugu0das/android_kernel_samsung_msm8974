@@ -130,9 +130,9 @@ def transactions(version, image, s, reg):
     u.reg_write(UC_ARM_REG_CPSR, 0xd3)
     mapping(s, wr, reg)
     sample = s.get('e470s_s7_first')
-    assert bool(sample) == (version in ('55', '56', '57', '58'))
+    assert bool(sample) == (version in ('55', '56', '57', '58', '59'))
     match = s.get('e470s_s7_match')
-    assert bool(match) == (version in ('57', '58'))
+    assert bool(match) == (version in ('57', '58', '59'))
     phase = 0x17400 | ord('t')
     cases = [([TID], TID, reg, phase, True)]
     for token in (0, 1, 22, 128, 129, 131, 255, 0x182):

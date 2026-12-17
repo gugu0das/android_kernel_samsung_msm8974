@@ -96,25 +96,29 @@ class Dual(Peer):
     def advance(self, pc, stop):
         u, s = self.u, self.s
         if pc == s['e470s_s7_report'] and self.result != 'held':
-            ctx = u.context_save()
-            self.cpu1_active = True
-            u.context_restore(self.peer_ctx)
-            if self.result == 'resume':
-                # Synthetic post-MMU handoff. Do not inject cpu_suspend's result.
-                u.reg_write(UC_ARM_REG_SP, self.sp)
-                entry = s['cpu_resume_after_mmu']
-            else:
-                u.reg_write(UC_ARM_REG_R0, (-5 if self.result == 'error' else 0) & 0xffffffff)
-                entry = u.reg_read(UC_ARM_REG_LR)
-            super().advance(entry, END)
-            assert self.returns == [int(self.result != 'resume')], self.returns
-            assert u.reg_read(UC_ARM_REG_R0) == int(self.result == 'resume')
-            if self.result == 'next':
-                # A new register-save attempt starts, before touching cluster locks.
-                super().advance(self.peer_entry(), s['cpu_suspend'])
-            u.context_restore(ctx)
-            self.cpu1_active = False
+            self.finish_peer()
         return super().advance(pc, stop)
+
+    def finish_peer(self):
+        u, s = self.u, self.s
+        ctx = u.context_save()
+        self.cpu1_active = True
+        u.context_restore(self.peer_ctx)
+        if self.result == 'resume':
+            # Synthetic post-MMU handoff. Do not inject cpu_suspend's result.
+            u.reg_write(UC_ARM_REG_SP, self.sp)
+            entry = s['cpu_resume_after_mmu']
+        else:
+            u.reg_write(UC_ARM_REG_R0, (-5 if self.result == 'error' else 0) & 0xffffffff)
+            entry = u.reg_read(UC_ARM_REG_LR)
+        super().advance(entry, END)
+        assert self.returns == [int(self.result != 'resume')], self.returns
+        assert u.reg_read(UC_ARM_REG_R0) == int(self.result == 'resume')
+        if self.result == 'next':
+            # A new register-save attempt starts, before touching cluster locks.
+            super().advance(self.peer_entry(), s['cpu_suspend'])
+        u.context_restore(ctx)
+        self.cpu1_active = False
 
 
 class PeerIdle:

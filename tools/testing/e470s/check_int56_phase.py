@@ -28,7 +28,7 @@ from check_s7_readback import Sample
 
 READER56 = '33433795d8516e6c9f5221b081e507afb5f5a741ddb09a816232504a58461267'
 MARK = {'55': 'I55_8F72A13F', '56': 'I56_F7A198A2', '57': 'I57_284AF0E5',
-        '58': 'I58_AFEE50AB'}
+        '58': 'I58_AFEE50AB', '59': 'I59_A2042F29'}
 RING = D + 0x30000
 
 
@@ -39,7 +39,7 @@ def header(ver, base=0):
     for item in [t + ' rc=0' for t in tags] + ['S6_STOP_IN rc=2']:
         data += f'\nE470D1 3.10.84-e470s-dsi-boot6 id={sid:08x} {item}\n'.encode()
     meta = f'{sid:08x} {56:016x} {base+len(data):08x}'
-    head = f'S44V{int(ver)-49} {meta} s0 d2 pid1 '
+    head = f'S44V{9 if ver == '59' else int(ver)-49} {meta} s0 d2 pid1 '
     crc = zlib.crc32(head.encode())
     data += f'\nS44ID {meta}\n{head}{crc:08x} '.encode()
     return data + b' ' * (-(base + len(data)) % 4), crc
@@ -50,7 +50,7 @@ class Late(Sample):
         super().__init__(ver, case, site, reg)
         self.late = late
         self.head, self.crc = header(ver, base)
-        self.width = {'55': 224, '56': 232, '57': 240, '58': 256}[ver]
+        self.width = {'55': 224, '56': 232, '57': 240, '58': 256, '59': 256}[ver]
 
     def run(self, u, s, start, case, veto):
         def sender(fn, *args):
@@ -105,7 +105,7 @@ class Late(Sample):
         self.observed = read()
         assert self.observed[96:98] == self.observed[104:106] == b't2'
         assert self.observed[216:218] == (b'B2' if self.contended else b'F2')
-        if self.version in ('56', '57', '58'):
+        if self.version in ('56', '57', '58', '59'):
             assert self.observed[224:226] == (self.late + '2').encode()
         if self.contended and self.late == 't':
             self.owner = 0
@@ -114,7 +114,7 @@ class Late(Sample):
         assert self.saved[192:194] == (b'T2' if case == 'abort' else b'Z2')
         sender('e470s_s7_report')
         assert read() == self.saved and self.saved[216:232] == self.observed[216:232]
-        if self.version in ('57', '58'):
+        if self.version in ('57', '58', '59'):
             # The post-suspend reporter may fill the new slot first.
             delayed = self.contended and self.late == 't'
             assert self.observed[232:234] == (b'..' if delayed else b'A2')

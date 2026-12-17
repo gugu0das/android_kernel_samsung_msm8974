@@ -153,7 +153,8 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
             # The abort assembly and the resume stub both use the saved SP.
             saved_sp = c
             wr(a + 4, c)
-        elif name == '_remote_spin_lock_rlock_id':
+        elif name in ('_remote_spin_lock_rlock_id', 'msm_sfpb_idle_lock'):
+            val = int(name == 'msm_sfpb_idle_lock')
             assert masked() and b == 128 + core, (a, b)
             events.append('handoff')
             if handoff is not None:
@@ -330,6 +331,8 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
     if handoff is not None:
         handoff.install(u, s, rd, wr)
         hooks.append('uncached_logk')
+    if 'msm_sfpb_idle_lock' in s:
+        hooks.append('msm_sfpb_idle_lock')
     for name in hooks + watches:
         addr = s[name]
         u.hook_add(uc.UC_HOOK_CODE, hook, name, begin=addr, end=addr)
@@ -433,6 +436,10 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
         if not broadcast:
             want = [e for e in want if not isinstance(e, tuple)
                     or e[0] not in ('timer', 'local_timer')]
+        if case == 'abort' and getattr(observer, 'withdraw', False):
+            # Only the firmware call is absent. All unwind events must remain.
+            assert want.count('scm') == 1
+            want.remove('scm')
         assert events == want, (profile, mode, other, case, events, want)
         if veto_probe:
             assert results == [0 if veto is None else (1 << 32) - veto_errno], results

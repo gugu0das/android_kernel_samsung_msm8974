@@ -62,7 +62,11 @@ def run(image, sym, props, board, version, requests, vectors=False, unready=None
         if name == 'msm_jtag_save_state':
             events.append('save')
         if name == 'cpu_suspend':
-            assert (a, b) == (0, sym['msm_pm_collapse'])
+            # From INT59 the callback argument is true only for full
+            # E470S idle after the real idle_initialize() board match.
+            cancel = int('lpm_cpu_pre_pc_idle' in sym and unready is not None
+                         and BOARD in board and idle and notify)
+            assert (a, b) == (cancel, sym['msm_pm_collapse'])
             assert rd(SAW + 0x30) == (index[expected_pc] << 4) | 1
             events.append('suspend')
             return abort
@@ -148,6 +152,9 @@ def run(image, sym, props, board, version, requests, vectors=False, unready=None
         # Normal pre-probe -ENXIO. Let the actual SPM API and caller run.
         # Observe but do not enter suspend, JTAG or the vector services.
         def record(u, pc, size, name):
+            if name == 'cpu_suspend':
+                # Unready fallback is never eligible for cancellation.
+                assert u.reg_read(UC_ARM_REG_R0) == 0
             events.append(name)
             u.reg_write(UC_ARM_REG_R0, int(name == 'cpu_suspend'))
             u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
@@ -212,12 +219,12 @@ def run(image, sym, props, board, version, requests, vectors=False, unready=None
                      'msm_jtag_restore_state', 'cpu_suspend'):
             pc = sym[name]
             vm.hook_add(uc.UC_HOOK_CODE, shim, name, pc, pc)
-        for notify, abort in ((1, 1), (1, 0), (0, 0)):
+        for idle, notify, abort in ((1, 1, 1), (1, 1, 0), (1, 0, 0), (0, 1, 1)):
             expected_pc = next(key for mode, n, key in requests
                                if mode == 4 and n == notify)
             vm.mem_write(vector, b'\0' * 64)
             events.clear()
-            assert invoke('msm_pm_spm_power_collapse', cpu, 1, notify) == 1 - abort
+            assert invoke('msm_pm_spm_power_collapse', cpu, idle, notify) == 1 - abort
             assert events == ['clean', 'save', 'suspend', 'restore']
             assert rd(SAW + 0x30) == 1
             assert vm.mem_read(vector, 64) == struct.pack(
@@ -312,7 +319,7 @@ def main():
     # Paired synthetic L2 must not inherit a CPU-specific mode switch.
     check(dict(l2, **{KEY + 'spc': node[KEY + 'spc']}), board, V21, req)
     n = 17 if a.unready else 16
-    print(3*n, 'post-probe PC calls,', n, 'abort,', 2*n, 'warm branches to cpu_resume')
+    print(4*n, 'post-probe PC calls,', 2*n, 'abort,', 2*n, 'warm branches to cpu_resume')
     print('before' if a.before else 'after', cases, 'probes,', requests,
           'mode requests. HW ID and MMIO are simulated.')
 

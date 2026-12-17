@@ -2,6 +2,28 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT59 · CPU1 복귀 전후에 CPU2가 S:7을 얻지 못한 상태에서 실행 요청이 온 경우
+
+### 단서와 적용 범위
+
+- INT58 첫 일반 부팅 1~4,604행에서 같은 CPU1 세대의 두 표본은 Z1이었다. CPU2는 E2, T2, SGIR C2, 42, t2 세 번, B2를 남겼다. S:7 일치, 수신 IRQ, PID 1 선택과 복원은 미관측이다. Z1은 CPU1 쪽 cpu_suspend의 0 반환을 나타낸다. B2는 CPU2가 129를 읽었다는 뜻이다. 두 기록으로 선후, 실제 점유 시간, 펌웨어 해제 여부나 전원이 꺼진 이유를 결정할 수 없다.
+- [삼성 3.4](https://github.com/gugu0das/android_kernel_samsung_msm8974/blob/5cc10ab0f1b1af614dbfa24fba23ec592f95ad78/arch/arm/mach-msm/msm-pm.c#L496)의 cpu_count와 동기 절전 조건은 [LG G2 CAF 3.10](https://github.com/CAFans/android_kernel_lge_msm8974/blob/251c5495f8380c0d8d6c21282a83cb394fcbc41f/drivers/cpuidle/lpm-levels.c#L1031)의 클러스터 마스크와 다르다. [CAF의 L2 인계](https://github.com/CAFans/android_kernel_lge_msm8974/commit/690aad663774b5cfb8677a371bacf61f2f0e3f80)와 [토큰 지원](https://github.com/CAFans/android_kernel_lge_msm8974/commit/84d5e3568348803480494ebb7b69aef58df87397)에 맞춰 획득 후에는 기존 펌웨어 해제 책임을 유지한다. [대기 IPI 검사](https://github.com/CAFans/android_kernel_lge_msm8974/commit/50711f8b4593f5cac67996fd28db89380c41cd69)는 더 앞에서 절전을 거르는 사례다. 동일한 실기기 증상을 고친 직접 사례는 찾지 못했다.
+- 빌드 `cac6e190ebcb9191e61794a4d51d274380592c87`은 E470S의 RPM 통지 대상 idle 경로에서만 취소를 허용한다. 클러스터 공급자가 있고 마지막 동기 코어가 아니며 실제 SFPB S:7·자기 CPU 토큰인 경우에 한한다. 기존 쓰기와 배리어 뒤 판독이 불일치하고 need_resched()가 참이면 로컬 클러스터 잠금을 놓고 -EAGAIN을 반환한다. cpu_suspend_abort와 기존 클럭·타이머·투표 정리를 거친다. 재시도 중 일치가 먼저 확인되면 그대로 인계한다. 추가 MMIO, S:7 강제 해제, 시간 제한, IRQ 강제 전달, 전원·보호 설정 변경은 없다. CPU2만의 예외가 아니며 같은 조건의 E470S 비최종 코어에 적용한다.
+
+### 재현과 판정
+
+```sh
+python3 -B tools/testing/e470s/check_int59_late.py "$INT58" "$READER58" "$INT59" "$READER59"
+python3 -B tools/testing/e470s/check_int58_peer.py "$INT57" "$READER57" "$INT58" "$READER58"
+```
+
+- 두 IMG에서 ARM을 다시 추출해 고정 해시와 대조했다. 각 7개 조건에서 CPU1의 MMU 복구 후 코드, CPU0의 resched_task와 SGIR 쓰기, CPU2의 SFPB 거래·절전 해제 경로를 연결했다. CPU1의 0 반환을 CPU2 첫 판독 전후로 바꿔도 INT58 현장과 같은 32칸이 남았다. 코어 교대, CPU1 복귀 벡터 주입, SFPB 허가, 실행 큐와 완료 시각, 캐시·시계·펌웨어는 모의 조건이다.
+- 129가 계속 반환되는 조건에서 INT58은 IRQ가 막힌 채 재스케줄 요청 후에도 총 64회 관찰 한도까지 거래했다. 한도 뒤에는 시험에서 허가했다. INT59는 요청이 첫 판독 전이면 첫 불일치에, 재시도 직전이면 두 번째 불일치에 취소했다. 원격 토큰은 129로 남고 같은 시도의 SCM 호출은 0회였다. IRQ 재허용을 확인한 뒤 IAR 전달만 모의해 ARM handle_IPI와 scheduler_ipi 도달, pending 비트 정리와 실행 요청 보존을 확인했다. 다음 절전 반복을 위해 스케줄러가 요청을 처리한 상황을 모의했다. 물리 IRQ 전달과 PID 1 전환은 미검증이다.
+- 두 버전 각각 SFPB 거래 대조 13건, INT59 추가 5건(마지막 코어, 공급자 없음, 기존 콜백, 실행 요청 없음, 불일치와 요청 동시 발생)을 확인했다. 보드 조건이 꺼지면 기존 동작을 유지한다. 보드 초기화 뒤 cpu_suspend 인자 1은 전체 idle에만 허용하고 단독 절전·비idle에는 0을 검사한다. 양쪽 모두 SPM 29회, 모드 요청 146회, 초기화 뒤 68회 대조(취소 34, 복귀 분기 34)를 통과했다. 기존 INT50의 알려진 CPU PM 실패는 고정 대조군에만 남는다.
+- `I59_A2042F29`와 S44V9를 함께 확인한다. INT59 전용 R2에서 suspend-result `b2`는 CPU2의 이번 취소가 cpu_suspend 호출자까지 반환됐음을 뜻한다. N2·r2·d2로 후정리를 따로 본다. A2/L2 일치, 수신 IRQ, PID 1 복원 및 사용자 모드는 별도로 판정한다. 결과 칸 공백은 미관측이다. 손상, 취소와 일치의 모순, 같은 세션 ID 재사용, 후속 부팅 혼입과 버전 혼입 대조를 확인했다. 세션 회귀는 48건 판독, 61건 판정 유보였다.
+- jactivelteskt_defconfig로 새 ARM 빌드, 17개 모듈과 심벌 버전, r00/r03 × 두 칩 선택, ARM 초기 진입과 기존 램디스크·QCDT·헤더 레이아웃 보존을 확인했다. 모듈은 별도 빌드했다. IMG 10,110,992바이트와 판독기를 다시 다운로드해 원본과 비교하고 같은 회귀를 통과했다. 해시는 `vboard_int59.json`과 `check_int59_late.py`에 있다.
+- 다음 확인은 첫 일반 부팅 같은 세션에서 `b2` 후 정리와 PID 1 복원이 이어지는지다. 패닉, 자동 종료의 원인, 실제 부팅 개선은 미확인이다.
+
 ## INT58 · CPU2가 S:7에서 다른 값을 읽었을 때 CPU1의 인계와 반환 구분
 
 기준 `afee50ab43c5` · [빌드 789e5f0e0261](https://github.com/gugu0das/android_kernel_samsung_msm8974/commit/789e5f0e02610f421f059b4972d7c03c96afba91) · [고정 입력](vboard_int58.json) · [연결 ARM 대조](check_int58_peer.py)
