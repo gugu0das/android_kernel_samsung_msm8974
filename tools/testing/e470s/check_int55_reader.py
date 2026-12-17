@@ -55,7 +55,7 @@ def observations(path):
 
 def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True,
           probe=None, cpu_trial=None, text_trial=None, loss_trial=None,
-          release_before_report=False, read_case=None):
+          release_before_report=False, read_case=None, copy_trial=None):
     # Absolute byte offsets, distinct even when two launches share a TAR.
     sid = base + len(BOOT)
 
@@ -218,7 +218,7 @@ def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True
             assert int.from_bytes(vm.mem_read(symbols['exec_lost'], 4), 'little') == lost
         if read_case is not None:
             assert release_before_report
-            expected.extend(exec_read_tail(vm, symbols, events[-1][1], read_case))
+            expected.extend(exec_read_tail(vm, symbols, events[-1][1], read_case, copy_trial))
         end = RING + 8 + int.from_bytes(vm.mem_read(RING + 4, 4), 'little')
         assert end == text_at + len(lines(*expected))
         actual = bytes(vm.mem_read(text_at, end - text_at))
@@ -326,7 +326,7 @@ def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True
     return prefix, raw, b'\n' + (after if tail else b'')
 
 
-def invoke(reader, buf, *, reject=None, selection='restored', errors=()):
+def invoke(reader, buf, *, reject=None, selection='restored', errors=(), init_rc=None):
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp) / 'E470S-logs.tar'
         with tarfile.open(path, 'w') as archive:
@@ -347,7 +347,7 @@ def invoke(reader, buf, *, reject=None, selection='restored', errors=()):
         assert run.returncode == 0 and out['status'] == 'FIRST_INT55', out
         assert out['build'] == BUILD and out['tar_sha256'] == digest
         assert out['frame'] == 'validated' and out['loader_segment'] == 1
-        assert not out['user'] and 'INIT_EXEC' not in out['sync']
+        assert not out['user'] and out['sync'].get('INIT_EXEC') == init_rc
         assert out['errors'] == list(errors), out['errors']
         assert not any(out['mount_rc'].values()) and out['selection'] == selection
         return out
@@ -696,7 +696,7 @@ def enter_mm_report(vm, symbols, mm_rc):
     assert vm.reg_read(UC_ARM_REG_PC) == report
 
 
-def exec_read_tail(vm, symbols, mm_rc, case):
+def exec_read_tail(vm, symbols, mm_rc, case, copy_trial=None):
     """Continue the INT55 caller after the lost-MM report. No filesystem."""
     assert vm.reg_read(UC_ARM_REG_PC) == MM_RETURN
     assert vm.reg_read(UC_ARM_REG_R10) == mm_rc & 0xffffffff
@@ -718,9 +718,13 @@ def exec_read_tail(vm, symbols, mm_rc, case):
         run(MM_RETURN, 0xc0208588)  # out_file
         assert case == 'mm-failed'
         return []
+    counts = (0, 0)
+    if copy_trial is not None:
+        assert isinstance(case, int) and case >= 0
+        counts = copy_trial.setup(vm, symbols, sp, bprm, file)
     run(MM_RETURN, symbols['prepare_binprm'])
     assert vm.reg_read(REGS[0]) == bprm and vm.reg_read(UC_ARM_REG_LR) == 0xc020847c
-    assert vm.mem_read(bprm + 168, 8) == bytes(8)
+    assert vm.mem_read(bprm + 168, 8) == struct.pack('<II', *counts)
     if case == 'before-prepare':
         return []
     if case == 'no-ops':
@@ -754,7 +758,10 @@ def exec_read_tail(vm, symbols, mm_rc, case):
     assert vm.reg_read(REGS[1]) == rc & 0xffffffff
     run(0xc0208490, 0xc0208568 if rc < 0 else symbols['copy_strings_kernel'])
     assert vm.reg_read(UC_ARM_REG_R10) == rc & 0xffffffff
-    return [f'E5_READ_RET rc={rc}']
+    result = [f'E5_READ_RET rc={rc}']
+    if copy_trial is not None:
+        result.extend(copy_trial.finish(run))
+    return result
 
 
 def read_matrix(image, symbols, reader):
