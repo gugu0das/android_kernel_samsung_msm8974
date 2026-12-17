@@ -44,7 +44,7 @@ class Provider(RecordingRoute):
             self.attempts.append((tag.decode(), u.reg_read(UC_ARM_REG_R1)))
         super().fake(u, addr, size, name)
 
-    def request(self):
+    def setup_provider(self, owner):
         self.attempts = []
         self.setup_request()
         # Active non-atomic S1 request. Supply the tracing context that
@@ -53,7 +53,10 @@ class Provider(RecordingRoute):
         self.wr(REG + 100, VREG)
         self.wr(VREG + 240, REQ)
         self.wr(self.s['s1_device'], RDEV)
-        self.wr(self.s['s1_owner'], REQ + 1024)
+        self.wr(self.s['s1_owner'], owner)
+
+    def request(self):
+        self.setup_provider(REQ + 1024)
         self.call(0, PROVIDER, REG, 0, park=True)
         assert self.attempts == PREFIX and self.waits == [0]
         assert self.rd(STACK + 12) == REQ + 1024

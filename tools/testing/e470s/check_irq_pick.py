@@ -68,7 +68,7 @@ def call(u, addr, a, b):
     u.context_restore(old)
 
 
-def queue(u, s, rd, wr, cpu, current, entries):
+def queue(u, s, rd, wr, cpu, current, entries, *, threads=THREAD):
     """Flat root CFS group. Supply accounting, leave tree construction to ARM."""
     rq = s['runqueues'] + offset(cpu)
     assert rd(rq) == 0 and rd(rq + LEFT) == 0
@@ -86,7 +86,7 @@ def queue(u, s, rd, wr, cpu, current, entries):
     wr(rq + 1208, HIGH)
     link = rq + 1280  # rq.cfs_tasks list head
     for task, vruntime in entries:
-        thread = THREAD[task]
+        thread = threads[task]
         wr(thread + 12, task)
         wr(thread + 20, cpu)
         wr(task + STACK, thread)
