@@ -117,6 +117,23 @@ python3 -B tools/testing/e470s/check_int58_peer.py "$INT57" "$READER57" "$INT58"
 - 격리 환경에 전체 커널 초기화 상태가 없으므로 insert_vm_struct 호출에서 결과를 모의했다. VMA·mm 저장 공간 제공과 실제 하위 메모리 반환도 모의했다. ARM의 초기 필드 설정, 잠금·해제, 참조 감소, 해제 호출 및 분기는 실행했다. VMA 트리 연결, 물리 페이지 반환, 파일 정리 완료, 사용자 모드와 실기기 부팅은 미확인이다.
 - 기존 완료 대기·할당 회귀와 INT49·50 가상보드 기본 검사는 고정 INT50의 알려진 CPU PM 실패를 포함해 기대와 일치했다. 제품 코드와 이미지는 유지했다. 다음은 같은 호출에서 argv·envp 개수 확인 결과에 따라 prepare_binprm 진입 여부가 어떻게 갈리는지 확인하는 것이다.
 
+### INT59 후속 · PID 1의 인자와 환경 변수 개수 확인
+
+`python3 -B tools/testing/e470s/check_int59_args.py "$INT59" "$READER59"`로 고정 IMG(`cac6e190ebcb`, `I59_A2042F29`)와 LogKit R2를 대조했다. 새 실기기 자료는 없었다. IRQ 전달·보류 각각 아래 네 조건, 총 8건을 실행했다.
+
+| 입력 | bprm->argc | bprm->envc | 배포 ARM에서 관찰한 종료점 |
+|---|---:|---:|---|
+| 기본 /init, HOME=/, TERM=linux | 1 | 2 | prepare_binprm 입구 |
+| 인자와 환경 변수 각 1개 추가 | 2 | 3 | prepare_binprm 입구 |
+| argv 끝 포인터 조회 오류 모의 | −14 | 저장 없음 | out 분기, envp 미조회 |
+| envp 끝 포인터 조회 오류 모의 | 1 | −14 | out 분기 |
+
+- `init/main.c`의 run_init_process와 연결된 배열을 대조했다. 매번 VM의 argv_init 첫 칸에 /init을 넣고, 모의 open_exec 반환 시점에 두 배열 포인터를 호출자 스택에 제공했다. 커널 인자 해석이나 실제 부트로더 입력은 재현하지 않았다. 추가 인자와 환경 변수는 unknown_bootoption이 배열에 값을 추가한 경우를 모델링했다.
+- 같은 PID 1 스택으로 완료 대기·복귀와 직전 VMA 시험의 성공 조건을 통과했다. 이후 `fs/exec.c`의 두 count 호출, 포인터 조회 순서, argc·envc 저장, 분기를 ARM에서 확인했다. 정상 경로에서는 종료 NULL까지 __get_user_4를 실행했다. prepare_binprm은 호출 직후 PC, 복귀 주소, bprm 인자를 확인하고 본문 전에 멈췄다. 실패는 out 도착에서 멈춰 정리나 최종 exec 반환은 확인하지 않았다.
+- 음성 대조는 get_user_arg_ptr 한 번만 합성 오류로 반환했다. 정상 커널 init 배열에 잘못된 포인터를 만들지 않았다. 일반 인자 조회에서 가능한 −EFAULT 분기이며 정상 PID 1에 이 오류가 발생했다는 근거는 없다.
+- 각 IRQ 조건에서 네 경로의 R2 입력 링은 바이트까지 같았다. 모두 E5_MM_RET=0 이후 E5_READ_RET이 없었다. 이 기록만으로는 인자 확인 실패와 prepare_binprm 진입을 가를 수 없다. 파일 헤더 읽기 성공, 사용자 실행과 기기 부팅은 미확인이다.
+- 직전 VMA 6건과 INT49·50 기본 대조는 고정 INT50의 알려진 CPU PM 실패까지 기대와 일치했다. 제품·이미지 변경은 없다. 다음은 같은 호출에서 prepare_binprm이 헤더 읽기 전에 반환하는 경우와 kernel_read 도달을 구별하는 것이다.
+
 ## INT58 · CPU2가 S:7에서 다른 값을 읽었을 때 CPU1의 인계와 반환 구분
 
 기준 `afee50ab43c5` · [빌드 789e5f0e0261](https://github.com/gugu0das/android_kernel_samsung_msm8974/commit/789e5f0e02610f421f059b4972d7c03c96afba91) · [고정 입력](vboard_int58.json) · [연결 ARM 대조](check_int58_peer.py)
