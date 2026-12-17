@@ -290,10 +290,12 @@ static bool __ref msm_pm_spm_power_collapse(
 	msm_jtag_save_state();
 
 #ifdef CONFIG_CPU_V7
+	e470s_peer_begin(cpu, save_cpu_regs);
 	if (save_cpu_regs) {
 		if (trace_idle)
 			e470s_idle_step(E53_SUSPEND);
 		ret = cpu_suspend(0, msm_pm_collapse);
+		e470s_peer_return(cpu, ret);
 		collapsed = !ret;
 		if (trace_idle)
 			e470s_idle_step(!ret ? E53_RESUME :

@@ -121,6 +121,8 @@ u32 e470s_s7_first;
 /* Last CPU2 S:7 read equal to the requested token, tagged by idle
  * generation. No statement about subsequent hardware ownership. */
 u32 e470s_s7_match;
+u32 e470s_cpu1_pc;
+static u32 peer_at_queue;
 static u32 watched_gen;
 static bool idle_closed;
 
@@ -174,7 +176,7 @@ void e470s_slot_arm(unsigned int src, unsigned int dst)
 {
 	unsigned long flags;
 	unsigned long long tick;
-	char line[368];
+	char line[384];
 	u32 pos, crc, len, start, at;
 
 	if (!ring || !test_bit(E470S_BEGIN, &seen[0]) || src >= 4 || dst >= 4)
@@ -191,7 +193,7 @@ void e470s_slot_arm(unsigned int src, unsigned int dst)
 		"\nS44ID %08x %016llx %08x\n", session_start, tick, pos);
 	start = len;
 	len += scnprintf(line + len, sizeof(line) - len,
-		"S44V8 %08x %016llx %08x s%u d%u pid1 ",
+		"S44V9 %08x %016llx %08x s%u d%u pid1 ",
 		session_start, tick, pos, src, dst);
 	crc = crc32_le(~0U, (u8 *)line + start, len - start) ^ ~0U;
 	len += scnprintf(line + len, sizeof(line) - len, "%08x ", crc);
@@ -282,6 +284,7 @@ u32 e470s_idle_watch(void)
 	if (!ACCESS_ONCE(slot_live))
 		return 0;
 	sample = ACCESS_ONCE(e470s_cpu2_phase);
+	ACCESS_ONCE(peer_at_queue) = ACCESS_ONCE(e470s_cpu1_pc);
 	ACCESS_ONCE(watched_gen) = IDLE_GEN(sample);
 	return sample;
 }
@@ -324,10 +327,12 @@ static void report_first_token(u32 gen)
 void e470s_s7_report(void)
 {
 	u32 gen = ACCESS_ONCE(watched_gen);
-	u32 phase;
+	u32 phase, peer, after;
 
 	if (!gen)
 		return;
+	peer = ACCESS_ONCE(peer_at_queue);
+	after = ACCESS_ONCE(e470s_cpu1_pc);
 	report_first_token(gen);
 	/* One later observation by the stopper after complete(). CPU2 may
 	 * already be in another iteration. Never attribute that phase to
@@ -339,6 +344,16 @@ void e470s_s7_report(void)
 	/* Sample independently of the phase. A match can precede 'u'. */
 	if (IDLE_GEN(phase) == gen && ACCESS_ONCE(e470s_s7_match) == gen)
 		e470s_slot_stamp(E57_S7_MATCH, 'A', 2);
+
+	/* Two passive CPU1 samples. No MMIO or logging in the spin loop.
+	 * X means a different attempt, even if the phase looks the same.
+	 */
+	if (IDLE_GEN(peer) && peer != ~0U) {
+		e470s_slot_stamp(E58_PEER_QUEUE, (char)peer, 1);
+		e470s_slot_stamp(E58_PEER_SIGNAL,
+				 after != ~0U && IDLE_GEN(peer) == IDLE_GEN(after) ?
+				 (char)after : 'X', 1);
+	}
 }
 
 void e470s_idle_step(enum e470s_idle_phase phase)

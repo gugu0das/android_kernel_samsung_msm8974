@@ -54,7 +54,8 @@ enum e470s_cell {
 	E52_FIRST, E52_LAST, E52_PREP, E52_ENTER, E52_SPM_IN, E52_SPM_RET,
 	E52_RAMP, E52_RET, E52_CLEAN,
 	E53_CONFIG, E53_VECTOR, E53_BEFORE, E53_RESULT, E53_POST, E53_GATING,
-	E55_S7_FIRST, E56_AFTER_SIGNAL, E57_S7_MATCH, E44_COUNT
+	E55_S7_FIRST, E56_AFTER_SIGNAL, E57_S7_MATCH,
+	E58_PEER_QUEUE, E58_PEER_SIGNAL, E44_COUNT
 };
 extern int e470s_sampling;
 extern int e470s_rx_cpu;
@@ -76,12 +77,50 @@ void e470s_idle_report(u32 sample);
 extern u32 e470s_cpu2_phase;
 extern u32 e470s_s7_first;
 extern u32 e470s_s7_match;
+
+/* CPU1 alone updates this word. A generation tags a register-save
+ * attempt, not an S:7 owner. Saturate rather than reuse a tag.
+ */
+extern u32 e470s_cpu1_pc;
+static __always_inline void e470s_peer_begin(unsigned int cpu, bool save)
+{
+	u32 gen;
+
+	if (cpu != 1)
+		return;
+	gen = ACCESS_ONCE(e470s_cpu1_pc) & ~0xffU;
+	ACCESS_ONCE(e470s_cpu1_pc) = gen == ~0xffU ? ~0U :
+				    (gen + 256) | (save ? 'I' : 'N');
+}
+
+static __always_inline void e470s_peer_return(unsigned int cpu, int ret)
+{
+	u32 v;
+	char code;
+
+	if (cpu != 1)
+		return;
+	v = ACCESS_ONCE(e470s_cpu1_pc);
+	if (v == ~0U)
+		return;
+	/* This is cpu_suspend's result, never a raw SCM return value. */
+	code = ret < 0 ? 'G' : (v & 0xff) != 'H' ? 'N' : ret ? 'T' : 'Z';
+	ACCESS_ONCE(e470s_cpu1_pc) = (v & ~0xffU) | code;
+}
+
 void e470s_s7_report(void);
 static __always_inline void e470s_finisher_step(unsigned int cpu,
 				enum e470s_idle_phase prev, enum e470s_idle_phase next)
 {
 	u32 v;
 
+	if (cpu == 1 && (next == E54_REMOTE_HELD || next == E53_HANDOFF)) {
+		v = ACCESS_ONCE(e470s_cpu1_pc);
+		if ((v & 0xff) == (next == E54_REMOTE_HELD ? 'I' : 'U'))
+			ACCESS_ONCE(e470s_cpu1_pc) = (v & ~0xffU) |
+					(next == E54_REMOTE_HELD ? 'U' : 'H');
+		return;
+	}
 	if (cpu != 2)
 		return;
 	v = ACCESS_ONCE(e470s_cpu2_phase);
@@ -89,6 +128,8 @@ static __always_inline void e470s_finisher_step(unsigned int cpu,
 		ACCESS_ONCE(e470s_cpu2_phase) = (v & ~0xffU) | next;
 }
 #else
+static inline void e470s_peer_begin(unsigned int cpu, bool save) {}
+static inline void e470s_peer_return(unsigned int cpu, int ret) {}
 static inline void e470s_s7_report(void) {}
 static inline void e470s_finisher_step(unsigned int cpu,
 		enum e470s_idle_phase prev, enum e470s_idle_phase next) {}
