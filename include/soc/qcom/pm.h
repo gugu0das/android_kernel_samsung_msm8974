@@ -71,6 +71,8 @@ struct msm_pm_sleep_status_data {
  * collaps
  */
 enum msm_pm_l2_scm_flag lpm_cpu_pre_pc_cb(unsigned int cpu);
+/* E470S full idle only. Negative return means no ownership or handoff. */
+int lpm_cpu_pre_pc_idle(unsigned int cpu);
 
 /**
  * msm_pm_sleep_mode_allow() - API to determine if sleep mode is allowed.
@@ -120,7 +122,7 @@ int msm_pm_wait_cpu_shutdown(unsigned int cpu);
 int __init msm_pm_sleep_status_init(void);
 void lpm_cpu_hotplug_enter(unsigned int cpu);
 s32 msm_cpuidle_get_deep_idle_latency(void);
-int msm_pm_collapse(unsigned long unused);
+int msm_pm_collapse(unsigned long idle_cancel);
 #else
 static inline void msm_pm_set_rpm_wakeup_irq(unsigned int irq) {}
 static inline int msm_pm_wait_cpu_shutdown(unsigned int cpu) { return 0; }

@@ -45,6 +45,7 @@ int _remote_spin_trylock(_remote_spinlock_t *lock);
 int _remote_spin_release(_remote_spinlock_t *lock, uint32_t pid);
 int _remote_spin_owner(_remote_spinlock_t *lock);
 void _remote_spin_lock_rlock_id(_remote_spinlock_t *lock, uint32_t tid);
+bool msm_sfpb_idle_lock(_remote_spinlock_t *lock, uint32_t tid);
 void _remote_spin_unlock_rlock(_remote_spinlock_t *lock);
 int _remote_spin_get_hw_spinlocks_element(_remote_spinlock_t *lock);
 #else

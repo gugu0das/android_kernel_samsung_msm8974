@@ -386,7 +386,7 @@ void e470s_idle_step(enum e470s_idle_phase phase)
 		break;
 	case E53_VECTOR_RET: cell = E53_VECTOR; break;
 	case E53_SUSPEND: cell = E53_BEFORE; break;
-	case E53_RESUME: case E53_FALLTHRU: case E53_REJECT:
+	case E59_S7_BUSY: case E53_RESUME: case E53_FALLTHRU: case E53_REJECT:
 		cell = E53_RESULT;
 		break;
 	case E53_AFTER: cell = E53_POST; break;

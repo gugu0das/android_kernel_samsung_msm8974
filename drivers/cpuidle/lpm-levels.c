@@ -1078,8 +1078,9 @@ fail:
 }
 late_initcall(lpm_levels_module_init);
 
-enum msm_pm_l2_scm_flag lpm_cpu_pre_pc_cb(unsigned int cpu)
+static int lpm_pre_pc(unsigned int cpu, bool idle_cancel)
 {
+	bool nonfinal = false;
 	struct lpm_cluster *cluster = per_cpu(cpu_cluster, cpu);
 	enum msm_pm_l2_scm_flag retflag = MSM_SCM_L2_ON;
 
@@ -1112,8 +1113,10 @@ enum msm_pm_l2_scm_flag lpm_cpu_pre_pc_cb(unsigned int cpu)
 		goto unlock_and_return;
 	}
 
-	if (!cpumask_equal(&cluster->num_childs_in_sync, &cluster->child_cpus))
+	if (!cpumask_equal(&cluster->num_childs_in_sync, &cluster->child_cpus)) {
+		nonfinal = true;
 		goto unlock_and_return;
+	}
 
 	if (cluster->lpm_dev)
 		retflag = cluster->lpm_dev->tz_flag;
@@ -1130,12 +1133,35 @@ unlock_and_return:
 			0xdeadbeef);
 	trace_pre_pc_cb(retflag);
 	e470s_finisher_step(cpu, E54_CLUSTER_HELD, E54_REMOTE_IN);
-	remote_spin_lock_rlock_id(&scm_handoff_lock,
-				  REMOTE_SPINLOCK_TID_START + cpu);
+	/* A late reschedule can arrive with IRQs masked after cpu_prepare.
+	 * Don't wait on a busy handoff while holding up a returning peer.
+	 * Never cancel a final-core transition or abandon an acquired S:7.
+	 */
+#if defined(CONFIG_REMOTE_SPINLOCK_MSM) && defined(CONFIG_SMP)
+	if (idle_cancel && nonfinal) {
+		if (!msm_sfpb_idle_lock(&scm_handoff_lock.remote,
+					 REMOTE_SPINLOCK_TID_START + cpu)) {
+			spin_unlock(&cluster->sync_lock);
+			return -EAGAIN;
+		}
+	} else
+#endif
+		remote_spin_lock_rlock_id(&scm_handoff_lock,
+					  REMOTE_SPINLOCK_TID_START + cpu);
 	e470s_finisher_step(cpu, E54_REMOTE_IN, E54_REMOTE_HELD);
 
 	spin_unlock(&cluster->sync_lock);
 	return retflag;
+}
+
+enum msm_pm_l2_scm_flag lpm_cpu_pre_pc_cb(unsigned int cpu)
+{
+	return lpm_pre_pc(cpu, false);
+}
+
+int lpm_cpu_pre_pc_idle(unsigned int cpu)
+{
+	return lpm_pre_pc(cpu, true);
 }
 
 /**

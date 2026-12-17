@@ -12,6 +12,7 @@
  */
 
 #include <linux/err.h>
+#include <linux/sched.h>
 #include <linux/e470s_bootdiag.h>
 #include <linux/kernel.h>
 #include <linux/string.h>
@@ -259,8 +260,12 @@ static void __raw_remote_sfpb_spin_unlock(raw_remote_spinlock_t *lock)
 	smp_mb();
 }
 
-static void __raw_remote_sfpb_spin_lock_rlock_id(raw_remote_spinlock_t *lock,
-						 uint32_t tid)
+/* A failed SFPB transaction does not grant a queued request. Only a
+ * non-final idle caller may withdraw after *observing* a mismatch.
+ * On a matching read the secure monitor owns the release, as before.
+ */
+static __always_inline bool sfpb_claim_id(raw_remote_spinlock_t *lock,
+					 uint32_t tid, bool idle)
 {
 #if defined(CONFIG_E470S_BOOTDIAG) && defined(CONFIG_SMP)
 	u32 gen = 0;
@@ -292,12 +297,18 @@ static void __raw_remote_sfpb_spin_lock_rlock_id(raw_remote_spinlock_t *lock,
 		}
 		if (value == tid)
 			goto matched;
+		if (idle && need_resched())
+			return false;
 	}
 #endif
-	do {
+	for (;;) {
 		writel_relaxed(tid, lock);
 		smp_mb();
-	} while (readl_relaxed(lock) != tid);
+		if (readl_relaxed(lock) == tid)
+			break;
+		if (idle && need_resched())
+			return false;
+	}
 #if defined(CONFIG_E470S_BOOTDIAG) && defined(CONFIG_SMP)
 matched:
 	/* Same read that terminates the lock loop. Publish only a cached
@@ -306,6 +317,26 @@ matched:
 	if (gen)
 		ACCESS_ONCE(e470s_s7_match) = gen;
 #endif
+	return true;
+}
+
+static void __raw_remote_sfpb_spin_lock_rlock_id(raw_remote_spinlock_t *lock,
+						 uint32_t tid)
+{
+	sfpb_claim_id(lock, tid, false);
+}
+
+/* Only the dedicated, per-CPU S:7 idle handoff supports cancellation. */
+bool msm_sfpb_idle_lock(_remote_spinlock_t *lock, uint32_t tid)
+{
+	if (current_ops.lock_rlock_id == __raw_remote_sfpb_spin_lock_rlock_id &&
+	    lock_count > 7 && lock_size &&
+	    *lock == hw_mutex_reg_base + lock_offset + 7 * lock_size &&
+	    tid == REMOTE_SPINLOCK_TID_START + raw_smp_processor_id())
+		return sfpb_claim_id(*lock, tid, true);
+
+	_remote_spin_lock_rlock_id(lock, tid);
+	return true;
 }
 
 static void __raw_remote_sfpb_spin_unlock_rlock(raw_remote_spinlock_t *lock)

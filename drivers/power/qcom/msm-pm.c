@@ -216,14 +216,27 @@ static bool msm_pm_pc_hotplug(void)
 	return 0;
 }
 
-int msm_pm_collapse(unsigned long unused)
+static bool jactive_idle;
+
+int msm_pm_collapse(unsigned long idle_cancel)
 {
 	uint32_t cpu = smp_processor_id();
 	enum msm_pm_l2_scm_flag flag;
 	struct scm_desc desc;
 
 	e470s_finisher_step(cpu, E53_SUSPEND, E53_FINISHER);
-	flag = lpm_cpu_pre_pc_cb(cpu);
+	if (jactive_idle && idle_cancel == 1) {
+		int result = lpm_cpu_pre_pc_idle(cpu);
+
+		/* cpu_suspend_abort restores the original stack and passes
+		 * the error back to the normal clock/cluster/tick unwind.
+		 */
+		if (result < 0)
+			return result;
+		flag = result;
+	} else {
+		flag = lpm_cpu_pre_pc_cb(cpu);
+	}
 	e470s_finisher_step(cpu, E54_REMOTE_HELD, E53_HANDOFF);
 
 	if (!msm_pm_tz_flushes_cache) {
@@ -249,7 +262,6 @@ int msm_pm_collapse(unsigned long unused)
 }
 EXPORT_SYMBOL(msm_pm_collapse);
 
-static bool jactive_idle;
 
 static bool __ref msm_pm_spm_power_collapse(
 	unsigned int cpu, bool from_idle, bool notify_rpm)
@@ -294,11 +306,13 @@ static bool __ref msm_pm_spm_power_collapse(
 	if (save_cpu_regs) {
 		if (trace_idle)
 			e470s_idle_step(E53_SUSPEND);
-		ret = cpu_suspend(0, msm_pm_collapse);
+		ret = cpu_suspend(jactive_idle && from_idle && notify_rpm,
+				  msm_pm_collapse);
 		e470s_peer_return(cpu, ret);
 		collapsed = !ret;
 		if (trace_idle)
-			e470s_idle_step(!ret ? E53_RESUME :
+			e470s_idle_step(ret == -EAGAIN ? E59_S7_BUSY :
+				!ret ? E53_RESUME :
 					ret < 0 ? E53_REJECT : E53_FALLTHRU);
 	} else {
 		collapsed = msm_pm_pc_hotplug();
