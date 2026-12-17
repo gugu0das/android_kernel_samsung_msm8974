@@ -122,7 +122,7 @@ class Late(Sample):
         assert self.rd(s['slot_writers']) == 0
 
 
-def parse(app, buf, version=None):
+def parse(app, buf, version=None, *, selection='unobserved'):
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / 'E470S-logs.tar'
         with tarfile.open(path, 'w') as f:
@@ -141,7 +141,7 @@ def parse(app, buf, version=None):
         else:
             assert proc.returncode == 0 and row['status'] == 'FIRST_INT' + version, row
             assert row['tar_sha256'] == digest and row['build'] == MARK[version]
-            assert row['selection'] == 'unobserved' and not row['user']
+            assert row['selection'] == selection and not row['user']
         return row
 
 

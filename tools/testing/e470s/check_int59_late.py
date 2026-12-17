@@ -11,7 +11,7 @@ from pathlib import Path
 
 import unicorn as uc
 from unicorn.arm_const import (UC_ARM_REG_CP_REG, UC_ARM_REG_CPSR, UC_ARM_REG_LR,
-                               UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_SP)
+                               UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R3, UC_ARM_REG_SP)
 
 from check_handoff_lock import LOCK, layout
 from check_idle_abort import CL, D, END, IDLE, REGS, SENDER, TASK, offset
@@ -39,9 +39,27 @@ class Race(Dual):
         wr(s['gic_data'] + 4, D)
         wr(s['gic_data'] + 8, D + 0x2000)
         u.mem_write(s['gic_cpu_map'], bytes([1, 2, 4, 8]))
-        wr(s['runqueues'] + offset(2), 1)
         u.hook_add(uc.UC_HOOK_MEM_WRITE, lambda vm, kind, addr, size, v, d:
                    self.sgir.append(v), begin=D + 0xf00, end=D + 0xf03)
+
+    def issue(self, sender):
+        # The standalone test models the locked destination runqueue.
+        s = self.s
+        self.wr(s['runqueues'] + offset(2), 1)
+        gen = sender('e470s_idle_watch')
+        assert gen & 255 == ord('t')
+        for idx, code, cpu in [(0, 'C', 0), (1, 'E', 2), (10, '4', 2)]:
+            sender('e470s_slot_stamp', idx, ord(code), cpu)
+        self.wr(s['exec_resched_target'], TASK)
+        self.wr(s['e470s_rx_cpu'], 3)
+        self.wr(s['e470s_tx_cpu'], 1)
+        assert not self.rd(IDLE) & 2
+        sender('resched_task', TASK)
+        assert self.rd(IDLE) & 2 and self.sgir == [0x40002]
+        self.wr(s['exec_resched_target'], 0)
+        self.wr(s['e470s_tx_cpu'], 0)
+        sender('e470s_idle_report', gen)
+        sender('e470s_s7_report')
 
     def drive_contention(self, u, s, start):
         def advance(pc, end):
@@ -52,7 +70,7 @@ class Race(Dual):
             u.reg_write(UC_ARM_REG_CP_REG, (15, 0, 0, 13, 0, 0, 4, offset(0)))
             u.reg_write(UC_ARM_REG_SP, SENDER + 8128)
             u.reg_write(UC_ARM_REG_LR, END)
-            for reg, val in zip(REGS, args):
+            for reg, val in zip((*REGS, UC_ARM_REG_R3), args):
                 u.reg_write(reg, val)
             advance(s[name], END)
             ret = u.reg_read(UC_ARM_REG_R0)
@@ -86,20 +104,7 @@ class Race(Dual):
         if self.timing == 'late':
             resume_one()
         self.held(2)
-        gen = sender('e470s_idle_watch')
-        assert gen & 255 == ord('t')
-        for idx, code, cpu in [(0, 'C', 0), (1, 'E', 2), (10, '4', 2)]:
-            sender('e470s_slot_stamp', idx, ord(code), cpu)
-        self.wr(s['exec_resched_target'], TASK)
-        self.wr(s['e470s_rx_cpu'], 3)
-        self.wr(s['e470s_tx_cpu'], 1)
-        assert not self.rd(IDLE) & 2
-        sender('resched_task', TASK)
-        assert self.rd(IDLE) & 2 and self.sgir == [0x40002]
-        self.wr(s['exec_resched_target'], 0)
-        self.wr(s['e470s_tx_cpu'], 0)
-        sender('e470s_idle_report', gen)
-        sender('e470s_s7_report')
+        self.issue(sender)
         self.observed = bytes(u.mem_read(RING + 136, self.width))
         self.held(2)
         assert u.reg_read(UC_ARM_REG_CPSR) & 128

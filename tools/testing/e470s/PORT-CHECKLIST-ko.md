@@ -39,6 +39,21 @@ python3 -B tools/testing/e470s/check_int58_peer.py "$INT57" "$READER57" "$INT58"
 
 마지막 두 조건의 32칸은 바이트까지 일치했다. 세 경우 모두 재스케줄 요청은 ARM 송신자가 설정했고 호스트가 지우지 않았다. 코어 교대, 시각, SFPB, 펌웨어, 큐와 IRQ 전달 조건은 모의했다. 예외 진입 뒤의 ARM 처리와 idle 복귀, tick_nohz_idle_exit 및 schedule_preempt_disabled는 연결 코드로 실행했다. 기존 INT55 복귀 대조, INT58·59 경합 회귀와 INT49·50 기본 대조도 통과했다. INT50에 알려진 PM 거절 오류는 기존 예상대로 재현됐다. 새 시험의 끝은 태스크 선택 전이다. 다음은 같은 취소 경로에서 전달 보류와 기록 종료 뒤 전달 두 조건의 PID 1 선택과 문맥 복원을 구분하는 것이다.
 
+### INT59 후속 · CPU2 직접 등록과 CFS 선택, 커널 문맥 복원
+
+- `python3 -B tools/testing/e470s/check_int59_pick.py "$INT59" "$READER59"`로 해시를 고정한 IMG에서 ARM 코드를 추출해 6개 경우를 비교했다. 새 실기기 자료는 없었다.
+- CPU0의 실행 가능한 PID 1에 대해 ARM `__migrate_task()`가 양쪽 큐를 잠그고 꺼내기, CPU 변경, CPU2 등록을 한 번씩 했다. E2를 쓰는 순간과 schedule 직전에 양쪽 wake_list가 비었고, 같은 PID 1이 CPU2의 CFS 트리에 들어 있으며 아직 실행 중이 아님을 확인했다. 이후 실제 pick_next_task_fair, rq->curr 변경, __switch_to의 레지스터·SP·PC 복원과 finish_task_switch를 확인했다.
+- 각 행에서 같은 두 태스크의 nice 값과 실행 가능 수를 유지한 채 가상 실행시간만 서로 바꿨다. PID 27이 선택된 대조에서도 PID 1은 CPU2 큐에 남았다.
+
+| b2·d2 이후 조건 | PID 1만 있음 | 두 태스크 중 PID 1 우선 | 두 태스크 중 PID 27 우선 |
+|---|---|---|---|
+| IRQ 보류, 기록 열림 | PID 1 복원, S2·R2 | PID 1 복원, S2·R2 | PID 27 복원, 두 칸 공백 |
+| 기록 종료 후 IRQ 처리 1회 | PID 1 복원, 두 칸 공백 | PID 1 복원, 두 칸 공백 | PID 27 복원, 두 칸 공백 |
+
+두 번째 행의 32칸은 세 경우 모두 동일했다. IRQ 보류 중에도 송신자가 설정한 NEED_RESCHED를 스케줄러가 소비했다. PID 1의 복원 여부는 기록이 닫힌 뒤 공백만으로 구분할 수 없다. CPU0 호출 환경과 최초 큐, 별도 ARM 전환으로 저장한 합성 호출자 스택, 코어 교대, SFPB, 시계, 펌웨어와 IRQ 전달은 모의했다. 호스트가 선택 결과나 복원 레지스터를 대입하지 않았다. 실제 기기와 사용자 공간 진입은 미확인이다.
+
+기존 INT49·50 기본 대조(알려진 INT50 거절 오류 포함), INT55 선택, INT57·58 표본, INT58·59 경합 및 INT59 IRQ 복귀 시험도 기존 기대와 일치했다. 다음은 합성 커널 호출자 대신 같은 stopper 완료 객체를 기다리는 PID 1의 원래 스택에서 대기 반환을 확인하는 것이다.
+
 ## INT58 · CPU2가 S:7에서 다른 값을 읽었을 때 CPU1의 인계와 반환 구분
 
 기준 `afee50ab43c5` · [빌드 789e5f0e0261](https://github.com/gugu0das/android_kernel_samsung_msm8974/commit/789e5f0e02610f421f059b4972d7c03c96afba91) · [고정 입력](vboard_int58.json) · [연결 ARM 대조](check_int58_peer.py)
