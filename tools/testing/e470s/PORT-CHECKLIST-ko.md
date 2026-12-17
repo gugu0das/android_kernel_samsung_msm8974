@@ -24,6 +24,21 @@ python3 -B tools/testing/e470s/check_int58_peer.py "$INT57" "$READER57" "$INT58"
 - jactivelteskt_defconfig로 새 ARM 빌드, 17개 모듈과 심벌 버전, r00/r03 × 두 칩 선택, ARM 초기 진입과 기존 램디스크·QCDT·헤더 레이아웃 보존을 확인했다. 모듈은 별도 빌드했다. IMG 10,110,992바이트와 판독기를 다시 다운로드해 원본과 비교하고 같은 회귀를 통과했다. 해시는 `vboard_int59.json`과 `check_int59_late.py`에 있다.
 - 다음 확인은 첫 일반 부팅 같은 세션에서 `b2` 후 정리와 PID 1 복원이 이어지는지다. 패닉, 자동 종료의 원인, 실제 부팅 개선은 미확인이다.
 
+### INT59 후속 · 취소 뒤 IRQ를 여는 시점과 스케줄러 진입
+
+- 새 INT59 실기기 수집본은 아직 확인되지 않았다. 기존 INT58 수집본의 TAR 해시와 137,219바이트짜리 last_kmsg를 대조했다. 같은 TAR 사본은 한 건으로 셌다. pstore는 마운트되지 않았다.
+- 첫 SBL과 LK 뒤 193행 Booting Linux가 끝나는 오프셋 0x1d3c가 첫 커널의 세션 ID 및 S44ID와 일치했다. 4,604행 S8_SIG_OUT 다음에는 새 SBL이 시작된다. 4,605~4,643행의 0x40080, reset status 2, 키 해제 출력과 Going down for shutdown은 그 다음 로더 구간에 있다. 이 구간에는 Linux 진입이 없다. 4,644행부터 다시 시작한 로더의 4,840행 끝 오프셋은 두 번째 커널 ID 0x1b5be와 일치한다. 6,772행부터 리커버리 시도다.
+- 첫 수집본에서 PMIC Power-off reason은 확인되지 않았다. 앞서 저장한 별도 INT57 수집본의 PS_HOLD는 RECOVERY BOOTING과 3.4 커널 배너 뒤에 있다. INT58에 귀속하지 않는다. 삼성 3.4와 현 트리의 drivers/platform/msm/qpnp-power-on.c는 ffs(poff_sts)로 처음 켜진 비트 하나를 고른다. warm_reset이나 PS_HOLD만으로 워치독 또는 패닉을 판정하지 않는다.
+- 재현 명령은 `python3 -B tools/testing/e470s/check_int59_exit.py "$INT59" "$READER59"`다. 고정 배포 ARM과 R2에서 CPU1 복귀 후 CPU2가 두 번째로 129를 읽고 -EAGAIN으로 취소하는 경로를 사용했다. b2에서는 타이머가 위임 중이다. d2에서는 타이머와 실행 큐 절전 상태가 복구됐고 로컬 IRQ는 아직 막혀 있다. 그 뒤 ARM의 IRQ 허용 명령을 실행했다.
+
+| IRQ 전달 조건 | scheduler_ipi 횟수 | 대기 비트 마스크 | 수신 칸 | 관찰 종료 |
+|---|---:|---:|---|---|
+| 기록 중 전달 | 1 | 0 | H2, A2 | schedule 입구 |
+| 전달 보류 | 0 | 4 | 공백 | schedule 입구 |
+| d2 뒤 기록을 닫고 전달 | 1 | 0 | 공백 | schedule 입구 |
+
+마지막 두 조건의 32칸은 바이트까지 일치했다. 세 경우 모두 재스케줄 요청은 ARM 송신자가 설정했고 호스트가 지우지 않았다. 코어 교대, 시각, SFPB, 펌웨어, 큐와 IRQ 전달 조건은 모의했다. 예외 진입 뒤의 ARM 처리와 idle 복귀, tick_nohz_idle_exit 및 schedule_preempt_disabled는 연결 코드로 실행했다. 기존 INT55 복귀 대조, INT58·59 경합 회귀와 INT49·50 기본 대조도 통과했다. INT50에 알려진 PM 거절 오류는 기존 예상대로 재현됐다. 새 시험의 끝은 태스크 선택 전이다. 다음은 같은 취소 경로에서 전달 보류와 기록 종료 뒤 전달 두 조건의 PID 1 선택과 문맥 복원을 구분하는 것이다.
+
 ## INT58 · CPU2가 S:7에서 다른 값을 읽었을 때 CPU1의 인계와 반환 구분
 
 기준 `afee50ab43c5` · [빌드 789e5f0e0261](https://github.com/gugu0das/android_kernel_samsung_msm8974/commit/789e5f0e02610f421f059b4972d7c03c96afba91) · [고정 입력](vboard_int58.json) · [연결 ARM 대조](check_int58_peer.py)

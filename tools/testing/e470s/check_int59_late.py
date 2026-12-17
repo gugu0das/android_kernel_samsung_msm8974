@@ -43,7 +43,7 @@ class Race(Dual):
         u.hook_add(uc.UC_HOOK_MEM_WRITE, lambda vm, kind, addr, size, v, d:
                    self.sgir.append(v), begin=D + 0xf00, end=D + 0xf03)
 
-    def run(self, u, s, start, case, veto):
+    def drive_contention(self, u, s, start):
         def advance(pc, end):
             return Peer.advance(self, pc, end)
 
@@ -64,9 +64,6 @@ class Race(Dual):
             assert self.returns == [0] and self.owner == OTHER
             assert self.rd(s['e470s_cpu1_pc']) == (256 | ord('Z'))
 
-        if case != 'abort':
-            advance(start, END)
-            return
         u.mem_map(RING, 4096)
         for addr, val in [(s['ring'], RING), (RING, 0x4d474f4c), (s['slot_at'], 128),
                           (s['slot_crc'], self.crc), (s['slot_live'], 1),
@@ -116,7 +113,14 @@ class Race(Dual):
             assert self.rd(IDLE) & 2 and u.reg_read(UC_ARM_REG_CPSR) & 128
             print('BASELINE', self.timing, '64 busy transactions, IRQ masked, resched pending')
             self.owner = 0  # end bounded observation with a modeled grant
-        advance(pc, END)
+        return pc, initial
+
+    def run(self, u, s, start, case, veto):
+        if case != 'abort':
+            Peer.advance(self, start, END)
+            return
+        pc, initial = self.drive_contention(u, s, start)
+        Peer.advance(self, pc, END)
         self.saved = bytes(u.mem_read(RING + 136, self.width))
         assert self.rd(IDLE) & 2 and not u.reg_read(UC_ARM_REG_CPSR) & 128
         assert self.rd(LOCK) >> 16 == self.rd(LOCK) & 0xffff

@@ -365,9 +365,9 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
     if saw_retry:
         cases = [('unready', None), ('unready', None), ('resume', None)]
     if post_resume is not None:
-        # Follow the real idle caller through a single post-MMU resume.
+        # Follow the real idle caller through one resume or busy withdrawal.
         post_resume.install(u, s, rd, wr, other)
-        cases = [('resume', None)]
+        cases = [('abort' if getattr(post_resume, 'withdraw', False) else 'resume', None)]
     hits = elapsed = successes = failures = pm_time = 0
     observations = []
     if deadlines is not None:
@@ -436,7 +436,7 @@ def exercise(image, s, profile, mode, other, veto_probe=False, *,
         if not broadcast:
             want = [e for e in want if not isinstance(e, tuple)
                     or e[0] not in ('timer', 'local_timer')]
-        if case == 'abort' and getattr(observer, 'withdraw', False):
+        if case == 'abort' and getattr(post_resume or observer, 'withdraw', False):
             # Only the firmware call is absent. All unwind events must remain.
             assert want.count('scm') == 1
             want.remove('scm')
