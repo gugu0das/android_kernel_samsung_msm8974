@@ -326,7 +326,8 @@ def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True
     return prefix, raw, b'\n' + (after if tail else b'')
 
 
-def invoke(reader, buf, *, reject=None, selection='restored', errors=(), init_rc=None):
+def invoke(reader, buf, *, reject=None, selection='restored', errors=(), init_rc=None,
+           user=()):
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp) / 'E470S-logs.tar'
         with tarfile.open(path, 'w') as archive:
@@ -347,7 +348,7 @@ def invoke(reader, buf, *, reject=None, selection='restored', errors=(), init_rc
         assert run.returncode == 0 and out['status'] == 'FIRST_INT55', out
         assert out['build'] == BUILD and out['tar_sha256'] == digest
         assert out['frame'] == 'validated' and out['loader_segment'] == 1
-        assert not out['user'] and out['sync'].get('INIT_EXEC') == init_rc
+        assert out['user'] == list(user) and out['sync'].get('INIT_EXEC') == init_rc
         assert out['errors'] == list(errors), out['errors']
         assert not any(out['mount_rc'].values()) and out['selection'] == selection
         return out
@@ -746,9 +747,11 @@ def exec_read_tail(vm, symbols, mm_rc, case, copy_trial=None):
         run(symbols['kernel_read'], symbols['vfs_read'])
         assert tuple(vm.reg_read(r) for r in REGS) == (file, bprm, 128)
         assert vm.mem_read(vm.reg_read(UC_ARM_REG_R3), 8) == bytes(8)
-        # Model only the VFS result. No real file contents are consumed.
+        # Format trials supply bytes from the pinned ramdisk in memory.
         if rc > 0:
-            vm.mem_write(bprm, b'X' * rc)
+            payload = getattr(copy_trial, 'header', b'X' * rc)
+            assert len(payload) == rc
+            vm.mem_write(bprm, payload)
         vm.reg_write(REGS[0], rc & 0xffffffff)
         run(vm.reg_read(UC_ARM_REG_LR), 0xc020847c)
     assert vm.reg_read(UC_ARM_REG_SP) == sp

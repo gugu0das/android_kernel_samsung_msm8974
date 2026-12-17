@@ -119,13 +119,7 @@ class CopyTrial:
         assert self.results == [0] * (count - 1) + [self.error]
         assert self.pages == ['get', 'kmap', 'kunmap', 'put_page'] * acquired
         if self.fail:
-            assert vm.reg_read(UC_ARM_REG_R10) == self.error & 0xffffffff
-            run(0xc0208568, 0xc01005f0)
-            assert vm.reg_read(REGS[0]) == self.error & 0xffffffff
-            assert self.releases == ['acct_arg_size', 'mmput', 'fput', 'free_bprm']
-            run(0xc01005f0, END)
-            assert vm.reg_read(REGS[0]) == self.error & 0xffffffff
-            return [f'INIT_EXEC rc={self.error}']
+            return self.failure_return(run, self.error)
 
         name, home, term = STRINGS
         data = name + home + term + name
@@ -140,15 +134,27 @@ class CopyTrial:
         assert vm.reg_read(REGS[0]) == self.bprm and vm.reg_read(UC_ARM_REG_LR) == 0xc0208508
         return ['E5_HANDLER_IN rc=0']
 
+    def failure_return(self, run, rc):
+        vm = self.vm
+        assert vm.reg_read(UC_ARM_REG_R10) == rc & 0xffffffff
+        run(0xc0208568, 0xc01005f0)
+        assert vm.reg_read(REGS[0]) == rc & 0xffffffff
+        assert self.releases == ['acct_arg_size', 'mmput', 'fput', 'free_bprm']
+        run(0xc01005f0, END)
+        assert vm.reg_read(REGS[0]) == rc & 0xffffffff
+        return [f'INIT_EXEC rc={rc}']
 
-def sample(image, symbols, rc, fail=None, error=0, base=0):
+
+def sample(image, symbols, rc, fail=None, error=0, base=0, trial=None):
+    if trial is None:
+        trial = CopyTrial(fail, error)
     events = [('S8_SWITCH', 1), ('S8_WAIT_IN', 1), ('S8_WAIT_OUT', 1),
               ('S6_STOP_RET', 0), ('S6_SCHED_OUT', 1), ('S6_MM_IN', 0),
               ('S6_ALLOC_RET', 0), ('S6_STACK_IN', 0), ('S6_STACK_RET', 0),
               ('E5_MM_RET', 0)]
     return b''.join(frame(image, symbols, 'pending', (), base=base, tick=56 if base else 55,
                           loss_trial=(events, {'E5_MM_RET'}), release_before_report=True,
-                          read_case=rc, copy_trial=CopyTrial(fail, error)))
+                          read_case=rc, copy_trial=trial))
 
 
 def compare(boot, reader):

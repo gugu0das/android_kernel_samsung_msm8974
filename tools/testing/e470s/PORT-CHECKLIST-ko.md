@@ -2,6 +2,42 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT55 · 형식 탐색과 ELF 처리기 입구의 오류 분리
+
+기준 `ac549a458a0` · [배포 입력](vboard_int55.json) · [형식 시험](check_int55_format.py) · [형식 탐색](../../../fs/exec.c) · [ELF 처리](../../../fs/binfmt_elf.c).
+새 INT55 실기기 수집본은 확인되지 않았다. `53fcda67a39d` 배포 ARM과 해시 고정 LogKit R2 CLI로
+신규 15건을 검증했다. 기존 105건과 27건의 출력은 각각 직전 결과와 바이트 단위로 일치했다.
+
+```sh
+# INT55는 배포 IMG, R2는 INT55-LogKit-R2.pyz, ORDER_LOG는 기존 check_resume_wait.py 출력
+python3 -B tools/testing/e470s/check_int55_format.py "$INT55" "$R2"
+python3 -B tools/testing/e470s/check_int55_copy.py "$INT55" "$R2"
+python3 -B tools/testing/e470s/check_int55_reader.py "$INT55" "$R2" "$ORDER_LOG"
+```
+
+| 시험 | 건수 | 첫 일반 부팅에서 구분한 내용 |
+| --- | ---: | --- |
+| 탐색 단계에서 −12 반환 또는 ELF 첫 할당 실패 | 2 | 두 경우 모두 `E5_HANDLER_RET=-12`, `INIT_EXEC=-12`로 끝났다. ELF 경유 시에만 `E5_ELF_IN=0`, `E5_ELF_RET=-12`가 추가됐다. |
+| 꼬리 잘림 및 개별 표식 누락 | 6 | 탐색 직전, ELF 진입, ELF 반환, 탐색 반환의 네 종료점과 ELF 두 줄 중 한 줄씩 빠진 경우를 구별했다. |
+| 다음 부팅에만 ELF 또는 오류 반환 | 2 | 후속 부팅 표식을 제외했다. |
+| CLI 전용 합성 대조 | 5 | 단일 구간 매핑, 레지스터 준비, 커널 반환, 사용자 표식을 분리했다. 사용자 표식이 커널 반환보다 빠르면 `UNKNOWN`으로 거부했다. |
+
+같은 모의 입력에서 두 ELF 표식을 모두 빼면 ELF 호출 전 오류와 전체 바이트가 같았다.
+`E5_HANDLER_IN`은 `search_binary_handler` 호출 직전까지, `E5_ELF_IN`은 첫 메모리 할당과 헤더 검사 전까지의 증거다.
+−12만으로 오류 위치를 특정할 수 없다. `E5_MAP_OK` 한 건은 한 구간의 매핑 성공,
+`E5_REGS`는 시작 레지스터 준비를 뜻한다. `INIT_EXEC=0` 뒤에도
+[PID 1 기록기](../../../drivers/soc/qcom/e470s_bootdiag.c)가 [set_tid_address](../../../kernel/fork.c)에서 남기는
+`U5_TID` 같은 사용자 모드 근거가 따로 필요하다.
+
+배포 램디스크의 원래 `/init` 첫 128바이트를 메모리에서만 사용했다. 기존 모의 MM·VFS·복사 환경에서
+실제 ARM 호출자를 형식 탐색 입구까지 실행했다. 형식 선택과 오류 전달은 모의했고 정책 검사는 시험하지 않았다.
+ELF 쪽은 연결된 `load_elf_binary`를 별도 호출해 첫 104바이트 할당에 NULL을 돌려줬다.
+그 뒤 −12 반환과 기록, 호출자의 오류 분기와 `run_init_process` 반환 기록은 ARM에서 실행했다.
+실제 ELF 매핑, 사용자 코드 실행 및 기기 부팅은 검증하지 않았다. 고정 INT49/50 기본 검사에서는
+기존 INT50 CPU PM 거절 오류가 예상대로 재현됐다.
+
+다음은 정상 램디스크 헤더로 첫 할당 성공 후 `E5_PHNUM`이 기록되는 시점과 프로그램 헤더 읽기 반환을 구분하는 것이다.
+
 ## INT55 · 헤더 읽기 뒤 문자열 복사와 바이너리 형식 탐색
 
 기준 `49fc8c8521b` · [고정 입력](vboard_int55.json) · [신규 시험](check_int55_copy.py) · [호출자](../../../fs/exec.c) · [PID 1](../../../init/main.c) · [ELF](../../../fs/binfmt_elf.c).
