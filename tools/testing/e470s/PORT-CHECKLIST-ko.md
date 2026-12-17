@@ -2,6 +2,28 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT56 · 같은 H2 표본에서 절전 함수 반환만 다른 경우
+
+기준 `8a5bd8de54f` · [ARM 및 R2 대조](check_int56_result.py) · [호출자](../../../drivers/power/qcom/msm-pm.c#L296)
+
+새 INT55·56 실기기 기록은 확인되지 않았다. 기존 시험은 반환 전 표본을 R2로 읽고,
+이후의 반환값은 ARM 기록 바이트로만 확인했다. 이번에는 같은 `F2`와 `phase-after-signal=H2`를
+유지한 채 24번 칸이 기록된 직후의 프레임을 배포 INT56 R2로 판독했다.
+
+* `cpu_suspend()` 직후 ARM r0를 읽었다. 다음 25번 칸을 쓰기 전 관측한 두 프레임은
+  24번 칸의 표식과 CRC만 달랐다. 모의 SCM에서 되돌아온 취소 경로는 1과 `T2`,
+  MMU 복구 이후부터 재개한 경로는 0과 `Z2`였다. 두 경우 모두 판독기가 `H2`와
+  `suspend-result`를 구별했고, IRQ 수신·PID 1 복원·완료 대기 반환·사용자 실행은 미관측으로 남았다.
+* 인계 시점, 펌웨어 동작, 코어 교대, TAR와 첫 부팅 외피는 합성했다. H2를 물리 복귀로,
+  공백을 정지로 해석할 수 없다. 이 대조에서 제품이나 판독기 결함은 재현되지 않았다.
+  INT49·50 기본 검사는 기존 INT50 CPU PM 거절 오류를 포함한 기준선을 별도로 재현했다.
+
+```sh
+python3 -B tools/testing/e470s/check_int56_result.py "$INT56_IMG" "$INT56_R2"
+```
+
+다음은 동일한 H2에서 PID 1 문맥 복원 기록 `S8_SWITCH`와 `stop-return`을 독립적으로 구분하는지 확인한다.
+
 ## INT56 · 완료 통지 뒤 같은 절전 시도의 CPU2 단계 확인
 
 기준 `f7a198a26e0` · 빌드 `a2c6befe371` · `I56_F7A198A2` · [고정 입력](vboard_int56.json) · [연결 ARM 비교](check_int56_phase.py)
