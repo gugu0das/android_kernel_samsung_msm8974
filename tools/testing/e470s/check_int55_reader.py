@@ -3,7 +3,7 @@
 Use check_resume_wait.py's saved observations, not its scheduler simulation.
 The events, loader, task, ordinary prefix and TAR are synthetic. In the
 switch and loss trials the linked kernel writes the frame and text tail.
-Only the recording functions execute on the linked ARM image here.
+The header trials also execute linked do_execve and header read fragments.
 """
 import argparse
 import hashlib
@@ -19,7 +19,9 @@ import zlib
 
 import unicorn as uc
 from unicorn.arm_const import (UC_ARM_REG_CPSR, UC_ARM_REG_LR, UC_ARM_REG_PC,
-                               UC_ARM_REG_SP, UC_CPU_ARM_CORTEX_A15)
+                               UC_ARM_REG_SP, UC_CPU_ARM_CORTEX_A15,
+                               UC_ARM_REG_R3, UC_ARM_REG_R4, UC_ARM_REG_R5,
+                               UC_ARM_REG_R10)
 
 from check_handoff_lock import TID
 from check_idle_abort import BASE, D, END, IDLE, REGS, SENDER, TASK
@@ -53,7 +55,7 @@ def observations(path):
 
 def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True,
           probe=None, cpu_trial=None, text_trial=None, loss_trial=None,
-          release_before_report=False):
+          release_before_report=False, read_case=None):
     # Absolute byte offsets, distinct even when two launches share a TAR.
     sid = base + len(BOOT)
 
@@ -178,7 +180,10 @@ def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True
                 # CPU3 unlocks on its own stack before the report runs.
                 report = symbols['e470s_diag_step']
                 cursor = vm.mem_read(RING + 4, 4)
-                call('e470s_exec_mm_done', rc, until=report)
+                if read_case is None:
+                    call('e470s_exec_mm_done', rc, until=report)
+                else:
+                    enter_mm_report(vm, symbols, rc)
                 assert vm.mem_read(RING + 4, 4) == cursor
                 assert vm.mem_read(vm.reg_read(REGS[0]), 12) == b'S6_LOG_LOST\0'
                 assert vm.reg_read(REGS[1]) == 1
@@ -187,8 +192,9 @@ def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True
                 call('_raw_spin_unlock', lock, stack=IDLE)
                 assert vm.mem_read(lock, 2) == vm.mem_read(lock + 2, 2)
                 vm.context_restore(paused)
-                vm.emu_start(vm.reg_read(UC_ARM_REG_PC), END, count=10000)
-                assert vm.reg_read(UC_ARM_REG_PC) == END
+                resume = END if read_case is None else MM_RETURN
+                vm.emu_start(vm.reg_read(UC_ARM_REG_PC), resume, count=10000)
+                assert vm.reg_read(UC_ARM_REG_PC) == resume
                 assert vm.mem_read(symbols['exec_lost'], 4) == struct.pack('<I', 1)
                 expected.append('S6_LOG_LOST rc=1')
                 continue
@@ -210,6 +216,9 @@ def frame(image, symbols, irq, order, *, base=0, tick=55, stale=False, tail=True
                 if lost and name == 'E5_MM_RET':
                     expected.append(f'S6_LOG_LOST rc={lost}')
             assert int.from_bytes(vm.mem_read(symbols['exec_lost'], 4), 'little') == lost
+        if read_case is not None:
+            assert release_before_report
+            expected.extend(exec_read_tail(vm, symbols, events[-1][1], read_case))
         end = RING + 8 + int.from_bytes(vm.mem_read(RING + 4, 4), 'little')
         assert end == text_at + len(lines(*expected))
         actual = bytes(vm.mem_read(text_at, end - text_at))
@@ -665,6 +674,148 @@ def mm_report_matrix(image, symbols, reader):
         verify(first, 'ok', True, reduced=True, retry=retry)
 
 
+# Addresses below belong only to the hash-pinned INT55 ARM image.
+MM_RETURN = 0xc020843c
+
+
+def enter_mm_report(vm, symbols, mm_rc):
+    # Linked do_execve from its trace_init test. Registers, empty argument
+    # vectors, the MM result and linux_binprm/file objects are fixtures.
+    bprm, file = D + 0x14000, D + 0x15000
+    sp = SENDER + 0x1f00
+    vm.reg_write(UC_ARM_REG_SP, sp)
+    vm.reg_write(UC_ARM_REG_R4, bprm)
+    vm.reg_write(UC_ARM_REG_R5, 1)  # trace_init
+    vm.reg_write(UC_ARM_REG_R10, mm_rc & 0xffffffff)
+    vm.mem_write(sp + 8, bytes(8))
+    vm.mem_write(bprm + 152, struct.pack('<I', file))
+    assert symbols['do_execve'] == 0xc0208068 and symbols['prepare_binprm'] == 0xc02075d8
+
+    report = symbols['e470s_diag_step']
+    vm.emu_start(0xc020842c, report, count=10000)
+    assert vm.reg_read(UC_ARM_REG_PC) == report
+
+
+def exec_read_tail(vm, symbols, mm_rc, case):
+    """Continue the INT55 caller after the lost-MM report. No filesystem."""
+    assert vm.reg_read(UC_ARM_REG_PC) == MM_RETURN
+    assert vm.reg_read(UC_ARM_REG_R10) == mm_rc & 0xffffffff
+    sp, bprm = vm.reg_read(UC_ARM_REG_SP), vm.reg_read(UC_ARM_REG_R4)
+    file, = struct.unpack('<I', vm.mem_read(bprm + 152, 4))
+
+    def unexpected_read(*args):
+        raise AssertionError('unexpected kernel_read')
+
+    if not isinstance(case, int):
+        addr = symbols['kernel_read']
+        vm.hook_add(uc.UC_HOOK_CODE, unexpected_read, begin=addr, end=addr)
+
+    def run(start, stop):
+        vm.emu_start(start, stop, count=10000)
+        assert vm.reg_read(UC_ARM_REG_PC) == stop, (hex(start), hex(stop))
+
+    if mm_rc:
+        run(MM_RETURN, 0xc0208588)  # out_file
+        assert case == 'mm-failed'
+        return []
+    run(MM_RETURN, symbols['prepare_binprm'])
+    assert vm.reg_read(REGS[0]) == bprm and vm.reg_read(UC_ARM_REG_LR) == 0xc020847c
+    assert vm.mem_read(bprm + 168, 8) == bytes(8)
+    if case == 'before-prepare':
+        return []
+    if case == 'no-ops':
+        # A distinct pre-read return. The file has no operations table.
+        assert vm.mem_read(file + 20, 4) == bytes(4)
+        run(symbols['prepare_binprm'], 0xc02076fc)
+        run(0xc02076fc, 0xc020847c)
+        rc = -13  # -EACCES
+    else:
+        # Independent post-preparation fragment. No credential setup or
+        # policy code is modelled. Supply the saved ARM frame for this
+        # fragment with the observed caller's LR and nonvolatile registers.
+        rc = case
+        vm.mem_write(file + 20, struct.pack('<I', D + 0x16000))
+        saved = (*range(UC_ARM_REG_R4, UC_ARM_REG_R4 + 5), UC_ARM_REG_LR)
+        vm.mem_write(sp - 24, struct.pack('<6I', *(vm.reg_read(r) for r in saved)))
+        vm.reg_write(UC_ARM_REG_SP, sp - 32)
+        run(0xc02076dc, symbols['kernel_read'])
+        run(symbols['kernel_read'], symbols['vfs_read'])
+        assert tuple(vm.reg_read(r) for r in REGS) == (file, bprm, 128)
+        assert vm.mem_read(vm.reg_read(UC_ARM_REG_R3), 8) == bytes(8)
+        # Model only the VFS result. No real file contents are consumed.
+        if rc > 0:
+            vm.mem_write(bprm, b'X' * rc)
+        vm.reg_write(REGS[0], rc & 0xffffffff)
+        run(vm.reg_read(UC_ARM_REG_LR), 0xc020847c)
+    assert vm.reg_read(UC_ARM_REG_SP) == sp
+    assert vm.reg_read(REGS[0]) == rc & 0xffffffff
+    run(0xc020847c, 0xc0208490)  # BL e470s_diag_step
+    assert vm.mem_read(vm.reg_read(REGS[0]), 12) == b'E5_READ_RET\0'
+    assert vm.reg_read(REGS[1]) == rc & 0xffffffff
+    run(0xc0208490, 0xc0208568 if rc < 0 else symbols['copy_strings_kernel'])
+    assert vm.reg_read(UC_ARM_REG_R10) == rc & 0xffffffff
+    return [f'E5_READ_RET rc={rc}']
+
+
+def read_matrix(image, symbols, reader):
+    prelude = [('S8_SWITCH', 1), ('S8_WAIT_IN', 1), ('S8_WAIT_OUT', 1),
+               ('S6_STOP_RET', 0), ('S6_SCHED_OUT', 1), ('S6_MM_IN', 0),
+               ('S6_ALLOC_RET', 0), ('S6_STACK_IN', 0)]
+
+    def sample(case, base=0):
+        mm = -12 if case == 'mm-failed' else 0
+        events = prelude + [('S6_STACK_RET', mm), ('E5_MM_RET', mm)]
+        return b''.join(frame(image, symbols, 'pending', (), base=base, tick=56 if base else 55,
+                              loss_trial=(events, {'E5_MM_RET'}), release_before_report=True,
+                              read_case=case))
+
+    def verify(data, case, later=b''):
+        rc = case if isinstance(case, int) else None
+        if case == 'no-ops':
+            rc = -13
+        errors = ['S6_STACK_RET=-12'] if case == 'mm-failed' else []
+        if rc is not None and rc < 0:
+            errors.append(f'E5_READ_RET={rc}')
+        out = invoke(reader, data + later + RECOVERY, selection='selected_only', errors=errors)
+        assert out['later_launches_ignored'] == int(bool(later))
+        assert out['loss_observed'] and out['worker_wait']['S6_LOG_LOST'] == 1
+        sync = out['sync']
+        assert 'E5_MM_RET' not in sync and 'E5_HANDLER_IN' not in sync
+        assert sync.get('E5_READ_RET') == rc
+        assert out['last_pid1_path'] == ('S6_STACK_RET' if rc is None else 'E5_READ_RET')
+        assert not out['elf_maps'] and 'E5_MM_RET' not in out['continuation']
+        if errors:
+            assert errors[0] in out['next']
+        elif rc is not None:
+            assert 'E5_MM_RET' in out['next']  # R2 advice is conservative.
+        print('PASS header', case, out['last_pid1_path'], rc, errors,
+              'retry', bool(later), 'stack', sync.get('S6_STACK_RET'))
+
+    trials = {}
+    for case in (128, 4, 0, -5, -13, 'no-ops', 'mm-failed', 'before-prepare'):
+        trials[case] = sample(case)
+        verify(trials[case], case)
+    # Identical bytes despite distinct ARM paths. A missing suffix does
+    # not identify where execution stopped or whether any I/O took place.
+    assert trials[-13] == trials['no-ops']
+    first = trials['before-prepare']
+    for case in (128, -5):
+        assert trials[case].startswith(first)
+        verify(first, 'before-prepare', sample(case, base=len(first)))
+
+    # CLI-only erasure: no redundant stack result for the reader to use.
+    # Also splice a deliberately impossible order, with a fresh TAR hash.
+    full = trials[128]
+    stack = full.index(b'\nE470D1 ', full.index(b' S6_STACK_IN '))
+    lost = full.index(b'\nE470D1 ', stack + 1)
+    read = full.index(b'\nE470D1 ', lost + 1)
+    assert b' S6_STACK_RET ' in full[stack:lost] and b' S6_LOG_LOST ' in full[lost:read]
+    verify(full[:stack] + full[lost:], 128)
+    invoke(reader, full[:stack] + full[read:] + full[stack:read] + RECOVERY,
+           reject='PID1 synchronous order')
+    print('PASS header UNKNOWN read before stack result')
+
+
 def compare(boot, reader, log):
     assert hashlib.sha256(reader.read_bytes()).hexdigest() == READER_SHA
     image, symbols = pinned(boot, '55')
@@ -710,6 +861,7 @@ def compare(boot, reader, log):
     switch_text_matrix(image, symbols, reader)
     loss_matrix(image, symbols, reader)
     mm_report_matrix(image, symbols, reader)
+    read_matrix(image, symbols, reader)
 
 
 if __name__ == '__main__':
