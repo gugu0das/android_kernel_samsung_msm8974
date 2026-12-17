@@ -2,6 +2,46 @@
 
 2026년 12월 14일 KST · `e470s/3.10-magma-jactive` · jactivelteskt · r00/r03 · 칩 ID `0x7e015201`, `0xb8015201`
 
+## INT55 · 두 번째 PT_LOAD 반환과 프로그램 헤더 순회 완료
+
+기준 `a8fdfacf642` · [고정 입력](vboard_int55.json) · [ARM 및 R2 시험](check_int55_loads.py) · [ELF 호출 순서](../../../fs/binfmt_elf.c).
+
+새 INT55 실기기 로그는 확인되지 않았다. 배포 ARM `53fcda67a39d`와 원본 램디스크 `/init`에서
+프로그램 헤더 6개 중 인덱스 0과 1이 `PT_LOAD`다. 같은 부팅의 R2 출력에서 매핑은
+`elf_maps`, 순회 완료는 `sync.E5_LOADS_OUT`으로 확인한다.
+
+| 관측 | 이 입력에서 확인한 범위 |
+| --- | --- |
+| `E5_MAP_IN rc=1` | 0xc024394c에서 두 번째 헤더의 인덱스를 기록한다. 정상 주소와 −12, −5 모두 여기까지 같은 바이트가 남았다. |
+| `E5_MAP_OK rc=1` | 두 번째 반환 주소가 오류 검사를 통과했다. 0xc02439bc에서 기록한 뒤에 이 헤더의 크기 검사와 주소 계산이 이어진다. 나머지 헤더 4개 순회 중에는 로그가 그대로였다. |
+| `E5_LOADS_OUT rc=0` | 인덱스가 6에 도달한 뒤 0xc0243af8에서 기록했다. 두 번째 매핑의 두 줄이 모두 사라져도 이 표식이 같은 실행에 남으면 순회 완료를 확인할 수 있다. 이후 `set_brk()` 입구까지 기록은 동일했다. |
+
+신규 **16건**이 통과했다. ARM 호출자 3건에서 첫 매핑 정상 반환을 공통으로 두고 두 번째
+`elf_map()`의 반환만 모의했다. 정상 주소는 0xc0000이었고 두 오류는 각각 `E5_ELF_RET`에
+그대로 전달됐다. 오류 경로에서는 두 번째 `E5_MAP_OK`와 `E5_LOADS_OUT`이 모두 없었다.
+CLI 대조 13건은 꼬리 잘림 3건, 한두 줄 누락 6건, 후속 부팅 혼입 4건이다.
+R2는 남은 인덱스를 보존하고 다음 부팅을 제외했다. 완료 표식이 없다는 사실만으로 순회 중단을 단정할 수 없다.
+
+기존 [첫 매핑 시험](check_int55_stack_map.py)의 합성 태스크와 파일 입력을 이어받았다.
+ARM 명령으로 두 번째 요청 인자, 반환 분기, 오류 정리, 인덱스 순회와 기록을 확인했다.
+신호 전달과 매핑 반환은 모의했다. 정상 경로는 `set_brk(0xcb684, 0xcf834)` 입구에서 멈췄다.
+실제 MMU·파일 매핑, BSS 준비, 사용자 실행과 실기기 부팅은 미검증이다. 커널과 판독기는 유지했다.
+
+기존 **187건**(105·27·15·13·12·15)의 출력이 직전과 바이트 단위로 일치했다.
+별도 INT49/50 기본 가상보드는 각각 4개 DT 조합을 확인했고 INT50의 기존 CPU PM 거절 오류를 재현했다.
+
+```sh
+# INT55는 배포 IMG, R2는 INT55-LogKit-R2.pyz, ORDER_LOG는 check_resume_wait.py 기존 출력
+python3 -B tools/testing/e470s/check_int55_loads.py "$INT55" "$R2"
+for part in stack_map flush phnum format copy
+do
+    python3 -B "tools/testing/e470s/check_int55_${part}.py" "$INT55" "$R2"
+done
+python3 -B tools/testing/e470s/check_int55_reader.py "$INT55" "$R2" "$ORDER_LOG"
+```
+
+다음은 `E5_LOADS_OUT` 이후 BSS 준비에서 `set_brk()` 반환과 `padzero()` 진입을 구분할 수 있는지 확인한다.
+
 ## INT55 · 인자 스택 반환과 첫 PT_LOAD 요청 구분
 
 기준 `6dc0cc08901e` · [배포 입력](vboard_int55.json) · [ARM 및 R2 시험](check_int55_stack_map.py) · [호출 순서](../../../fs/binfmt_elf.c) · [인자 스택](../../../fs/exec.c).
