@@ -3588,3 +3588,17 @@ python3 -B tools/testing/e470s/check_int60_cbcr.py "$INT60" "$PINNED_ARM"
 ```sh
 python3 -B tools/testing/e470s/check_int61.py "$INT61" "$READER61" "$INT60" "$READER60" --build "$KBUILD_OUTPUT"
 ```
+
+### INT61 · 첫 일반 부팅의 S1 반환과 클럭 정리 판독 보완
+
+- 기준 `811097eba195`, 빌드 표식 `I61_C8BDC050`. 기존 INT61 R2의 `errors`에는 P7과 C20이 포함되지 않는다. 별도 소스 `read_int61_power.py`가 배포 R2의 SHA-256과 판독 결과를 확인하고, 같은 TAR 해시의 `last_kmsg.txt`에서 R2가 고른 첫 일반 부팅 행 범위와 세션 ID만 읽는다.
+- `P7_S1_DIS_RET`, `P7_S1_MODE_RET`, `P7_S1_VOTE_RET`는 각각의 반환이다. `P7_DONE`과 `C20_ENTER`는 도달 표식이다. `C20_DONE`은 클럭 정리 함수가 반환 직전에 남긴 값이며 앞선 실패를 상쇄하지 않는다. 단일 단계가 중복되면 `ambiguous`와 원래 기록을 보존한다.
+- 공용 임시 요청 실패 노드는 정리 순번 증가 전에 빠진다. `supply_events`에 V의 순번과 R의 해제 반환값을 원문 순서로 따로 남긴다. 같은 이름과 순번으로 GCC·MMSS를 지정하거나 누락된 호출과 반환을 짝짓지 않는다. 공백과 빈 목록은 미관측이며 `negative_returns`는 관측된 음수 반환만 모은다.
+- 합성 TAR·SHA 13건을 보완 CLI와 고정 R2로 확인했다. 정상, S1 거절 뒤 후속 성공, 진입만 기록, 같은 이름 반복과 개별 해제 실패, 누락, 중복, 후속 부팅 분리, 기록 한도 등 8건을 판독했다. 잘못된 첫 빌드, 빌드 혼합, 불완전한 행, TAR 해시 오류, 다른 판독기 5건은 `UNKNOWN`으로 거부했다. 커널·배포물 변경은 없고 실기기 동작은 미확인이다.
+
+```sh
+python3 -B tools/testing/e470s/check_int61_power.py "$READER61"
+python3 -B tools/testing/e470s/read_int61_power.py "$READER61" E470S-logs.tar
+```
+
+- 다음 확인은 같은 첫 일반 부팅에서 S1 해제 반환과 각 C20 해제 반환, 정리 완료 값이 함께 남는지다.
