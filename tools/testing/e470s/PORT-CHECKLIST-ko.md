@@ -3466,3 +3466,33 @@ python3 -B tools/testing/e470s/check_int60_s1.py "$INT59" "$INT60" "$READER60"
 - 신규 두 조건에서 성공하면 단계 2와 NOMINAL 1표만 남았다. -EIO이면 단계 3 유지와 HIGH 1표 복원을 확인했다. 둘 다 `C20_R_VDD_DIG`에서 노드는 연결돼 있었고 이후 목록에서 빠지고 kfree 호출을 거쳐 빈 목록과 `C20_DONE=0`으로 끝났다. 메모리 반환은 호출만 관측했다. 두 기록은 `C20_R_VDD_DIG`의 0과 -5를 제외하면 동일했다. `drivers/clk/qcom/clock.c`의 개별 해제 결과 rc와 초기화 반환 ret은 별개다.
 - 고정 R2로 합성 TAR·SHA 첫 세션을 확인하고 세부 표식은 ARM 기록 원문에서 대조했다. S1 회귀 4건과 INT49·50 기본 가상보드도 기존 INT50 거절 오류까지 예상과 일치했다. 신규 실기기 자료는 없었다. 실기기 투표 상태, 물리 전압·클럭과 부팅은 미확인이다. 제품 동작과 배포본은 유지했다.
 - 다음 확인은 `vdd_class_init()`에서 최초 HIGH 요청이 실패했을 때 인계 항목이 등록되는지, 이후 정상 소비자의 HIGH 요청과 어떻게 구별되는지다.
+
+### INT60 후속 · 초기 HIGH 투표 실패 후 활성 MDP 투표 보존
+
+- 배포 INT60 `e2610c981f5f`와 통합 기준 `7eeddc0bb515`의 제품 소스는 같았다. 배포 ARM의 `msm_clock_register()`는 `vote_vdd_level()`이 오류로 투표 수를 복구한 후에도 해당 클래스의 인계 노드를 추가했다. `clock_late_init()`은 그 노드를 근거로 HIGH 한 표를 무조건 해제했다. 두 경로 모두 외부 반환은 0이었다.
+- `clock-mmss-8974.c`의 `msm_mmsscc_8974_probe()`는 `of_msm_clock_register()`를 통해 MMSS 표를 넘긴다. 시험은 이 표 전체 190행을 사용해 `msm_clock_register()`부터 실행했다. 22행이 `mdp_clk_src`와 같은 MMSS 클래스 주소를 가리켰다. GCC의 `usb_hs_system_clk_src`도 클래스 이름이 `vdd_dig`지만 클래스와 투표 배열 주소가 별개였고 GCC 상태는 유지됐다.
+- 임시 요청에서만 공급자 `regulator_set_voltage()` 결과로 0 또는 -EIO를 제공했다. 별도 활성 사용자는 등록 후 인계 정리 전에 같은 MMSS 객체에 `clk_prepare()`·`clk_enable()`로 HIGH를 요청했다. 클럭 표의 320 MHz 항목을 초기값으로 사용했다. 아래 수는 같은 클래스의 HIGH 표만 센 결과다.
+
+| 초기 요청 | 활성 MDP | 정리 직전 | INT60 정리 후 | 수정 후 |
+|---|---|---:|---|---|
+| 성공 | 없음 | 1 | 0 | 0 |
+| 성공 | 있음 | 2 | 1 | 1 |
+| 실패 | 없음 | 0 | 0, 참조 수 경고 | 0, 경고 없음 |
+| 실패 | 있음 | 1 | 0, 공급자 비활성화 호출 | 1, 비활성화 호출 없음 |
+
+- 실패 후 활성 대조에서 원본은 클럭 count와 prepare_count가 모두 1인데도 마지막 표를 제거했다. 경고 없이 `C20_R_VDD_DIG=0`과 `C20_DONE=0`이 남았다. 수정본은 인계 노드에 최초 결과를 저장해 동일 클래스에 중복 요청하지 않고, 실패 노드는 투표 해제와 그에 해당하는 V/R 기록 없이 목록에서 제거한다. 성공한 임시 투표의 해제 절차는 유지한다.
+- 수정 후 네 조건 모두 인계 항목을 한 번 정리했다. 활성 클럭은 직접 disable·unprepare할 때 마지막 한 표를 반환했고, 비활성 대조에서도 정리 뒤 새 소비자의 준비·활성화·종료가 정상 처리됐다. 정상 두 조건의 진단 표식과 반환값은 원본과 같았다.
+- 같은 ARM 메모리에서 각 진입점을 순서대로 불렀다. 투표 집계, 잠금, 준비·활성 참조 수와 목록 정리는 링크된 ARM 명령으로 실행했다. 태스크와 호출 순서, 부모가 없는 구성 및 주파수 상태, 개별 장치 인계·등록, 공급자·할당·경고 출력은 모의했다. 신규 실기기 로그가 없어서 실제 초기 요청 실패와 물리 전압·부팅 지연의 인과는 미확인이다. 전압표, 동작 주파수, 보호 설정과 배포 이미지는 유지했다.
+
+수정 커밋 `828756d531650c18e5a239517c25d27c37409f54`의 제품 소스로 검증했다. 새 단말 이미지는 만들지 않았다. GCC 4.8, 기존 jactivelteskt_defconfig, `KERNELRELEASE=3.10.84-e470s-dsi-boot6`로 vmlinux만 링크했다. 빌드 시각에 따라 해시가 달라질 수 있으므로 비교하려는 검증 커널의 SHA-256을 별도로 지정한다. 이 회차의 ELF는 `cae2fb38f14050205c12611a2228f0b31b9b53d83858c670b6caec4f08b5902f`, 아래 추출 파일은 `63bf24a93a8d3687728bd0ce2a81aefe26c677e5dfe2ae3d920095031e47958a`이다.
+
+```sh
+arm-eabi-objcopy -O binary -R .comment -S "$OUT/vmlinux" "$OUT/linked-arm.bin"
+python3 -B tools/testing/e470s/check_int60_owner.py "$INT60" \
+  --candidate "$OUT/linked-arm.bin" --sha256 "$EXPECTED_ARM_SHA256"
+python3 -B tools/testing/e470s/check_clock_handoff.py "$OUT"
+python3 -B tools/testing/e470s/check_clock_late.py "$OUT"
+```
+
+- 원본의 `KNOWN FAILURE` 2건은 결함 재현이다. 수정 후 4건 통과와 별도로 클럭 인계 64건·정리 11건, 기존 S1 4건과 MMSS 공급자 정상·오류 2건을 수정 ARM에서 재확인했다. INT49·50 기본 가상보드도 알려진 INT50 거절 오류까지 예상과 일치했다.
+- 다음 확인은 개별 장치 인계 대체를 걷어내고 `__handoff_clk()`가 이미 켜져 있는 클럭에서 자체 전압 요청 실패를 만났을 때 인계 정리가 다른 소유자의 투표를 보존하는지 검증하는 것이다.
