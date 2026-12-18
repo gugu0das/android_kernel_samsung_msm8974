@@ -3399,3 +3399,26 @@ E470S_ARM_HEADSET=1 python3 -B check_r03_headset.py
 | BOOT10 ZIP | `889282c479947ba8f84b98bc4c662ebb0e59661cd2c0b71f7b9975738c070044` |
 
 **다음 한 가지** — C8과 일치하는 첫 부팅 기록에서 PID 1의 대기 반환 `S8_WAIT_OUT` 이후 초기 메모리 준비 진입 `S6_MM_IN`이 이어지는지 확인한다.
+
+### INT60 · S1 AO 인계 중 전송 실패와 미전송 값 정리
+
+- 기준 `97d2918f9c0`, 빌드 `e2610c981f5f850d841be42d0756f0906e0e6908`, 식별자 `I60_97D2918F`, S44V9. INT59의 첫 일반 부팅 1–2,124행은 `P9_LOCKED rc=148`까지 남았다. 148은 요청 번호다. 대기 항목을 찾아 뮤텍스를 획득한 뒤의 기록이므로 아래 세 전송 실패로 이 끝점을 설명할 수 없다. ACK 도착과 대기 반환은 미확인이다. INT58의 CPU2 SGIR 기록은 다른 부팅에 속한다.
+- 4개 DT에서 SMD edge 15, SPI 168, irq-no-suspend를 확인했다. 링크된 초기화 순서는 RPM 드라이버 → SMD → 레귤레이터(arch) → proxy 해제(late sync)다. 채널을 여는 probe는 smd_open 완료 후 자식 장치를 게시한다. 초기화 함수 순서만으로 실물 채널의 ACK 전달까지 보장할 수 없다.
+- [삼성 3.4](https://github.com/gugu0das/android_kernel_samsung_msm8974/blob/5cc10ab0f1b1af614dbfa24fba23ec592f95ad78/arch/arm/mach-msm/rpm-smd.c#L1112), [LG G2 CAF](https://github.com/CAFans/android_kernel_lge_msm8974/blob/251c5495f8380c0d8d6c21282a83cb394fcbc41f/drivers/soc/qcom/rpm-smd.c#L1159), Hammerhead 참조 `2063d180f1aa`의 `arch/arm/mach-msm/rpm-smd.c` 1127행에도 대기 등록 결과 미검사와 unsigned 길이 비교가 있다. 동일 실기기 증상의 해결 사례를 확인하지 못했다. CPU 복귀 쪽은 3.10과 [LG의 sleep.S](https://github.com/CAFans/android_kernel_lge_msm8974/blob/251c5495f8380c0d8d6c21282a83cb394fcbc41f/arch/arm/kernel/sleep.S#L114) 모두 MMU 복구 후 cpu_init을 호출한다. 삼성 3.4의 C 호출을 추가하거나 S:7, IRQ, 보호 정책을 바꾸지 않았다.
+
+```sh
+python3 -B tools/testing/e470s/check_int60_s1.py "$INT59" "$INT60" "$READER60"
+```
+
+| ARM 공급자 경계에 넣은 일반 오류 | INT59 | INT60 |
+|---|---|---|
+| 대기 항목 할당 실패 | 전송 1회, 성공 반환 | 전송 0회, -12 |
+| SMD 쓰기 -EFAULT | 성공 반환, 원래 대기 항목 1개 잔존 | -12, 잔존 0 |
+| SMD 쓰기 0바이트 | -12, 다음 전압 요청에 취소한 swen=0도 실림 | -12, 전압 키만 전송 |
+
+- E470S의 동기식 S1 AO proxy 활성 요청에만 전송 실패 처리와 미전송 키 무효화를 적용했다. 전송 API는 실패 ID 0을 내고 기존 대기 API가 이를 -ENOMEM으로 변환한다. -12만으로 하위 원인을 판정하지 않는다. 오류에서 상태와 카운트가 되돌아왔고, 명시적으로 다시 호출하면 동일 값도 재전송됐다. 자동 재시도는 추가하지 않았다.
+- 실제 ARM `regulator_proxy_consumer_remove_all`을 통해 정상 및 0바이트 양쪽과 수정본의 할당 실패·음수 전송을 확인했다. 상위 함수는 disable 실패를 기록하고 전압 투표 정리를 계속하며 전체 반환은 0이다. 이 반환을 개별 작업 성공으로 세지 않았다. 독립 disable·unvote 시험에서 공유 소비자, 엇갈린 ID 후 정상 응답, 완료 0→1→0, 실패 후 재시도를 확인했다. 소비자 초기 그래프와 투표, 할당, 잠금 일부, SMD 쓰기 결과·수신 패킷·IRQ 시점, regulator_put 및 해제 효과는 모의했다. 전압 표본은 실측값이 아니다.
+- 반환 이미지 재추출 후 빌드 Image와 일치했다. ARM 진입, 모듈 17개와 심벌 버전, r00/r03 × 0x7e015201/0xb8015201, 램디스크·QCDT·설정·헤더를 검증했다. INT60에서 CPU PM 거절과 재시도, 절전 16전이, CPU2 S:7 경합 7조건, 응답 시점별 대기 회귀와 각 DT의 exec 16·완료 8개 공유 코드 대조가 통과했다. 고정 INT49/50 기본 검사는 INT50의 알려진 거절 결함을 기대대로 재현했다. INT60 R2는 합성 111건 중 48건을 판독하고 63건은 미확인으로 분류했으며 INT59 원본은 거부했다.
+- Library에서 다시 받은 INT60 램디스크를 `vboard_magma.run`에 넣어 MagMa R5와 E470 오버레이, 별도 VExpress-A15 관측 커널에서 2회 검사했다. 동일 합성 SD에서 정상 5개 마운트와 efs 별칭 제거 시 마지막만 -2, mountinfo 20개 관측 및 Binder 양성·음성 대조를 확인했다. 가상 장치 별칭을 제공한 사용자 공간 회귀다. 해당 VM은 INT60의 MSM8974 커널을 실행하지 않는다.
+- INT60 IMG 10,108,944바이트 SHA-256 `d3779a87e32ba078d87b5200c411abc9689143018d3176d9b5bcb2197d1041a3`. 전용 판독기 12,891바이트 SHA-256 `64714643bafdc111a49b4b09fd21078daee86acf6b84ab964354ceffb291714d`. 두 파일과 3.4 5cc10ab0 원복본은 재다운로드 후 각각 원본과 바이트가 일치했다.
+- 다음 확인은 첫 일반 부팅의 같은 ID에서 `P9_LOCKED → P9_MATCH → P9_WOKE`와 `P8_A_ACK_RET`, `P7_S1_DIS_RET`까지의 연결이다. 초기에 응답이 오면 MATCH가 LOCKED보다 앞설 수도 있다. CPU2 IRQ 수신과 PID 1 복귀는 별도 관측이 필요하다. 실기기 부팅과 정체 해소는 미검증이다.
