@@ -40,6 +40,7 @@ static LIST_HEAD(handoff_list);
 struct handoff_vdd {
 	struct list_head list;
 	struct clk_vdd_class *vdd_class;
+	int vote_rc;
 };
 static LIST_HEAD(handoff_vdd_list);
 
@@ -876,6 +877,7 @@ static void init_sibling_lists(struct clk_lookup *clock_tbl, size_t num_clocks)
 static void vdd_class_init(struct clk_vdd_class *vdd)
 {
 	struct handoff_vdd *v;
+	int rc;
 
 	if (!vdd)
 		return;
@@ -889,7 +891,8 @@ static void vdd_class_init(struct clk_vdd_class *vdd)
 	}
 
 	pr_debug("voting for vdd_class %s\n", vdd->class_name);
-	if (vote_vdd_level(vdd, vdd->num_levels - 1))
+	rc = vote_vdd_level(vdd, vdd->num_levels - 1);
+	if (rc)
 		pr_err("failed to vote for %s\n", vdd->class_name);
 
 	v = kmalloc(sizeof(*v), GFP_KERNEL);
@@ -899,7 +902,9 @@ static void vdd_class_init(struct clk_vdd_class *vdd)
 		return;
 	}
 
+	/* Remember failures too to avoid retrying for each clock. */
 	v->vdd_class = vdd;
+	v->vote_rc = rc;
 	list_add_tail(&v->list, &handoff_vdd_list);
 }
 
@@ -1178,6 +1183,7 @@ static int __init clock_late_init(void)
 	int ret = 0, owner_rc;
 #ifdef CONFIG_E470S_BOOTDIAG
 	unsigned int clocks = 0, supplies = 0;
+	int rc;
 #endif
 
 	e470s_diag_step("C20_ENTER", 0);
@@ -1224,9 +1230,10 @@ static int __init clock_late_init(void)
 	}
 
 	list_for_each_entry_safe(v, v_temp, &handoff_vdd_list, list) {
+		/* A later vote at this level may belong to a live clock. */
+		if (v->vote_rc)
+			goto free_vdd;
 #ifdef CONFIG_E470S_BOOTDIAG
-		int rc;
-
 		if (++supplies <= 64)
 			handoff_step('V', v->vdd_class->class_name, supplies);
 		else if (supplies == 65)
@@ -1238,6 +1245,7 @@ static int __init clock_late_init(void)
 #else
 		unvote_vdd_level(v->vdd_class, v->vdd_class->num_levels - 1);
 #endif
+free_vdd:
 		list_del(&v->list);
 		kfree(v);
 	}
