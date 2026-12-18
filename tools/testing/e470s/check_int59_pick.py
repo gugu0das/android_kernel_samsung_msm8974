@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""INT59: real CPU0 -> CPU2 migration, S:7 withdrawal and CFS switch.
+"""INT59/61: real CPU0 -> CPU2 migration, S:7 withdrawal and CFS switch.
 
 Synthesize the CPU0 caller, initial runnable entities and saved kernel
 frames, clocks, lock device, IRQ delivery and sampling close. Never supply
@@ -14,7 +14,7 @@ from check_handoff_lock import layout
 from check_idle_abort import D, IDLE, SENDER, TASK, offset
 from check_int56_phase import RECOVERY, parse
 from check_int59_exit import Withdraw
-from check_int59_late import Race, READER59
+from check_int59_late import Race, READER59, READER61
 from check_irq_pick import (AUX, CFS, CFS_NR, CURR, HIGH, H_NR, INIT, LEFT,
                             LOW, NODE, NR, ON_CPU, ON_RQ, PEER, PICK, PIDS,
                             QUEUED, RUN, TASK_CFS, THREAD,
@@ -143,7 +143,7 @@ class Pick(Selection, Withdraw):
             assert self.rd(self.rq + LEFT) == INIT + NODE
         marked = self.live and expected == INIT
         frame = self.snapshot()
-        row = parse(reader, self.race.head + frame + b'\n' + RECOVERY, '59',
+        row = parse(reader, self.race.head + frame + b'\n' + RECOVERY, self.race.version,
                     selection='restored' if marked else 'unobserved')
         assert row['idle_withdrawn'] and row['slots']['cleanup'] == 'd2'
         assert row['slots']['picked'] == ('S2' if marked else None)
@@ -158,9 +158,9 @@ class Pick(Selection, Withdraw):
         return frame
 
 
-def compare(image, reader):
-    assert sha256(reader.read_bytes()).hexdigest() == READER59
-    raw, s = pinned(image, '59')
+def compare(image, reader, ver='59'):
+    assert sha256(reader.read_bytes()).hexdigest() == {'59': READER59, '61': READER61}[ver]
+    raw, s = pinned(image, ver)
     reg = layout(image.read_bytes())
     frames = {t: saved_frame(raw, s, t) for t in (INIT, PEER)}
     cases = [([(INIT, LOW)], INIT),
@@ -169,7 +169,7 @@ def compare(image, reader):
     for mode in ('pending', 'close-clean'):
         results = []
         for entries, expected in cases:
-            race = Migrate(reg, '59')
+            race = Migrate(reg, ver)
             path = Pick(mode, race, frames, entries)
             assert exercise(raw, s, 'fixed', 3, 2, handoff=race, post_resume=path) == 1
             results.append(path.finish(expected, reader))

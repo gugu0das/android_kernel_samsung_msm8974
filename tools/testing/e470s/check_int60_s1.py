@@ -221,7 +221,7 @@ class Proxy(S1):
 
 def check(boot, version, reader):
     raw, symbols = pinned(boot, version)
-    fixed = version == '60'
+    fixed = version in ('60', '61')
     for fault in (('ok', 'short', 'alloc', 'failed') if fixed else ('ok', 'short')):
         Proxy(raw, symbols).remove(fault, fixed)
     off, drop = [(SW, 0)], [(UV, LO)]

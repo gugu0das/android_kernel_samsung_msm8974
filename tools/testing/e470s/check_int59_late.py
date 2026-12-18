@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""INT58/59: CPU1 resume and a late reschedule during CPU2 S:7 retries.
+"""INT58/59/61: CPU1 resume and a late reschedule during CPU2 S:7 retries.
 
 Use the packaged ARM images and CLI. Synthetic CPU slices, mapping, local
 clock, cache, PMIC, SFPB grant, monitor and post-MMU continuation. Source
@@ -23,6 +23,7 @@ from check_rpm_route import pinned
 from check_s7_readback import transactions
 
 READER59 = 'c3a3c308ba989eb5c366d52636dd3d2d479514992b505d67cdc58f48b8f49b80'
+READER61 = '79e16ca50e0527b1b4dab1a593bc2e40f554c7e0afb4bf4c8d7eacf6a0981b5a'
 
 
 class Race(Dual):
@@ -30,7 +31,7 @@ class Race(Dual):
         super().__init__(reg, ver, 'resume')
         self.timing, self.release, self.board = timing, release, board
         self.sgir = []
-        self.withdraw = ver == '59' and board and not release
+        self.withdraw = ver in ('59', '61') and board and not release
 
     def install(self, u, s, rd, wr):
         u.mem_write(s['jactive_idle'], bytes([int(self.board)]))
@@ -226,7 +227,7 @@ class Race(Dual):
 
 
 def check(boot, app, ver):
-    reader = READER58 if ver == '58' else READER59
+    reader = {'58': READER58, '59': READER59, '61': READER61}[ver]
     assert sha256(app.read_bytes()).hexdigest() == reader
     im, s = pinned(boot, ver)
     reg = layout(boot.read_bytes())
@@ -264,7 +265,7 @@ def check(boot, app, ver):
         assert [cells[k] for k in ('spm-return', 'sleep-return', 'cleanup')] == ['N2', 'r2', 'd2']
         assert not cells['rx-observed'] and not cells['iar-source']
         assert cells['s7-match'] == (None if r.withdraw else 'L2')
-        if ver == '59':
+        if ver in ('59', '61'):
             assert final['idle_withdrawn'] == r.withdraw
             assert not early['idle_withdrawn']
         traces[timing, release, board] = r.head + r.saved + b'\n'
@@ -286,7 +287,7 @@ def check(boot, app, ver):
         assert traces['early', grant, True] == traces['late', grant, True]
     assert (traces['early', False, True] == traces['early', True, True]) == (ver == '58')
     assert traces['early', False, False] == traces['early', True, True]
-    if ver == '59':
+    if ver in ('59', '61'):
         # Mix two individually CRC-valid cells from incompatible outcomes.
         a, b = traces['early', False, True], traces['early', True, True]
         index = len(a) - 257 + 29 * 8

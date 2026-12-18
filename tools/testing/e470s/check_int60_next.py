@@ -22,6 +22,7 @@ from check_cluster_votes import offset
 from check_int55_reader import BOOT, RECOVERY
 from check_int56_phase import MARK, RING, parse
 from check_int57_rpm_trace import ACK
+from check_int59_late import READER61
 from check_int60_order import ENTRY, Order, verify_sequence
 from check_int60_s1 import (DEV, DISABLE, HI, LO, READER60, REG, RPM, SO,
                             SW, UNVOTE, UV)
@@ -179,13 +180,12 @@ class Chain(Order):
         return bytes(u.mem_read(RING+8, n))
 
 
-def check(boot, reader):
-    assert sha256(reader.read_bytes()).hexdigest() == READER60
-    image, syms = pinned(boot, '60')
-    MARK['60'] = 'I60_97D2918F'
+def check(boot, reader, ver='60'):
+    assert sha256(reader.read_bytes()).hexdigest() == {'60': READER60, '61': READER61}[ver]
+    image, syms = pinned(boot, ver)
     prefix = b''.join(
         f'\nE470D1 3.10.84-e470s-dsi-boot6 id={len(BOOT):08x} {tag} rc=0\n'.encode()
-        for tag in ('PRE_IRQ', 'BEGIN', MARK['60']))
+        for tag in ('PRE_IRQ', 'BEGIN', MARK[ver]))
     for finish in (True, False):
         for nack in (False, True):
             vm = Chain(image, syms)
@@ -210,7 +210,7 @@ def check(boot, reader):
                 assert b'-362=' not in trace and b'+363' not in trace
             keep = ('P7_S1_', 'P7_UNLOCK', 'P7_DONE', 'C20_')
             assert [t for t in tags if t[0].startswith(keep)] == steps
-            row = parse(reader, BOOT + prefix + trace + RECOVERY, '60')
+            row = parse(reader, BOOT + prefix + trace + RECOVERY, ver)
             assert row['frame'] == 'absent' and not row['loss_observed']
             print('PASS disable', vm.rc, 'use_count', vm.rd(DEV+8),
                   'open_count', vm.rd(DEV+12), 'unvote',
