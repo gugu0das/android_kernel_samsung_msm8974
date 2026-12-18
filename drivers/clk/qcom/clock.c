@@ -341,6 +341,12 @@ int clk_prepare(struct clk *clk)
 			ret = clk->ops->prepare(clk);
 		if (ret)
 			goto err_prepare_clock;
+	} else if (clk->handoff_vote_pending) {
+		/* The boot reference kept the clock on without a VDD vote. */
+		ret = vote_rate_vdd(clk, clk->rate);
+		if (ret)
+			goto out;
+		clk->handoff_vote_pending = false;
 	}
 	clk->prepare_count++;
 out:
@@ -480,7 +486,9 @@ void clk_unprepare(struct clk *clk)
 
 		if (clk->ops->unprepare)
 			clk->ops->unprepare(clk);
-		unvote_rate_vdd(clk, clk->rate);
+		if (!clk->handoff_vote_pending)
+			unvote_rate_vdd(clk, clk->rate);
+		clk->handoff_vote_pending = false;
 		clk_unprepare(clk->depends);
 		clk_unprepare(parent);
 	}
@@ -732,8 +740,11 @@ int clk_set_rate(struct clk *clk, unsigned long rate)
 	clk->rate = rate;
 
 	/* Release vdd requirements for starting frequency. */
-	if (clk->prepare_count)
-		unvote_rate_vdd(clk, start_rate);
+	if (clk->prepare_count) {
+		if (!clk->handoff_vote_pending)
+			unvote_rate_vdd(clk, start_rate);
+		clk->handoff_vote_pending = false;
+	}
 
 	if (clk->ops->post_set_rate)
 		clk->ops->post_set_rate(clk, start_rate);
@@ -973,6 +984,7 @@ static int __handoff_clk(struct clk *clk)
 			goto err_depends;
 
 		rc = vote_rate_vdd(clk, clk->rate);
+		clk->handoff_vote_pending = !!rc;
 		WARN(rc, "%s unable to vote for voltage!\n", clk->dbg_name);
 
 		clk->count = 1;

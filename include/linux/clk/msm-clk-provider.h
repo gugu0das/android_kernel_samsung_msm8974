@@ -192,6 +192,7 @@ struct clk {
 
 	unsigned long init_rate;
 	bool always_on;
+	bool handoff_vote_pending; /* protected by prepare_lock after init */
 
 	struct dentry *clk_dir;
 };
