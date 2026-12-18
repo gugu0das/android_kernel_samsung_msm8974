@@ -128,7 +128,7 @@ class Votes(RecordingRoute):
         u.reg_write(UC_ARM_REG_R0, rc & 0xffffffff)
         u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
 
-    def invoke(self, name, *args):
+    def invoke(self, name, *args, expected=0):
         u = self.u
         u.reg_write(UC_ARM_REG_SP, STACK+8128)
         u.reg_write(UC_ARM_REG_LR, END)
@@ -141,7 +141,8 @@ class Votes(RecordingRoute):
             raise
         assert u.reg_read(UC_ARM_REG_PC) == END and not self.rd(STACK+4)
         if name not in ('clk_disable', 'clk_unprepare'):
-            assert u.reg_read(UC_ARM_REG_R0) == 0, name
+            got = u.reg_read(UC_ARM_REG_R0)
+            assert got == (expected & 0xffffffff), (name, hex(got), expected)
 
     def refs(self):
         return self.rd(self.mdp+68), self.rd(self.mdp+92)  # count, prepare_count
